@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import tarfile
 from typing import TYPE_CHECKING, Literal
 
 import h5py
@@ -222,6 +223,23 @@ class TestXenium:
         with pytest.raises(OSError if kind == "h5" else ReaderFormatError) as caught:
             xenium(tmp_path, elements=("transcripts",))
         assert sum(str(path) in note for note in caught.value.__notes__) == 1
+
+    @pytest.mark.parametrize("element", ["table", "transcripts"])
+    def test_corrupt_mex_member_names_deposited_source(
+        self, tmp_path: Path, element: Literal["table", "transcripts"]
+    ) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx",)))
+        path = tmp_path / "cell_feature_matrix.tar.gz"
+        directory = (tmp_path / "cell_feature_matrix").rename(tmp_path / "deposit")
+        (directory / "features.tsv.gz").write_bytes(b"bad")
+        with tarfile.open(path, "w:gz") as archive:
+            archive.add(directory, arcname="deposit")
+        with pytest.raises(ReaderFormatError, match="gzip") as error:
+            xenium(tmp_path, elements=(element,), table_target=None)
+        notes = "\n".join(error.value.__notes__)
+        assert str(path) in notes
+        assert "deposit/features.tsv.gz" in notes
+        assert "xenium-mtx-" not in notes
 
     def test_legacy_gzip_transcripts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(transcripts="csv"))

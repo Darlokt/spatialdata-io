@@ -13,6 +13,8 @@ The reader closes every source before returning.
   buffers directly. Duplicate entries, misaligned annotations and pointers that
   leave counts unreferenced are malformed. Required datasets must be stored
   inside the file. The decoder skips nested metadata groups.
+  Visium and Visium HD use `decode_matrix_version()` to check a declared
+  positive integer schema version independently of the Space Ranger release.
 
   In a modern matrix, `features/id` supplies `gene_ids` unless `features/gene_id`
   is present. In that case `gene_id` supplies the target genes and `id` supplies
@@ -30,7 +32,8 @@ The reader closes every source before returning.
 - `read_10x_mtx()` takes the three validated members in `MtxFiles`. The layout
   declares gzip compression separately for each path, using the source name
   even when path validation resolves a symlink to a differently named file.
-  It also declares whether the feature TSV has the two legacy fields or the
+  For extracted files, diagnostics identify the original archive member.
+  The layout also declares whether the feature TSV has the two legacy fields or the
   modern feature-type field. Barcode, feature ID and symbol
   fields are literal UTF-8 strings, including quotes, leading zeros
   and null-like text. The decoder supports general and

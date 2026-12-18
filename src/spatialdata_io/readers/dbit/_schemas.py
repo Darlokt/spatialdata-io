@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 
     import anndata as ad
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 BARCODE_TYPES = pa.schema([("position", pa.string()), ("sequence", pa.string())])
 MAX_ROWS = 100
@@ -85,7 +84,7 @@ def decode_barcodes(rows: pa.Table) -> Barcodes:
     return Barcodes(b, a)
 
 
-def spot_ordinals(names: pd.Index, barcodes: Barcodes, map_path: ArtifactFile) -> tuple[list[int], list[int]]:
+def spot_ordinals(names: pd.Index, barcodes: Barcodes) -> tuple[list[int], list[int]]:
     """Match the first 16 bases in source order without modifying full IDs.
 
     Return one-based X and Y ordinals from the B and A halves of each
@@ -109,7 +108,7 @@ def spot_ordinals(names: pd.Index, barcodes: Barcodes, map_path: ArtifactFile) -
         for label, bases, lookup, values in (("B", key[:8], barcodes.b, x), ("A", key[8:], barcodes.a, y)):
             if bases not in lookup:
                 message = (
-                    f"Expected a sequence on axis {label} in {map_path}. "
+                    f"Expected a sequence on axis {label} of the barcode map. "
                     f"Found unknown {label} barcode {bases!r} in {name[:64]!r}."
                 )
                 raise ReaderFormatError(message)

@@ -265,11 +265,10 @@ class TestReadIdentity:
             handle.attrs["library_ids"] = value
         assert metadata.read_identity(path) == metadata.Identity("4.1.0", "sample", ("4.1.0",))
 
-    @pytest.mark.parametrize("value", [True, 0, -2, "2", np.asarray([2])])
-    def test_rejects_malformed_matrix_format_version(self, tmp_path: Path, value: object) -> None:
+    def test_rejects_malformed_matrix_format_version(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "counts.h5")
         with h5py.File(path, "w") as handle:
-            handle.attrs["version"] = value
+            handle.attrs["version"] = -2
 
         with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as error:
             metadata.read_identity(path)
@@ -283,6 +282,19 @@ class TestReadIdentity:
         with pytest.raises(ReaderFormatError, match="attribute 'version'") as error:
             metadata.read_identity(path, feature_slice=True)
         assert any(str(path) in note for note in error.value.__notes__)
+
+    def test_attribute_io_failure_is_attributed_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path = ArtifactFile(tmp_path / "identity.h5")
+        with h5py.File(path, "w") as handle:
+            handle.attrs["software_version"] = "4.1.0"
+        failure = OSError(errno.EIO, "I/O error", str(path))
+        mocker.patch.object(h5py.AttributeManager, "__getitem__", side_effect=failure)
+
+        with pytest.raises(OSError, match="I/O error") as error:
+            metadata.read_identity(path)
+
+        assert error.value is failure
+        assert sum("visium_hd count identity" in note for note in failure.__notes__) == 1
 
     def test_unreadable_file(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "identity.h5")

@@ -363,7 +363,7 @@ def read_cells_store(
     """
     with reading(context, path):
         try:
-            with ZipStore(path, read_only=True) as zip_store:
+            with ZipStore(path, mode="r") as zip_store:
                 store = _Store(zarr.open_group(store=zip_store, mode="r", zarr_format=2), path)
                 store.validate_family(family)
                 roles = _polygon_set_roles(store) if family == "polygon_sets" else {}

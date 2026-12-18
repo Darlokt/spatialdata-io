@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from typing import TYPE_CHECKING, cast
 
@@ -160,8 +161,10 @@ class TestGenericToZarr:
         before = _contents(output)
         bad = tmp_path / "broken.tif"
         bad.touch()
-        with pytest.raises(ValueError, match="already exists"):
+        with pytest.raises(FileExistsError, match="hidden") as error:
             generic_to_zarr(bad, output=output, append=True, name="hidden", coordinate_system="px", data_axes="yx")
+        assert error.value.errno == errno.EEXIST
+        assert error.value.filename == str(output)
         assert before == _contents(output)
         generic_to_zarr(path, output=output, append=True, coordinate_system="pixels")
         result = read_zarr(output)

@@ -17,6 +17,8 @@ from tests.integration.readers.phenocycler._fixtures import write_qptiff
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
 
 def _discover(
     path: Path,
@@ -73,6 +75,21 @@ class TestDiscoverLayout:
             _discover(relative)
         assert _discover(relative, path_policy="relaxed").regions[0].name == "sample"
         assert _discover(scan).regions[0].name == "sample"
+
+    def test_inaccessible_scan_directory(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        failure = PermissionError("access denied")
+        mocker.patch("spatialdata_io.readers.phenocycler._layout.list_directory", side_effect=failure)
+        with pytest.raises(PermissionError) as error:
+            _discover(tmp_path)
+        assert error.value is failure
+        assert any("phenocycler" in note and str(tmp_path) in note for note in failure.__notes__)
+
+    def test_missing_mask_names_selected_role(self, tmp_path: Path) -> None:
+        (tmp_path / "A.qptiff").touch()
+        with pytest.raises(FileNotFoundError) as error:
+            _discover(tmp_path, masks={"A": "mask.tif"})
+        assert error.value.filename == str(tmp_path / "mask.tif")
+        assert any("phenocycler" in note and "mask" in note for note in error.value.__notes__)
 
     def test_invalid_mask_owner(self, tmp_path: Path) -> None:
         (tmp_path / "A.qptiff").touch()
@@ -141,8 +158,10 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match=r"QPI \.tif"):
             _discover(unsupported)
         (tmp_path / "image.qptiff").mkdir()
-        with pytest.raises(IsADirectoryError, match=r"image.qptiff"):
+        with pytest.raises(IsADirectoryError) as error:
             _discover(tmp_path)
+        assert error.value.filename == str(tmp_path / "image.qptiff")
+        assert any("phenocycler" in note and "QPI scan" in note for note in error.value.__notes__)
 
     def test_selection_error_has_available_names(self, tmp_path: Path) -> None:
         (tmp_path / "name.qptiff").touch()

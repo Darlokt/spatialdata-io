@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.macsima._schemas import exposure_ms, identifier, normalize_image_type
-
-_CONTEXT = SourceIdentity("macsima", "channel image", version="v1.1")
-_PATH = Path("channel.tif")
 
 
 class TestNormalizeImageType:
@@ -27,12 +22,11 @@ class TestNormalizeImageType:
         ],
     )
     def test_normalizes_known_values(self, value: str, expected: str) -> None:
-        assert normalize_image_type(value, context=_CONTEXT, path=_PATH) == expected
+        assert normalize_image_type(value) == expected
 
     @pytest.mark.parametrize("value", ["stain", "bleach", "Other"])
     def test_unrecognized_codes_have_no_role(self, value: str) -> None:
-        with pytest.warns(UserWarning, match=rf"v1\.1.*channel\.tif.*unknown image type '{value}'"):
-            assert normalize_image_type(value, context=_CONTEXT, path=_PATH) is None
+        assert normalize_image_type(value) is None
 
 
 @pytest.mark.parametrize("value", ["-1", "+1", "1.0", "0x01", "1_000", "9" * 4301, str(2**64)])

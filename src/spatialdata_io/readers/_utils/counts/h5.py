@@ -34,6 +34,14 @@ FEATURE_ID_COLUMNS = ("gene_ids", "probe_ids", "feature_types")
 _TEXT_BATCH_SIZE = 262_144
 
 
+def decode_matrix_version(value: object, /) -> int:
+    """Decode a declared 10x count matrix schema version independently of the producer release."""
+    if isinstance(value, bool) or not isinstance(value, int | np.integer) or value <= 0:
+        message = f"Expected a positive integer matrix format version. Found version={value!r}."
+        raise ReaderFormatError(message)
+    return int(value)
+
+
 def _local_item(parent: h5py.Group, key: str) -> h5py.Group | h5py.Dataset:
     """Open a child through a hard link in the same HDF5 file."""
     if not isinstance(parent.get(key, getlink=True), h5py.HardLink):

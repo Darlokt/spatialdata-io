@@ -203,8 +203,11 @@ class TestDiscoverLayout:
             (analysis / "detected_transcripts.csv").mkdir()
         elif bad == "missing_raw_vocabulary":
             (tmp_path / "cell_by_gene.csv").unlink()
-        with pytest.raises((ReaderFormatError, FileNotFoundError, IsADirectoryError)):
+        expected = {"ambiguous": ReaderFormatError, "wrong_kind": IsADirectoryError}.get(bad, FileNotFoundError)
+        with pytest.raises(expected) as error:
             discover_layout(tmp_path, elements=_ALL, vpt_directory="vpt")
+        if bad in {"missing", "ambiguous"}:
+            assert sum("merscope cell boundaries" in note for note in error.value.__notes__) == 1
 
     def test_image_transform_wrong_kind(self, tmp_path: Path) -> None:
         _files(tmp_path, "images/mosaic_DAPI_z0.tif")

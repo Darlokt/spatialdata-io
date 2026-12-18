@@ -6,8 +6,20 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.counts.h5 import _h5_counts
+from spatialdata_io.readers._utils.counts.h5 import _h5_counts, decode_matrix_version
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+
+
+@pytest.mark.parametrize("value", [True, np.bool_(1), 0, -2, "2", np.asarray([2])])
+def test_invalid_matrix_version(value: object) -> None:
+    with pytest.raises(ReaderFormatError, match="positive integer matrix format version"):
+        decode_matrix_version(value)
+
+
+def test_matrix_version_preserves_unsigned_range() -> None:
+    version = decode_matrix_version(np.uint64(2**63))
+    assert type(version) is int
+    assert version == 2**63
 
 
 def _compressed(values: list[float], indices: list[int], dtype: str) -> sparse.csr_array:

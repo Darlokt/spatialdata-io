@@ -47,7 +47,8 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.counts.h5 import decode_matrix_version
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 
@@ -83,11 +84,7 @@ class CountMetadata:
     @property
     def spaceranger_version(self) -> str | None:
         """Keep the entire release suffix, including any build or prerelease identifiers."""
-        if self.software_version is None:
-            return None
-
-        producer, _, release = self.software_version.partition("-")
-        return release if producer == "spaceranger" and release.strip() else None
+        return _spaceranger_release(self.software_version)
 
     def table_metadata(self) -> dict[str, str]:
         """Retain the literal 10x annotations in the spatial library entry."""
@@ -99,6 +96,15 @@ class CountMetadata:
             )
             if value is not None
         }
+
+
+def _spaceranger_release(software: str | None) -> str | None:
+    """Only Space Ranger labels identify the producer release."""
+    if software is None:
+        return None
+
+    producer, _, release = software.partition("-")
+    return release if producer == "spaceranger" and release.strip() else None
 
 
 def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> dict[str, JsonValue]:
@@ -188,21 +194,21 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
     independent. Only a software label starting with ``spaceranger-``
     supplies a release for diagnostics.
     """
-    with reading(SourceIdentity("visium", "count metadata"), path), h5py.File(path, mode="r") as source:
-        attributes = source.attrs
-        chemistry = _text_attribute(attributes, "chemistry_description")
-        software = _text_attribute(attributes, "software_version")
+    software = None
+    try:
+        with h5py.File(path, mode="r") as source:
+            attributes = source.attrs
+            chemistry = _text_attribute(attributes, "chemistry_description")
+            software = _text_attribute(attributes, "software_version")
 
-        matrix_version: object = attributes.get("version")
-        if matrix_version is not None and (
-            isinstance(matrix_version, bool) or not isinstance(matrix_version, int | np.integer) or matrix_version <= 0
-        ):
-            message = f"Expected a positive integer matrix format version. Found version={matrix_version!r}."
-            raise ReaderFormatError(message)
-
-        return CountMetadata(
-            library_id=_text_attribute(attributes, "library_ids"),
-            chemistry_description=chemistry,
-            software_version=software,
-            matrix_format_version=None if matrix_version is None else int(matrix_version),
-        )
+            matrix_version: object = attributes.get("version")
+            schema = None if matrix_version is None else decode_matrix_version(matrix_version)
+            return CountMetadata(
+                library_id=_text_attribute(attributes, "library_ids"),
+                chemistry_description=chemistry,
+                software_version=software,
+                matrix_format_version=schema,
+            )
+    except Exception as error:
+        add_source_note(error, SourceIdentity("visium", "count metadata", _spaceranger_release(software)), path)
+        raise

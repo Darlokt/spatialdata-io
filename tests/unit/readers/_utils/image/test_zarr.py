@@ -71,6 +71,17 @@ class TestReadZarr:
         else:
             assert pixels[2, 4].compute() == 0
 
+    def test_missing_zip_at_compute_preserves_filename(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "raster.zip")
+        source = ZarrArraySource(path, "level", 2, (3, 5), (2, 4), np.dtype(np.uint32))
+        pixels = read_zarr(source, identity=CONTEXT)
+
+        with pytest.raises(FileNotFoundError) as error:
+            pixels[0, 0].compute(scheduler="synchronous")
+
+        assert error.value.filename == str(path)
+        assert any("volume" in note and "v1" in note for note in error.value.__notes__)
+
     def test_closes_zip_when_decoding_fails(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "raster.zip")
         with ZipStore(path, mode="w") as store:

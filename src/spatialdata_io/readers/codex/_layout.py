@@ -152,18 +152,16 @@ def _regional_name(raw: str, path: Path) -> str:
     return "reg" + digits.zfill(3)
 
 
-def _marker_id(path: Path, match: re.Match[str]) -> tuple[int, int, str]:
+def _marker_id(match: re.Match[str]) -> tuple[int, int, str]:
     """Extract positive cycle and channel numbers and the literal marker name from a filename."""
     cycle, channel = int(match[2]), int(match[3])
     marker = match[4]
     if cycle == 0 or channel == 0 or not marker.strip():
         message = (
             f"Expected positive cycle and channel numbers and a nonblank marker name. "
-            f"Found cycle {cycle}, channel {channel}, marker {marker!r}."
+            f"Found cycle {cycle}, channel {channel}, marker {marker!r} in {match.string!r}."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
     return cycle, channel, marker
 
 
@@ -461,7 +459,8 @@ def _sidecar(root: DatasetRoot, path: Path, names: tuple[Path, ...] | None) -> A
 
 def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
     """Reject multiple uses of one physical file, including symlink and hard-link aliases."""
-    stat = path.stat()
+    with reading(_LAYOUT_CONTEXT, path):
+        stat = path.stat()
     key = (stat.st_dev, stat.st_ino)
     if key in used:
         message = "Expected independent selected artifacts. Found the same file in multiple roles or regions."
@@ -471,21 +470,20 @@ def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
     used.add(key)
 
 
-def _marker_planes(root: DatasetRoot, choices: _Images) -> tuple[list[Path], tuple[tuple[int, int, str], ...]]:
+def _marker_planes(choices: _Images) -> tuple[list[Path], tuple[tuple[int, int, str], ...]]:
     """Order one region by numeric cycle and channel, rejecting duplicate acquisitions."""
-    ordered = sorted((_marker_id(p, m), p) for p, m in choices.markers)
+    ordered = sorted((_marker_id(m), p) for p, m in choices.markers)
     paths = [p for _, p in ordered]
     if len({p.parent for p in paths}) != 1:
         message = f"Expected one directory of marker planes per region. Found {paths!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, root.path)
-        raise failure
-    for (prev, _), (cur, p) in pairwise(ordered):
+        raise ReaderFormatError(message)
+    for (prev, first), (cur, second) in pairwise(ordered):
         if prev[:2] == cur[:2]:
-            message = f"Expected unique marker planes. Found duplicate cycle {cur[0]}, channel {cur[1]}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _IMAGE_CONTEXT, p)
-            raise failure
+            message = (
+                f"Expected unique marker planes. Found duplicate cycle {cur[0]}, channel {cur[1]} "
+                f"in {first} and {second}."
+            )
+            raise ReaderFormatError(message)
     markers = tuple(key for key, _ in ordered)
     return paths, markers
 
@@ -525,7 +523,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
             stem = scan.stem
             paths = [scan.preferred()] if override is None else []
         elif choices.markers:
-            paths, markers = _marker_planes(root, choices)
+            paths, markers = _marker_planes(choices)
         else:
             paths = [require_unique_path(choices.files, search_path=root.path)]
 

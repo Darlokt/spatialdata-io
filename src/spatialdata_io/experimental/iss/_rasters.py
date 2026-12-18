@@ -57,9 +57,10 @@ def _base(path: ArtifactFile) -> TiffLevelSelection:
     selection = select_level(metadata, None, 0)
     for plane in selection.storage.planes:
         if plane.orientation not in (None, 1):
+            location = "" if plane.path == path else f"{plane.path} "
             message = (
                 f"Expected top-left (1) or absent Orientation. "
-                f"Found {plane.path} IFD {plane.index} Orientation={plane.orientation}."
+                f"Found {location}IFD {plane.index} Orientation={plane.orientation}."
             )
             raise ReaderFormatError(message)
     return selection
@@ -69,9 +70,10 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
     """Require one integer YX plane while retaining singleton spatial axes."""
     for plane in selection.storage.planes:
         if plane.compression not in _MASK_CODECS:
+            location = "" if plane.path == selection.path else f"{plane.path} "
             message = (
                 f"Expected a lossless mask compression in {_MASK_CODECS}. "
-                f"Found {plane.path} IFD {plane.index} Compression={plane.compression}."
+                f"Found {location}IFD {plane.index} Compression={plane.compression}."
             )
             failure = ReaderFormatError(message)
             add_source_note(failure, _LABELS, selection.path)
@@ -137,11 +139,11 @@ def read_rasters(
     which pyramid levels are safe for both models and bounds the IDs that
     a linked table can represent.
     """
-    with reading(_LABELS):
+    with reading(_LABELS, labels_file):
         mask = _base(labels_file) if labels_file is not None else None
     labels = _mask(mask, raster) if mask is not None else None
 
-    with reading(_IMAGE):
+    with reading(_IMAGE, image_file):
         image = _base(image_file) if image_file is not None else None
     pixels = channels = None
     if image is not None:

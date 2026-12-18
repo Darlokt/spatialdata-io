@@ -11,10 +11,21 @@ from spatialdata.transformations import Identity, Scale, get_transformation
 from xarray import DataArray
 
 from spatialdata_io.experimental import iss
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from spatialdata_io.experimental.iss._layout import Element
+
+
+@pytest.mark.parametrize(("product", "filename"), [("fullres_image", "raw.ome.tif"), ("cell_labels", "label.ome.tif")])
+def test_unreadable_tiff_identifies_selected_file(tmp_path: Path, product: Element, filename: str) -> None:
+    path = tmp_path / filename
+    path.touch()
+    with pytest.raises(RasterFormatError) as error:
+        iss(tmp_path, elements=(product,))
+    assert any(product in note and str(path) in note for note in error.value.__notes__)
 
 
 @pytest.mark.parametrize("codec", [1, 5, 8, 32946, 32773, 34925, 50000])
@@ -41,8 +52,9 @@ def test_unsafe_mask_encoding(tmp_path: Path, tag: int, value: int) -> None:
     if value != 7:
         with tifffile.TiffFile(path, mode="r+") as file:
             file.pages.first.tags[tag].overwrite(value)
-    with pytest.raises(ReaderFormatError, match=rf"labels.tif IFD 0 .*={value}"):
+    with pytest.raises(ReaderFormatError, match=rf"IFD 0 .*={value}") as error:
         iss(tmp_path, elements=("cell_labels",), cell_labels_file=path)
+    assert "\n".join([str(error.value), *error.value.__notes__]).count(str(path)) == 1
 
 
 def test_second_image_plane_orientation(tmp_path: Path) -> None:

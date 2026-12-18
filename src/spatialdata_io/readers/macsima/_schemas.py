@@ -24,11 +24,10 @@ from typing import TYPE_CHECKING, Literal
 
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
 
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
@@ -109,13 +108,6 @@ def exposure_ms(text: str | None, unit: str | None) -> float | None:
     raise ReaderFormatError(message)
 
 
-def normalize_image_type(value: str, *, context: SourceIdentity, path: Path) -> ImageType | None:
+def normalize_image_type(value: str) -> ImageType | None:
     """Keep unknown codes separate from roles even when the literal code is 'stain'."""
-    role = _IMAGE_TYPES.get(value)
-    if role is None:
-        release = f" ({context.version})" if context.version else ""
-        warn_user(
-            f"{context.reader} {context.artifact}{release} {path} has unknown image type {value!r}. Keeping the "
-            f"original label."
-        )
-    return role
+    return _IMAGE_TYPES.get(value)

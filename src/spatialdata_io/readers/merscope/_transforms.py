@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -47,39 +47,29 @@ def read_transform(path: ArtifactFile) -> Affine:
     in either direction before attaching the affine to any image.
     """
     context = SourceIdentity("merscope", "micron-to-mosaic transform")
-    try:
-        with path.open(encoding="utf-8") as source:
-            matrix = _parse_matrix(source)
-    except OSError as error:
-        add_source_note(error, context, path)
-        raise
-    except (UnicodeError, ValueError) as error:
-        message = "Expected a 3x3 space-delimited numeric matrix. Found malformed transform values."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure from error
+    with reading(context, path):
+        try:
+            with path.open(encoding="utf-8") as source:
+                matrix = _parse_matrix(source)
+        except ValueError as error:
+            message = "Expected a 3x3 space-delimited numeric matrix. Found malformed transform values."
+            raise ReaderFormatError(message) from error
 
-    # A nonfinite coefficient can still give a finite inverse, e.g. diag(inf, 1, 1).
-    if not np.isfinite(matrix).all() or not np.array_equal(matrix[-1], [0, 0, 1]):
-        message = f"Expected a finite 3x3 matrix with homogeneous row [0, 0, 1]. Found matrix shape/values {matrix!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
+        # A nonfinite coefficient can still give a finite inverse, e.g. diag(inf, 1, 1).
+        if not np.isfinite(matrix).all() or not np.array_equal(matrix[-1], [0, 0, 1]):
+            message = f"Expected a finite 3x3 matrix with homogeneous row [0, 0, 1]. Found {matrix!r}."
+            raise ReaderFormatError(message)
 
-    try:
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            inverse = np.linalg.inv(matrix)
-    except np.linalg.LinAlgError as error:
-        message = "Expected an invertible affine transform. Found singular XY calibration."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure from error
-    if not np.isfinite(inverse).all():
-        message = "Expected a finite float64 inverse affine. Found nonfinite inverse calibration."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
-    return Affine(inverse, input_axes=("x", "y"), output_axes=("x", "y"))
+        try:
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                inverse = np.linalg.inv(matrix)
+        except np.linalg.LinAlgError as error:
+            message = "Expected an invertible affine transform. Found singular XY calibration."
+            raise ReaderFormatError(message) from error
+        if not np.isfinite(inverse).all():
+            message = "Expected a finite float64 inverse affine. Found nonfinite inverse calibration."
+            raise ReaderFormatError(message)
+        return Affine(inverse, input_axes=("x", "y"), output_axes=("x", "y"))
 
 
 def _parse_matrix(source: Iterable[str]) -> np.ndarray[tuple[int, int], np.dtype[np.float64]]:

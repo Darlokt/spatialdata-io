@@ -92,7 +92,7 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
         logical = entry / path.relative_to(directory)
         with reading(_CONTEXT):
             file = root.file(path)
-        stat = file.stat()
+            stat = file.stat()
         key = (stat.st_dev, stat.st_ino)
         if stat.st_ino and key in seen:
             message = f"Expected distinct channel files. Found alias of {seen[key]}."

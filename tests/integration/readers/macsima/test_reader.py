@@ -150,8 +150,11 @@ def test_unknown_acquisitions_keep_vendor_text(tmp_path: Path, profile: Profile,
         ],
         profile=profile,
     )
-    with pytest.warns(UserWarning, match=f"unknown image type '{code}'"):
+    with pytest.warns(UserWarning, match=f"unknown image type '{code}'") as warnings:
         result = macsima(tmp_path, elements="all")
+    assert str(tmp_path) in str(warnings[0].message)
+    if profile == "ScanType":
+        assert "v1.1" in str(warnings[0].message)
     assert list(result.images) == ["fullres_image"]
     assert list(result.tables) == ["channel_table"]
     assert result.tables["channel_table"].var["image_type"].tolist() == [code, "autofluorescence"]

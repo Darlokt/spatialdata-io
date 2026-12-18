@@ -8,6 +8,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 from shapely.geometry import box
 from spatialdata import read_zarr
 from spatialdata.transformations import Identity, Scale, get_transformation
@@ -19,7 +20,6 @@ from tests.integration.readers.generic._fixtures import write_geojson, write_mar
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
@@ -154,7 +154,8 @@ def test_selected_series_and_failed_append(tmp_path: Path, runner: CliRunner) ->
     assert get_transformation(raster, get_all=True) == {"slide": Scale([1, 2, 2], axes=("c", "y", "x"))}
 
 
-def test_command_failure_in_script(tmp_path: Path) -> None:
+@pytest.mark.parametrize("axes", ["yyy", "yx"])
+def test_command_failure_in_script(tmp_path: Path, axes: str) -> None:
     source = tmp_path / "sample.tif"
     source.touch()
     output = tmp_path / "failed.zarr"
@@ -171,7 +172,7 @@ def test_command_failure_in_script(tmp_path: Path) -> None:
             "--coordinate-system",
             "px",
             "--data-axes",
-            "yyy",
+            axes,
         ],
         check=False,
         text=True,
@@ -179,8 +180,12 @@ def test_command_failure_in_script(tmp_path: Path) -> None:
         cwd=tmp_path,
     )
     assert result.returncode != 0
-    assert "data_axes" in result.stderr
-    assert str(source) in result.stderr
+    if axes == "yyy":
+        assert "data_axes" in result.stderr
+    else:
+        assert "Traceback" not in result.stderr
+        assert "generic image" in result.stderr
+    assert result.stderr.count(str(source)) == 1
     assert not result.stdout
     assert not output.exists()
 
@@ -204,3 +209,16 @@ def test_writer_failure_is_reported(tmp_path: Path, runner: CliRunner, mocker: M
     assert "Conflicting file" in conflict.stderr
     assert "--append" not in conflict.stderr
     assert not conflict.stdout
+
+
+@pytest.mark.parametrize("failure", [ValueError("unexpected value"), IndexError("unexpected index")])
+def test_unexpected_writer_error_propagates(
+    tmp_path: Path, runner: CliRunner, mocker: MockerFixture, failure: Exception
+) -> None:
+    source = write_geojson(tmp_path / "regions.geojson", [box(0, 0, 1, 1)])
+    mocker.patch("spatialdata.SpatialData.write", side_effect=failure)
+    result = runner.invoke(
+        cli, ["generic", "-i", str(source), "-o", str(tmp_path / "out.zarr"), "--coordinate-system", "px"]
+    )
+    assert result.exception is failure
+    assert not result.stdout

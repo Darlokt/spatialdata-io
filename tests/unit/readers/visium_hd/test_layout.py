@@ -269,6 +269,7 @@ class TestDiscoverLayout:
         with pytest.raises(expected) as error:
             discover_layout(tmp_path, _DEFAULT)
         assert error.value.filename == str(spatial)
+        assert any("visium_hd image directory" in note for note in error.value.__notes__)
 
     def test_missing_requested_cytassist(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -376,12 +377,23 @@ class TestDiscoverLayout:
         with pytest.raises(NotADirectoryError) as error:
             discover_layout(tmp_path, replace(selected, elements=None))
         assert error.value.filename == str(segmented)
+        assert any("visium_hd segmented outputs" in note for note in error.value.__notes__)
 
         (binned / "square_002um").rename(tmp_path / "unused")
         (binned / "square_002um").touch()
         with pytest.raises(NotADirectoryError) as error:
             discover_layout(tmp_path, selected)
         assert error.value.filename == str(binned / "square_002um")
+        assert any("visium_hd bin directories" in note for note in error.value.__notes__)
+
+    def test_required_cell_counts(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path)
+        counts = tmp_path / "segmented_outputs/filtered_feature_cell_matrix.h5"
+        counts.unlink()
+        with pytest.raises(FileNotFoundError) as error:
+            discover_layout(tmp_path, replace(_DEFAULT, elements=frozenset({"cell_table"})))
+        assert error.value.filename == str(counts)
+        assert any("visium_hd cell counts" in note for note in error.value.__notes__)
 
     def test_fullres_requires_explicit_source(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, fullres="root")

@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from scipy import sparse
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._layout import CountSource
     from spatialdata_io.readers.xenium._metadata import GenePanel, ProteinPanel
 
@@ -105,12 +105,7 @@ def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource) -> Featur
     return FeatureIndex(features, barcodes, barcode_path, feature_path)
 
 
-def _source_path(source: CountSource) -> Path:
-    """Identify the count artifact to name in errors."""
-    return source.matrix.file if isinstance(source, MtxFiles) else source.file
-
-
-def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bool = False) -> ArtifactDirectory:
+def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bool = False) -> dict[str, MtxMember]:
     """Require all three MEX members and skip matrix extraction for transcript-only reads."""
     try:
         with tarfile.open(file, "r:gz") as archive:
@@ -133,16 +128,20 @@ def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bo
                 raise ReaderFormatError(message)
 
             # Never use a deposited parent name to construct a destination path.
-            selected = [
-                member.replace(name=f"cell_feature_matrix/{path.name}", deep=False)
+            selected = {
+                path: member.replace(name=f"cell_feature_matrix/{path.name}", deep=False)
                 for member, path in zip(members, paths, strict=True)
                 if not metadata_only or path.name != "matrix.mtx.gz"
-            ]
-            archive.extractall(destination, members=selected, filter="data")
+            }
+            archive.extractall(destination, members=selected.values(), filter="data")
     except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as error:
         message = f"Expected a readable gzip MEX archive. Found {error!s}."
         raise ReaderFormatError(message) from error
-    return require_directory(destination / "cell_feature_matrix")
+    directory = require_directory(destination / "cell_feature_matrix")
+    return {
+        path.name: MtxMember(require_file(directory / path.name), compressed=True, archive_member=Path(path))
+        for path in selected
+    }
 
 
 def _read_matrix(
@@ -154,14 +153,8 @@ def _read_matrix(
     if isinstance(source, MtxFiles):
         return read_10x_mtx(source)
     with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
-        directory = _extract_archive(source.file, Path(temporary))
-        return read_10x_mtx(
-            MtxFiles(
-                MtxMember(require_file(directory / "matrix.mtx.gz"), compressed=True),
-                MtxMember(require_file(directory / "barcodes.tsv.gz"), compressed=True),
-                MtxMember(require_file(directory / "features.tsv.gz"), compressed=True),
-            ),
-        )
+        members = _extract_archive(source.file, Path(temporary))
+        return read_10x_mtx(MtxFiles(members["matrix.mtx.gz"], members["barcodes.tsv.gz"], members["features.tsv.gz"]))
 
 
 def _protein_scaling(source: CountSource) -> int:
@@ -277,10 +270,10 @@ def read_counts(
         without a valid HDF5 factor and metric, a supplied panel omits a protein,
         or source columns conflict with the added panel annotations.
     """
-    path = _source_path(source)
-    with reading(context, None if isinstance(source, MtxFiles) else path):
+    with reading(context, None if isinstance(source, MtxFiles) else source.file):
         matrix, source_obs, var = _read_matrix(source)
         axes = _axes(var.index, source_obs.index, source)
+    path = axes.feature_path
     feature_ids = pd.Index(var["gene_ids"])
     selected_types = var["feature_types"].to_numpy(dtype=np.str_)
     if feature_types is None:
@@ -331,9 +324,9 @@ def _mtx_feature_index(
     barcodes: MtxMember,
 ) -> tuple[pd.Index, pd.Index]:
     """Project the feature symbols and barcodes needed by a transcript-only read."""
-    with reading(SourceIdentity("10x", "MEX features"), features.file):
+    with reading(SourceIdentity("10x", "MEX features"), features.source_path):
         names = read_10x_mtx_fields(features, {"symbol": 1})
-    with reading(SourceIdentity("10x", "MEX barcodes"), barcodes.file):
+    with reading(SourceIdentity("10x", "MEX barcodes"), barcodes.source_path):
         ids = read_10x_mtx_fields(barcodes, {"barcode": 0})
     return pd.Index(names["symbol"].array, dtype="str"), pd.Index(ids["barcode"].array, dtype="str")
 
@@ -351,9 +344,6 @@ def read_feature_index(source: CountSource) -> FeatureIndex:
         names, barcodes = _mtx_feature_index(source.features, source.barcodes)
     else:
         with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
-            directory = _extract_archive(source.file, Path(temporary), metadata_only=True)
-            names, barcodes = _mtx_feature_index(
-                MtxMember(require_file(directory / "features.tsv.gz"), compressed=True),
-                MtxMember(require_file(directory / "barcodes.tsv.gz"), compressed=True),
-            )
+            members = _extract_archive(source.file, Path(temporary), metadata_only=True)
+            names, barcodes = _mtx_feature_index(members["features.tsv.gz"], members["barcodes.tsv.gz"])
     return _axes(names, barcodes, source)

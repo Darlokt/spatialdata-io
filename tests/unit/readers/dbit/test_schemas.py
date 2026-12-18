@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -11,10 +9,7 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.dbit._schemas import Barcodes, decode_barcodes, spot_ordinals, validate_table
-
-_MAP = ArtifactFile(Path("map.txt"))
 
 
 @pytest.mark.parametrize(
@@ -51,13 +46,13 @@ def test_equal_complete_axes(labels: list[str], bases: list[str]) -> None:
     [
         (["TTTTTTTTAAAAAAAA-1", "ttttttttaaaaaaaa-2"], "repeated"),
         (["TTTTTTTTAAAAAAAA-1", "T"], "16-base"),
-        (["AAAAAAAATTTTTTTT"], "map.txt.*unknown B"),
-        (["TTTTTTTTTTTTTTTT"], "map.txt.*unknown A"),
+        (["AAAAAAAATTTTTTTT"], "unknown B"),
+        (["TTTTTTTTTTTTTTTT"], "unknown A"),
     ],
 )
 def test_barcode_identity(ids: list[str], message: str) -> None:
     with pytest.raises(ReaderFormatError, match=message):
-        spot_ordinals(pd.Index(ids), Barcodes({"TTTTTTTT": 1}, {"AAAAAAAA": 1}), _MAP)
+        spot_ordinals(pd.Index(ids), Barcodes({"TTTTTTTT": 1}, {"AAAAAAAA": 1}))
 
 
 @pytest.mark.parametrize("names", [["x", "x"], ["x", ""], ["x", None], ["x", 2]])

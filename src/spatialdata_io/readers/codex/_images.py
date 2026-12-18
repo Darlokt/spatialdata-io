@@ -78,34 +78,24 @@ _MAX_CHANNEL_NAMES_BYTES = 1024 * 1024
 
 def _montage_names(path: ArtifactFile, count: int) -> list[str]:
     """Read the bounded sidecar and require one nonblank name per acquisition plane."""
-    try:
-        with path.open("rb") as handle:
-            data = handle.read(_MAX_CHANNEL_NAMES_BYTES + 1)
-    except OSError as error:
-        add_source_note(error, _CHANNEL_CONTEXT, path)
-        raise
+    with path.open("rb") as handle:
+        data = handle.read(_MAX_CHANNEL_NAMES_BYTES + 1)
     if len(data) > _MAX_CHANNEL_NAMES_BYTES:
         message = "Expected a channel-name file of at most 1 MiB. Found more than 1 MiB."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CHANNEL_CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
 
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
         names = [name.strip() for name in data.decode(encoding).splitlines()]
     except UnicodeDecodeError as error:
         message = f"Expected UTF-8 or BOM-marked UTF-16 text. Found {error!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CHANNEL_CONTEXT, path)
-        raise failure from error
+        raise ReaderFormatError(message) from error
     if len(names) != count or any(not name or "\x00" in name for name in names):
         message = (
             f"Expected {count} nonblank channel names in acquisition order. "
             f"Found {len(names)} entries, possibly blank or containing NUL."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CHANNEL_CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
     return names
 
 
@@ -283,7 +273,8 @@ def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Arr
 
     names = list(source.labels or ())
     if not names and sidecar is not None:
-        names = _montage_names(sidecar, count)
+        with reading(_CHANNEL_CONTEXT, sidecar):
+            names = _montage_names(sidecar, count)
     axes = source.axes
     if not names:
         names = [f"cyc{cycle + 1:03d}_ch{channel + 1:03d}" for cycle in range(cycles) for channel in range(channels)]

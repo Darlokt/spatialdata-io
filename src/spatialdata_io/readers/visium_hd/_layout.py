@@ -287,12 +287,12 @@ def _root_images(root: DatasetRoot, entries: tuple[Path, ...], wanted: dict[str,
     if not wanted:
         return None
     context = _context("image directory")
-    candidates = [
-        path
-        for path, directory in _packaged_directories(root, entries, "spatial").items()
-        if any(item.name in wanted.values() for item in list_directory(directory))
-    ]
     with reading(context):
+        candidates = [
+            path
+            for path, directory in _packaged_directories(root, entries, "spatial").items()
+            if any(item.name in wanted.values() for item in list_directory(directory))
+        ]
         return optional_unique_path(candidates, search_path=root.path)
 
 
@@ -365,7 +365,8 @@ def _bin_directories(
         failure = ReaderFormatError(message)
         add_source_note(failure, _context("bin selection"), root.path)
         raise failure
-    directories = {size: root.directory(entry) for size, entry in candidates.items()}
+    with reading(context):
+        directories = {size: root.directory(entry) for size, entry in candidates.items()}
     selected = directories if sizes == "all" else {size: directories[size] for size in sizes}
     return directories.get(SPOT_PITCH_UM), selected
 
@@ -443,7 +444,8 @@ def _segmentation(
         return None
 
     resolve_directory = root.optional_directory if items is None else root.directory
-    directory = resolve_directory("segmented_outputs")
+    with reading(_context("segmented outputs")):
+        directory = resolve_directory("segmented_outputs")
     if directory is None:
         return None
 
@@ -460,7 +462,8 @@ def _segmentation(
     if cell is None and (nucleus is None or not derive):
         return boundaries
     find_counts = root.file if cell is not None or require_table else root.optional_file
-    counts = find_counts(directory / f"{selection.cell_counts}_feature_cell_matrix.h5")
+    with reading(_context("cell counts")):
+        counts = find_counts(directory / f"{selection.cell_counts}_feature_cell_matrix.h5")
     if counts is None:
         return boundaries
 
@@ -520,9 +523,9 @@ def _require_bins_only(
     """Reduced grids cannot register images or segmentation alongside the selected bins."""
     with reading(_context("segmented outputs")):
         segmented = root.optional_directory("segmented_outputs")
-    has_shapes = segmented is not None and any(
-        root.optional_file(path) is not None for path in _polygon_paths(segmented)
-    )
+        has_shapes = segmented is not None and any(
+            root.optional_file(path) is not None for path in _polygon_paths(segmented)
+        )
     if has_shapes or _images(root, base, selection, spatial, wanted) is not None:
         message = (
             "Expected a native 2 µm grid and calibrated geometry, or an explicit bins-only selection. "

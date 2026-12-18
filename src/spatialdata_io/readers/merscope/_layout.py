@@ -151,8 +151,7 @@ def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
         for kind in _SEGMENTATIONS
         if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet")) is not None
     ]
-    with reading(_BOUNDARY_CONTEXT):
-        require_unique_path([path for path, _ in candidates], search_path=analysis.path)
+    require_unique_path([path for path, _ in candidates], search_path=analysis.path)
     return candidates[0]
 
 
@@ -226,8 +225,12 @@ def _mosaics(
 
 def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool) -> frozenset[Element]:
     """Keep instrument events and mosaics distinct from VPT cell products."""
-    instrument = {path.name for path in list_directory(root.path)}
-    names = instrument if analysis is root else {path.name for path in list_directory(analysis.path)}
+    with reading(_ROOT_CONTEXT, root.path):
+        instrument = {path.name for path in list_directory(root.path)}
+    names = instrument
+    if analysis is not root:
+        with reading(_VPT_CONTEXT, analysis.path):
+            names = {path.name for path in list_directory(analysis.path)}
 
     products: set[Element] = set()
     if {"cell_by_gene.csv", "cell_metadata.csv"} <= names:

@@ -118,7 +118,7 @@ def generic_command(input_path: Path, output_path: Path, **options: Unpack[_Gene
             raster_compressor=options["raster_compressor"],
             shapes_geometry_encoding=options["shapes_geometry_encoding"],
         )
-    except (ValueError, IndexError, OSError) as error:
+    except OSError as error:
         if (
             isinstance(error, FileExistsError)
             and not options["append"]
@@ -128,8 +128,10 @@ def generic_command(input_path: Path, output_path: Path, **options: Unpack[_Gene
                 f"Destination exists: {output_path}. Choose a new --output path. "
                 "Use --append only with a compatible SpatialData store and an unused element name."
             )
-        else:
+        elif error.filename is None and not getattr(error, "__notes__", ()):
             message = f"{input_path} to {output_path}: {error_details(error)}"
+        else:
+            message = error_details(error)
         raise click.ClickException(message) from error
     action = "Appended to" if options["append"] else "Created"
     click.echo(f"{action} {output_path}")

@@ -109,7 +109,11 @@ def read_spots(
         var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
         sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
 
-        ordinals = spot_ordinals(obs.index, barcodes, layout.barcode_positions)
+        try:
+            ordinals = spot_ordinals(obs.index, barcodes)
+        except ReaderFormatError as error:
+            error.add_note(f"Matching observation IDs against {layout.barcode_positions}")
+            raise
         obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
         obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
         obs["region"] = constant_categorical(SQUARES, len(obs))

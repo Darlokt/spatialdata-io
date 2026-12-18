@@ -112,13 +112,13 @@ def generic_to_zarr(  # noqa: PLR0913
     Raises
     ------
     FileExistsError
-        If the destination already exists during creation.
+        If the destination exists during creation or the requested element name is taken during append.
     FileNotFoundError, NotADirectoryError
         If the input is missing or the append destination is missing or not a directory.
     ReaderFormatError
         If the input format, store hierarchy, version or consolidated index is invalid.
     TypeError, ValueError
-        For invalid options, incompatible encodings or a name collision.
+        For invalid options or incompatible encodings.
 
     Notes
     -----
@@ -148,17 +148,18 @@ def generic_to_zarr(  # noqa: PLR0913
     >>> list(reopened.images), list(reopened.shapes)
     (['slide'], ['regions'])
     """
-    source = prepare_input(
-        path,
-        coordinate_system=coordinate_system,
-        use_feature_ids=use_feature_ids,
-        invalid_geometries=invalid_geometries,
-        data_axes=data_axes,
-        tiff_series=tiff_series,
-        tiff_level=tiff_level,
-        scale_factors=scale_factors,
-        chunks=chunks,
-    )
+    with reading(SourceIdentity("generic", "input options"), Path(path)):
+        source = prepare_input(
+            path,
+            coordinate_system=coordinate_system,
+            use_feature_ids=use_feature_ids,
+            invalid_geometries=invalid_geometries,
+            data_axes=data_axes,
+            tiff_series=tiff_series,
+            tiff_level=tiff_level,
+            scale_factors=scale_factors,
+            chunks=chunks,
+        )
     if not isinstance(append, bool):
         message = "append must be a boolean."
         raise TypeError(message)
@@ -243,8 +244,8 @@ def _check_destination(destination: Path, key: str) -> None:
             message = f"Expected a consistent SpatialData 0.2 store on Zarr 3. Found {error!s}."
             raise ReaderFormatError(message) from error
     if contains_element_name(names, key):
-        message = f"Name {key!r} already exists in {destination}. Provide a different name."
-        raise ValueError(message)
+        message = f"Name {key!r} already exists. Provide a different name."
+        raise FileExistsError(errno.EEXIST, message, str(destination))
 
 
 def _validate_write_options(

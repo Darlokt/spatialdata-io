@@ -68,6 +68,15 @@ def _layout(root: Path, table: ad.AnnData) -> SpotsLayout:
     return SpotsLayout(DatasetRoot.open(root, path_policy="strict"), "sample", path, positions, None)
 
 
+def test_unknown_barcode_identifies_both_sources(tmp_path: Path) -> None:
+    layout = _layout(tmp_path, ad.AnnData(np.ones((1, 1))))
+    layout.barcode_positions.write_text("A1\tAAAAAAAA\nB1\tTTTTTTTT\n")
+    with pytest.raises(ReaderFormatError, match="unknown B") as error:
+        read_spots(layout, spot_inset=0, aligned_image=None)
+    assert any(str(layout.barcode_positions) in note for note in error.value.__notes__)
+    assert any(str(layout.table) in note for note in error.value.__notes__)
+
+
 def test_decoded_integer_feature_index(tmp_path: Path) -> None:
     layout = _layout(tmp_path, ad.AnnData(np.ones((1, 2))))
     with h5py.File(layout.table, "a") as handle:

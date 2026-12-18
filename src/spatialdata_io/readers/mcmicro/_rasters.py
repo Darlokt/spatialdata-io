@@ -141,12 +141,7 @@ def _agree(source: Raster, grid: ImageGrid) -> None:
     sizes = source.grid.declared_sizes_um
     if grid.rewritten is not None and sizes == grid.rewritten:
         return
-    with reading(_CALIBRATION_CONTEXT, source.level.path):
-        require_matching_pixel_sizes(
-            sizes,
-            grid.declared_sizes_um,
-            axes="xy",
-        )
+    require_matching_pixel_sizes(sizes, grid.declared_sizes_um, axes="xy")
 
 
 def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", "nf_core"] | None) -> ImageGrid:
@@ -159,10 +154,8 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
     grid = source.grid
     reference = parent.grid
     if backsub and grid.shape != reference.shape:
-        message = f"Expected original grid {reference.shape}. Found corrected YX {grid.shape}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, source.level.path)
-        raise failure
+        message = f"Expected original grid {reference.shape} from {parent.level.path}. Found corrected YX {grid.shape}."
+        raise ReaderFormatError(message)
 
     rewritten = reference.rewritten
     if backsub and grid.declared_sizes_um != reference.declared_sizes_um:
@@ -195,12 +188,13 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
 ) -> Raster:
     """Check native extent and spacing, plus channel identity when a panel is available."""
     source = _inspect(path, name, frame, labels=False)
-    with reading(_IMAGE_CONTEXT, path):
-        if parent:
+    if parent:
+        with reading(_CALIBRATION_CONTEXT, path):
             source = Raster(source.level, _derived(source, parent, backsub=backsub))
-            if not backsub and source.channels != parent.channels:
-                message = f"Expected all {parent.channels} parent channels. Found {source.channels} core channels."
-                raise ReaderFormatError(message)
+    with reading(_IMAGE_CONTEXT, path):
+        if parent and not backsub and source.channels != parent.channels:
+            message = f"Expected all {parent.channels} parent channels. Found {source.channels} core channels."
+            raise ReaderFormatError(message)
 
         if panel:
             if source.channels != len(panel.features):
@@ -226,7 +220,8 @@ def inspect_labels(path: ArtifactFile, grid: ImageGrid) -> Raster:
         failure = ReaderFormatError(message)
         add_source_note(failure, _LABELS_CONTEXT, path)
         raise failure
-    _agree(source, grid)
+    with reading(_CALIBRATION_CONTEXT, path):
+        _agree(source, grid)
     return Raster(source.level, grid)
 
 

@@ -129,15 +129,15 @@ class TestReadCountMetadata:
         assert result == CountMetadata("library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2)
         assert result.spaceranger_version == "2.1.0"
 
-    @pytest.mark.parametrize("value", [True, 0, -2, "2", np.asarray([2])])
-    def test_rejects_malformed_matrix_format_version(self, tmp_path: Path, value: object) -> None:
+    def test_rejects_malformed_matrix_format_version(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "counts.h5")
         with h5py.File(path, "w") as source:
-            source.attrs["version"] = value
+            source.attrs["software_version"] = "spaceranger-4.1.0"
+            source.attrs["version"] = -2
 
         with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as caught:
             read_count_metadata(path)
-        assert any(str(path) in note for note in caught.value.__notes__)
+        assert any(str(path) in note and "4.1.0" in note for note in caught.value.__notes__)
 
     def test_absent_attributes_are_none(self, tmp_path: Path) -> None:
         path = tmp_path / "counts.h5"

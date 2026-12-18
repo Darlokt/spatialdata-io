@@ -547,8 +547,9 @@ def test_derived_grids_require_matching_extents_and_all_planes(tmp_path: Path) -
         photometric="minisblack",
         metadata={"axes": "CYX"},
     )
-    with pytest.raises(ReaderFormatError, match="original grid"):
+    with pytest.raises(ReaderFormatError, match="original grid") as error:
         mcmicro(tmp_path, elements=("segmentations",))
+    assert sum("patient-2_backsub.ome.tif" in note for note in error.value.__notes__) == 1
 
 
 def test_table_only_checks_measured_panel_and_skips_unmeasured_masks(tmp_path: Path) -> None:

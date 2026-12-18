@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
+from spatialdata_io.readers._utils.counts.h5 import decode_matrix_version
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
@@ -176,6 +177,16 @@ def read_bin_scale_factors(
     return factors
 
 
+def _library_id(raw: object) -> str | None:
+    """Accept an absent ID, scalar text or one library in an array."""
+    if isinstance(raw, np.ndarray) and raw.ndim:
+        if raw.size != 1:
+            message = f"Expected exactly one library ID. Found {raw.size} library IDs."
+            raise ReaderFormatError(message)
+        raw = raw.reshape(-1)[0]
+    return None if raw is None else decode_hdf5_text(raw, attribute="library_ids")
+
+
 def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identity:
     """Read the selected HDF5 artifact's run identity and format declaration.
 
@@ -185,56 +196,30 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
     Return these values independently of the open file.
     """
     artifact = "feature slice identity" if feature_slice else "count identity"
-    context = SourceIdentity("visium_hd", artifact)
+    version: str | None = None
     try:
         with h5py.File(path, "r") as source:
             software: tuple[str, ...] = ()
-            version: str | None = None
             if "software_version" in source.attrs:
-                with reading(context, path):
-                    text = decode_hdf5_text(
-                        source.attrs["software_version"],
-                        attribute="software_version",
-                    )
+                text = decode_hdf5_text(source.attrs["software_version"], attribute="software_version")
                 version = text.removeprefix("spaceranger-") or text
                 software = (text,)
-                context = SourceIdentity("visium_hd", artifact, version)
 
-            raw: object = source.attrs.get("library_ids")
-            if isinstance(raw, np.ndarray) and raw.ndim:
-                if raw.size != 1:
-                    message = f"Expected exactly one library ID. Found {raw.size} library IDs."
-                    failure = ReaderFormatError(message)
-                    add_source_note(failure, context, path)
-                    raise failure
-                raw = raw.reshape(-1)[0]
-            with reading(context, path):
-                library_id = None if raw is None else decode_hdf5_text(raw, attribute="library_ids")
-
+            library_id = _library_id(source.attrs.get("library_ids"))
             declared: object = source.attrs.get("version")
             if declared is None:
                 return Identity(version, library_id, software)
-
             if feature_slice:
-                with reading(context, path):
-                    return Identity(
-                        version,
-                        library_id,
-                        software,
-                        feature_slice_format_version=decode_hdf5_text(
-                            declared,
-                            attribute="version",
-                        ),
-                    )
+                return Identity(
+                    version,
+                    library_id,
+                    software,
+                    feature_slice_format_version=decode_hdf5_text(declared, attribute="version"),
+                )
 
-            if isinstance(declared, bool) or not isinstance(declared, int | np.integer) or declared <= 0:
-                message = f"Expected a positive integer matrix format version. Found version={declared!r}."
-                failure = ReaderFormatError(message)
-                add_source_note(failure, context, path)
-                raise failure
-            return Identity(version, library_id, software, (int(declared),))
-    except OSError as error:
-        add_source_note(error, context, path)
+            return Identity(version, library_id, software, (decode_matrix_version(declared),))
+    except Exception as error:
+        add_source_note(error, SourceIdentity("visium_hd", artifact, version), path)
         raise
 
 

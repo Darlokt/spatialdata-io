@@ -198,7 +198,7 @@ def _inspect(
     batch: list[_Slice] = []
     used = 0
 
-    with ZipStore(spec.path, read_only=True) as store:
+    with ZipStore(spec.path, mode="r") as store:
         group = zarr.open_group(store=store, path="grids", mode="r", zarr_format=2, use_consolidated=False)
         if group.attrs.asdict() != grids:
             message = "ZIP store must expose the final grids/.zattrs revision"
@@ -277,7 +277,7 @@ def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.Dat
     """Open the archive for one batch and assign consecutive row indices from the supplied offset."""
     with reading(spec.context, spec.path):
         try:
-            with ZipStore(spec.path, read_only=True) as store:
+            with ZipStore(spec.path, mode="r") as store:
                 group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
                 frames = [_events(group, part, spec) for part in batch]
         except (BadZipFile, KeyError, JSONDecodeError, GroupNotFoundError, MetadataValidationError) as error:

@@ -45,7 +45,7 @@ dependencies = [
   "spatialdata>=0.8",
   "tifffile>=2026.5.2",
   "xarray",
-  "zarr>=3.2",
+  "zarr>=3.3",
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://spatialdata.scverse.org/projects/io/en/stable/"

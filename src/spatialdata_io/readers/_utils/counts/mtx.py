@@ -19,6 +19,7 @@ from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+    from pathlib import Path
     from typing import BinaryIO
 
     from numpy.typing import NDArray
@@ -32,6 +33,12 @@ class MtxMember:
 
     file: ArtifactFile
     compressed: bool
+    archive_member: Path | None = None
+
+    @property
+    def source_path(self) -> Path:
+        """Identify extracted members by their name inside the original archive."""
+        return self.archive_member or self.file
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,15 +248,15 @@ def read_10x_mtx(files: MtxFiles, /) -> tuple[sparse.csr_array, pd.DataFrame, pd
     additive and feature symbols and barcodes are decoded literally in source
     order. All streams close before the owned result is returned.
     """
-    with reading(SourceIdentity("10x", "MEX barcodes"), files.barcodes.file):
+    with reading(SourceIdentity("10x", "MEX barcodes"), files.barcodes.source_path):
         barcodes = read_10x_mtx_fields(files.barcodes, {"barcode": 0})
     fields = {"gene_ids": 0, "symbol": 1}
     if not files.legacy:
         fields["feature_types"] = 2
-    with reading(SourceIdentity("10x", "MEX features"), files.features.file):
+    with reading(SourceIdentity("10x", "MEX features"), files.features.source_path):
         var = read_10x_mtx_fields(files.features, fields)
 
-    with reading(SourceIdentity("10x", "MEX matrix"), files.matrix.file):
+    with reading(SourceIdentity("10x", "MEX matrix"), files.matrix.source_path):
         try:
             counts = _mtx_counts(files.matrix, (len(var), len(barcodes)))
         except ReaderFormatError:

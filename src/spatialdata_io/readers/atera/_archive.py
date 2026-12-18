@@ -61,8 +61,7 @@ def open_group(
     with ExitStack() as stack:
         with reading(context, artifact):
             try:
-                # Zarr 3.2 cannot close a ZIP whose initial open failed.
-                store = stack.enter_context(sync(ZipStore.open(artifact, mode="r")))
+                store = stack.enter_context(ZipStore(artifact, mode="r"))
                 root = zarr.open_group(store, mode="r", path=path, zarr_format=2, use_consolidated=False)
             except (BadZipFile, GroupNotFoundError) as error:
                 message = f"Expected a ZIP containing a native Zarr v2 group. Found {error!s}."

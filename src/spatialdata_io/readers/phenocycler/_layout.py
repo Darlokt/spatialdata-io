@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 Element = Literal["fullres_image", "companion_image", "instance_labels"]
 _LAYOUT = SourceIdentity("phenocycler", "QPI scan layout")
 _IMAGE = SourceIdentity("phenocycler", "QPI scan")
+_COMPANION = SourceIdentity("phenocycler", "ordinary companion")
+_MASK = SourceIdentity("phenocycler", "segmentation mask")
 _XPD = SourceIdentity("phenocycler", "XPD protocol")
 _CHANNELS = SourceIdentity("phenocycler", "channels.csv")
 _ACQUISITION_DIR = ("raw", "images", "phenocycler")
@@ -94,7 +96,9 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
     directories: list[tuple[Path, frozenset[Path]]] = [(root.path, frozenset((root.path,)))]
     while directories:
         directory, ancestry = directories.pop()
-        for path in list_directory(directory):
+        with reading(_LAYOUT, directory):
+            entries_in_directory = list_directory(directory)
+        for path in entries_in_directory:
             name = path.name.lower()
             if name.startswith(".") or name == "__macosx" or name.endswith(".zarr"):
                 continue
@@ -104,9 +108,8 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
             if is_qptiff(path) or name.endswith((".xpd", "channels.csv")):
                 entries.append(path)
             elif path.is_dir():
-                with reading(_LAYOUT):
-                    artifact = root.directory(path)
-                target = artifact.resolve(strict=True)
+                with reading(_LAYOUT, path):
+                    target = root.directory(path).resolve(strict=True)
                 if target in ancestry:
                     message = "Expected a directory tree without ancestry cycles. Found a recursive directory symlink."
                     failure = ReaderFormatError(message)
@@ -252,7 +255,7 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
     primary = inspect_scan(reference, context=_IMAGE, grid_only=grid_only)
     if ordinary is None:
         return primary
-    companion = inspect_scan(ordinary, context=_IMAGE)
+    companion = inspect_scan(ordinary, context=_COMPANION)
     if issue := _pair_conflict(primary, companion):
         message = (
             f"Expected the same acquisition, ordered measurements and spatial grid. "
@@ -329,7 +332,8 @@ def _inventory(
 
 def _file_id(path: ArtifactFile) -> tuple[int, int]:
     """Compare selected roles across aliases and hard links with one stat per entry."""
-    stat = path.stat()
+    with reading(_LAYOUT, path):
+        stat = path.stat()
     return stat.st_dev, stat.st_ino
 
 
@@ -362,17 +366,21 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
         message = f"label_files must name selected regions. Unknown regions: {sorted(missing)}."
         raise ValueError(message)
 
-    files = {
-        g: (
-            explicit or root.file(g.preferred()),
-            root.file(g.companion()) if pair and (not optional_companion or (g.extended and g.ordinary)) else None,
-        )
-        for g in selected
-    }
-    masks = {
-        key: MaskSource.from_affine(root.caller_file(file), labels_to_image.get(key))
-        for key, file in label_files.items()
-    }
+    files = {}
+    for group in selected:
+        with reading(_IMAGE, group.parent):
+            reference = explicit or root.file(group.preferred())
+        ordinary = None
+        if pair and (not optional_companion or (group.extended and group.ordinary)):
+            with reading(_COMPANION, group.parent):
+                ordinary = root.file(group.companion())
+        files[group] = reference, ordinary
+
+    with reading(_MASK):
+        masks = {
+            key: MaskSource.from_affine(root.caller_file(file), labels_to_image.get(key))
+            for key, file in label_files.items()
+        }
     if masks:
         image_ids = {_file_id(image) for variants in files.values() for image in variants if image is not None}
         for mask in masks.values():

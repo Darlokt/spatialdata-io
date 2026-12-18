@@ -107,7 +107,13 @@ class Header:
         """Resolve the biological marker and type for a selected cycle."""
         context = self.context
         profile = self.acquisition.profile
-        image_type = normalize_image_type(self.scan, context=context, path=self.path)
+        image_type = normalize_image_type(self.scan)
+        if image_type is None:
+            release = f" ({self.metadata_version})" if self.metadata_version else ""
+            warn_user(
+                f"macsima channel image{release} {self.path} has unknown image type {self.scan!r}. "
+                "Keeping the original label."
+            )
         with reading(context, self.path):
             if profile == "MICS cycle type":
                 marker = self.reagent_name.partition("__")[0]

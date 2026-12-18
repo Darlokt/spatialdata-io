@@ -148,8 +148,9 @@ class TestDiscoverLayout:
         (region / "reg001_cyc001_ch001_A.tif").touch()
         (tmp_path / "reg001_cyc001_ch002_B.tif").touch()
 
-        with pytest.raises(ReaderFormatError, match="one directory of marker planes per region"):
+        with pytest.raises(ReaderFormatError, match="one directory of marker planes per region") as error:
             discover_layout(tmp_path)
+        assert sum("codex stitched image" in note for note in error.value.__notes__) == 1
 
     def test_montage_and_markers_for_same_region_require_selection(self, tmp_path: Path) -> None:
         (tmp_path / "reg001_cyc001_ch001_A.tif").touch()

@@ -237,7 +237,7 @@ Creation records the reader and package version. Appending requires
 `append=True` or `--append` and an existing SpatialData store with format
 version 0.2 on Zarr 3. It preserves existing elements and dataset provenance.
 Use `name` or `--name` to choose another valid key. A collision ignoring case
-across images, labels, points, shapes or tables fails before reading the
+across images, labels, points, shapes or tables raises `FileExistsError` before reading the
 source payload. The converter checks the live groups and rejects a conflicting
 consolidated index. It never repairs or replaces a store. Give each writer
 exclusive access. Validation failures leave the store unchanged, but a failure

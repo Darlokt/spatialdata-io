@@ -62,6 +62,13 @@ class TestReadCounts:
             read_counts(MtxArchive(path), None, None, context=COUNTS)
         assert any(str(path) in note for note in error.value.__notes__)
 
+    def test_absent_type_identifies_features_file(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx",)))
+        source = _mtx(tmp_path / "cell_feature_matrix")
+        with pytest.raises(ReaderFormatError, match="Protein Expression") as error:
+            read_counts(source, ("Protein Expression",), None, context=COUNTS)
+        assert any(str(source.features.file) in note for note in error.value.__notes__)
+
     def test_count_precision_error_identifies_source(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         source = _h5(bundle)
