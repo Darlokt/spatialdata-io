@@ -178,6 +178,10 @@ within ZIP shards require uncompressed, unencrypted archive members.
   `axes.normalize_raster_axes()` or `cyx.normalize_cyx_image()` to place
   named axes in model order. Preserve singleton spatial dimensions.
   Never guess the channel axis from dimension sizes.
+- For a planar image with both `data_axes` and optional `tiff_series`,
+  `options.make_image_options()` validates the axes, series index and
+  raster options together. Check product and format compatibility in the
+  reader and use the returned `raster` for chunks and pyramid levels.
 - Map each acquisition record to a plane. For OME, use the logical C axis,
   channel records and member mappings together. See `ome.ome_channel_names()`
   and `channels` for display names. Preserve measurement identity and

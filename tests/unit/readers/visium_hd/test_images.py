@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -16,13 +15,11 @@ from spatialdata.transformations import Affine, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import ImageOptions, make_image_options, make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._images import (
     CytAssistImage,
-    ImageOptions,
     _read_fullres,
-    make_image_options,
     read_images,
 )
 from spatialdata_io.readers.visium_hd._layout import (
@@ -97,42 +94,6 @@ def _fullres(path: Path, options: ImageOptions | None = None) -> DataArray:
     ]
     assert isinstance(image, DataArray)
     return image
-
-
-class TestMakeImageOptions:
-    """Public raster options are validated and owned before opening files."""
-
-    def test_owned_axes_and_factors(self) -> None:
-        factors = [2]
-        result = make_image_options(data_axes="CyX", tiff_series=0, scale_factors=factors, chunks=8)
-        factors[0] = 4
-        assert result.data_axes == "cyx"
-        assert result.tiff_series == 0
-        assert result.raster.scale_factors == (2,)
-
-    @pytest.mark.parametrize("axes", ["", "YY", "CSYX", "CZX", "Y1X", "YXÄ"])
-    def test_invalid_axes(self, axes: str) -> None:
-        message = (
-            "data_axes must contain distinct single-letter axes including X and Y, "
-            f"with S (samples) counting as C; found {axes!r}."
-        )
-        with pytest.raises(ValueError, match=re.escape(message)):
-            make_image_options(data_axes=axes, tiff_series=None, scale_factors=(), chunks=8)
-
-    @pytest.mark.parametrize("axes", [17, ["C", "Y", "X"], ("Y", "X"), b"YX"])
-    def test_axes_must_be_one_string(self, axes: object) -> None:
-        message = f"data_axes must be a string such as 'CYX', or None; found {type(axes).__name__}."
-        with pytest.raises(TypeError, match=re.escape(message)):
-            make_image_options(data_axes=axes, tiff_series=None, scale_factors=(), chunks=8)  # pyrefly: ignore[bad-argument-type] - Runtime option validation.
-
-    @pytest.mark.parametrize("series", [True, 1.5, "0"])
-    def test_series_type(self, series: object) -> None:
-        with pytest.raises(TypeError, match=r"tiff_series must be an integer or None; found"):
-            make_image_options(data_axes=None, tiff_series=series, scale_factors=(), chunks=8)  # pyrefly: ignore[bad-argument-type] - Runtime option validation.
-
-    def test_series_value(self) -> None:
-        with pytest.raises(ValueError, match=r"tiff_series must be nonnegative; found -1\."):
-            make_image_options(data_axes=None, tiff_series=-1, scale_factors=(), chunks=8)
 
 
 class TestReadFullres:

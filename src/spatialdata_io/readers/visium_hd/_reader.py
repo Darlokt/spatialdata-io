@@ -37,11 +37,12 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_image_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium_hd._bins import AlignedBin, bin_products, deposited_bins, native_bins, read_bin
 from spatialdata_io.readers.visium_hd._cells import read_segmentations
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
-from spatialdata_io.readers.visium_hd._images import CytAssistImage, make_image_options, read_images
+from spatialdata_io.readers.visium_hd._images import CytAssistImage, read_images
 from spatialdata_io.readers.visium_hd._layout import (
     BinCounts,
     BinGeometry,
@@ -67,9 +68,9 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image.options import ImageOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.visium_hd._counts import Counts
-    from spatialdata_io.readers.visium_hd._images import ImageOptions
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame

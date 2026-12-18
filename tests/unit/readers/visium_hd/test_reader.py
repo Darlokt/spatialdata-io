@@ -50,6 +50,7 @@ class TestVisiumHD:
             ({"make_var_names_unique": 1}, TypeError, "make_var_names_unique"),
             ({"fullres_image_file": True}, TypeError, "fullres_image_file"),
             ({"tiff_series": 0}, ValueError, "fullres_image_file"),
+            ({"data_axes": "YY", "tiff_series": -1}, ValueError, "data_axes must contain"),
             ({"invalid_geometries": "repair"}, ValueError, "invalid_geometries"),
         ],
     )

@@ -26,8 +26,8 @@ A 10x HDF5 count matrix carries the run's identity as root attributes::
     version = 2  # optional; matrix format version
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8. Only a declared ``spaceranger-<release>`` supplies a producer
-version. Retain the literal label alongside the chemistry in the table.
+UTF-8. Only a declared ``spaceranger-<release>`` with a nonblank release
+supplies a producer version. Retain the literal label alongside the chemistry in the table.
 The matrix schema version is independent of the producer release.
 
 References
@@ -79,7 +79,15 @@ class CountMetadata:
     chemistry_description: str | None
     software_version: str | None
     matrix_format_version: int | None = None
-    spaceranger_version: str | None = None
+
+    @property
+    def spaceranger_version(self) -> str | None:
+        """Keep the entire release suffix, including any build or prerelease identifiers."""
+        if self.software_version is None:
+            return None
+
+        producer, _, release = self.software_version.partition("-")
+        return release if producer == "spaceranger" and release.strip() else None
 
     def table_metadata(self) -> dict[str, str]:
         """Retain the literal 10x annotations in the spatial library entry."""
@@ -99,8 +107,8 @@ def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> di
     if dataset_id is not None:
         values["dataset_id"] = dataset_id
     if counts is not None:
-        if counts.spaceranger_version is not None:
-            values["spaceranger_version"] = counts.spaceranger_version
+        if (release := counts.spaceranger_version) is not None:
+            values["spaceranger_version"] = release
         if counts.matrix_format_version is not None:
             values["count_matrix_format_version"] = counts.matrix_format_version
     return values
@@ -154,13 +162,15 @@ def read_scale_factors(path: ArtifactFile, *, version: str | None) -> ScaleFacto
     return ScaleFactors(hires, lowres, radius, values)
 
 
-def _library_id(attributes: h5py.AttributeManager, *, path: ArtifactFile, context: ReaderErrorContext) -> str | None:
-    """Return the single library ID of single-library ``spaceranger count`` output."""
-    if "library_ids" not in attributes:
+def _text_attribute(
+    attributes: h5py.AttributeManager, name: str, *, path: ArtifactFile, context: ReaderErrorContext
+) -> str | None:
+    """Decode optional scalar text, accepting a single-library array only for ``library_ids``."""
+    raw: object = attributes.get(name)
+    if raw is None:
         return None
 
-    raw: object = attributes["library_ids"]
-    if isinstance(raw, np.ndarray):
+    if name == "library_ids" and isinstance(raw, np.ndarray):
         if raw.size != 1:
             raise context.error(
                 path,
@@ -168,7 +178,7 @@ def _library_id(attributes: h5py.AttributeManager, *, path: ArtifactFile, contex
                 expected="exactly one library ID from single-library spaceranger count output",
             )
         raw = raw.reshape(-1)[0]
-    return decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
+    return decode_hdf5_text(raw, attribute=name, context=context, path=path)
 
 
 def read_count_metadata(path: ArtifactFile) -> CountMetadata:
@@ -182,12 +192,8 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
     try:
         with h5py.File(path, mode="r") as source:
             attributes = source.attrs
-            chemistry, software = (
-                None
-                if name not in attributes
-                else decode_hdf5_text(attributes[name], attribute=name, context=context, path=path)
-                for name in ("chemistry_description", "software_version")
-            )
+            chemistry = _text_attribute(attributes, "chemistry_description", path=path, context=context)
+            software = _text_attribute(attributes, "software_version", path=path, context=context)
 
             matrix_version: object = attributes.get("version")
             if matrix_version is not None and (
@@ -199,15 +205,11 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                     path, found=f"version={matrix_version!r}", expected="a positive integer matrix format version"
                 )
 
-            release = (
-                software.removeprefix("spaceranger-") if software and software.startswith("spaceranger-") else None
-            )
             return CountMetadata(
-                _library_id(attributes, path=path, context=context),
-                chemistry,
-                software,
-                None if matrix_version is None else int(matrix_version),
-                release if release and release.strip() else None,
+                library_id=_text_attribute(attributes, "library_ids", path=path, context=context),
+                chemistry_description=chemistry,
+                software_version=software,
+                matrix_format_version=None if matrix_version is None else int(matrix_version),
             )
     except OSError as error:
         add_reader_context(error, context=context, path=path)

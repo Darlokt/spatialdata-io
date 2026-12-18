@@ -359,11 +359,18 @@ class TestSourceIdentity:
         assert set(SpatialData.read(tmp_path / "result.zarr").shapes) == {"spot_circles"}
 
     @pytest.mark.parametrize(
-        ("software_version", "has_matrix_version"),
-        [("spaceranger-4.1.0-rc1+vendor", True), ("development-build", False), (None, True), (None, False)],
+        ("software_version", "release", "has_matrix_version"),
+        [
+            ("spaceranger-4.1.0-rc1+vendor", "4.1.0-rc1+vendor", True),
+            ("spaceranger-", None, True),
+            ("spaceranger-   ", None, False),
+            ("development-build", None, False),
+            (None, None, True),
+            (None, None, False),
+        ],
     )
     def test_producer_metadata_stays_in_scope(
-        self, tmp_path: Path, software_version: str | None, *, has_matrix_version: bool
+        self, tmp_path: Path, software_version: str | None, release: str | None, *, has_matrix_version: bool
     ) -> None:
         write_spots(tmp_path)
         path = tmp_path / "filtered_feature_bc_matrix.h5"
@@ -381,8 +388,8 @@ class TestSourceIdentity:
         version_metadata: dict[str, int | str] = {"count_matrix_format_version": 2} if has_matrix_version else {}
         if software_version is not None:
             source_metadata["software_version"] = software_version
-        if software_version and software_version.startswith("spaceranger-"):
-            version_metadata["spaceranger_version"] = software_version.removeprefix("spaceranger-")
+        if release is not None:
+            version_metadata["spaceranger_version"] = release
         assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
         assert result.attrs["visium"] == {"dataset_id": "sample", **version_metadata}
         assert "spatialdata_io_format_version" not in result.attrs

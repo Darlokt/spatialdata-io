@@ -243,9 +243,7 @@ class TestDiscoverLayout:
         layout = _discover(tmp_path)
 
         assert isinstance(layout.counts, H5Counts)
-        assert layout.counts.metadata == CountMetadata(
-            "library", "Spatial 3' v1", "spaceranger-2.1.0", spaceranger_version="2.1.0"
-        )
+        assert layout.counts.metadata == CountMetadata("library", "Spatial 3' v1", "spaceranger-2.1.0")
         assert layout.version == "2.1.0"
 
         (tmp_path / "spatial" / "tissue_positions.csv").write_text("a,1,0,0,1\n", encoding="utf-8")

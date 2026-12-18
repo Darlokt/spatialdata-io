@@ -1,15 +1,17 @@
 """Register selected Space Ranger previews and an optional original on a common pixel grid.
 
-Each PNG may differ from its predicted extent by one pixel per axis due to
-rounding or padding. Compare it directly with the original where available.
-With two previews alone, allow also for hires rounding scaled into lowres
-pixels. The declared factors, never the rounded dimensions, set the transforms.
+The first available image in full-resolution, hires, lowres order sets the
+reference grid. Each preview may differ from its predicted extent by one
+pixel per axis due to rounding or padding. With two previews alone, allow
+also for hires rounding scaled into lowres pixels. The declared factors,
+never the rounded dimensions, set the transforms.
 
 Only TIFF level zero has the original registration. Use its OME spacing
 when both spatial axes retain their meaning and the sizes agree. Select
-the decoder by the supplied filename. TIFF segments are lazy, while PNG
-and JPEG require whole-frame decoding even for a small window. Only the original can
-receive a generated pyramid.
+the decoder by the supplied filename. All pixels stay lazy until requested.
+TIFF reads use native segments, while PNG and JPEG require whole-frame
+decoding even for a small window. Only the original can receive a generated
+pyramid.
 
 References
 ----------
@@ -19,78 +21,33 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from math import isclose, isfinite
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import BaseTransformation, Identity
 
-from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
-from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import PIXEL_SIZE_RTOL, ome_pixel_sizes_um
-from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
 from spatialdata_io.readers._utils.image.preview import PreviewReference, validate_preview_grid
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import (
-    select_level,
-    validate_tiff_index,
-)
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.visium._geometry import isotropic_scale, pixel_frame
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from dask.array import Array
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.raster import ImageFormat
+    from spatialdata_io.readers._utils.image.options import ImageOptions, RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers.visium._geometry import Grid
     from spatialdata_io.readers.visium._layout import Original, SpatialLayout
 
 _IMAGE_AXES = ("c", "y", "x")
-
-
-@dataclass(frozen=True, slots=True)
-class ImageOptions:
-    """Validated full-resolution selection and the shared pyramid and chunk options."""
-
-    raster: RasterOptions
-    data_axes: str | None
-    tiff_series: int | None
-
-
-def make_image_options(
-    fullres_kind: ImageFormat | None,
-    *,
-    data_axes: str | None,
-    tiff_series: int | None,
-    scale_factors: Sequence[int] | Literal["auto"],
-    chunks: int | tuple[int, int, int],
-) -> ImageOptions:
-    """Validate the image options against the kind of full-resolution image before any I/O.
-
-    The rank of ``data_axes`` and the range of ``tiff_series`` depend on the
-    file and are checked when it is read.
-    """
-    axes = validate_data_axes(data_axes)
-    validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
-    raster = make_raster_options(scale_factors, chunks)
-
-    if fullres_kind != "tiff" and (data_axes is not None or tiff_series is not None):
-        message = "data_axes and tiff_series require a TIFF-family fullres_image_file."
-        raise ValueError(message)
-    if fullres_kind is None and raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()):
-        message = "scale_factors require fullres_image_file; the hires and lowres images stay single-scale."
-        raise ValueError(message)
-
-    return ImageOptions(raster=raster, data_axes=axes, tiff_series=tiff_series)
 
 
 def _parse(
@@ -113,18 +70,51 @@ def _parse(
     )
 
 
+def _ome_spacing(
+    selection: TiffLevelSelection | None,
+    data_axes: str | None,
+    *,
+    frame: str,
+    context: ReaderErrorContext,
+) -> float | None:
+    """Return isotropic µm per pixel from the selected series, if available.
+
+    CYX normalization has already checked the source rank and presence of X
+    and Y. A channel override can preserve both spatial axes. Reassigning
+    either spatial axis breaks its association with the OME pixel sizes.
+    Warn for unusable OME calibration and propagate malformed length errors.
+    """
+    if selection is None or selection.metadata.ome is None:
+        return None
+
+    declared = tuple(axis.lower() for axis in selection.storage.axes)
+    if data_axes is None or all(
+        axis in declared and data_axes.index(axis) == declared.index(axis) for axis in ("x", "y")
+    ):
+        x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
+        if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
+            return x
+
+    warn_user(
+        "visium: the original OME image lacks usable isotropic XY spacing on the selected axes. "
+        f"Keeping coordinates in pixels ({frame}) without global micrometre calibration."
+    )
+    return None
+
+
 def read_fullres(
     original: Original,
     *,
     options: ImageOptions,
     frame: str,
     version: str | None,
-) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
-    """Return the lazy original, its (width, height) in pixels and any verified µm per pixel.
+) -> tuple[DataArray | DataTree, PreviewReference, float | None]:
+    """Return the lazy original, its native reference grid and any verified µm per pixel.
 
     Only a TIFF with matching OME X and Y spacings and unchanged spatial
     axes calibrates the slide. Other originals still define a full-resolution
-    pixel frame for the spots and previews.
+    pixel frame for the spots and previews. Capture width and height in
+    pixels before the model can generate coarser pyramid levels.
     """
     context = ReaderErrorContext("visium", "full-resolution image", version)
     path, kind = original.path, original.kind
@@ -142,30 +132,17 @@ def read_fullres(
     scale_factors = options.raster.image_scale_factors(image, element="the full-resolution image")
     height, width = (int(size) for size in image.shape[1:])
 
-    microns_per_pixel = None
+    reference = PreviewReference((width, height), context.artifact)
+    spacing = _ome_spacing(selection, options.data_axes, frame=frame, context=context)
     transformations: dict[str, BaseTransformation] = {frame: Identity()}
-    # Reinterpreting the spatial axes invalidates their association with the OME sizes.
-    declared = tuple(axis.lower() for axis in raster.axes)
-    axes = declared if options.data_axes is None else tuple(options.data_axes)
-    if selection is not None and all(
-        axis in declared and axes.index(axis) == declared.index(axis) for axis in ("x", "y")
-    ):
-        x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
-        if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
-            if not isfinite(x * max(height, width)):
-                raise context.error(
-                    path,
-                    found=f"{x} µm/pixel for a {width} by {height} pixel grid",
-                    expected="a finite full-resolution extent in micrometres",
-                )
-            microns_per_pixel = x
-            transformations["global"] = isotropic_scale(x)
-
-    if selection is not None and selection.metadata.ome is not None and microns_per_pixel is None:
-        warn_user(
-            "visium: the original OME image lacks usable isotropic XY spacing on the selected axes. "
-            f"Keeping coordinates in pixels ({frame}) without global micrometre calibration."
-        )
+    if spacing is not None:
+        if not isfinite(spacing * max(width, height)):
+            raise context.error(
+                path,
+                found=f"{spacing} µm/pixel for a {width} by {height} pixel grid",
+                expected="a finite full-resolution extent in micrometres",
+            )
+        transformations["global"] = isotropic_scale(spacing)
 
     parsed = _parse(
         image,
@@ -174,14 +151,14 @@ def read_fullres(
         raster=options.raster,
         scale_factors=scale_factors,
     )
-    return parsed, (width, height), microns_per_pixel
+    return parsed, reference, spacing
 
 
 def read_previews(
     source: SpatialLayout,
     grid: Grid,
     *,
-    fullres_shape: tuple[int, int] | None,
+    reference: PreviewReference | None,
     raster: RasterOptions,
 ) -> dict[str, DataArray | DataTree]:
     """Register selected single-scale previews to the original and optional physical frame.
@@ -192,21 +169,21 @@ def read_previews(
     """
     images: dict[str, DataArray | DataTree] = {}
     version = source.spots.version if source.spots else None
-    reference = None if fullres_shape is None else PreviewReference(fullres_shape, "full-resolution image")
     for name, path, scale in (
         ("hires", source.hires_image, grid.scales.hires),
         ("lowres", source.lowres_image, grid.scales.lowres),
     ):
         if path is None:
             continue
+
         context = ReaderErrorContext("visium", f"{name} image", version)
         image, channels = normalize_cyx_image(read_png(path, context=context), None, context=context)
         height, width = (int(size) for size in image.shape[1:])
         shape = (width, height)
 
         validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
-        if reference is None and name == "hires":
-            reference = PreviewReference(shape, "hires image", scale)
+        if reference is None:
+            reference = PreviewReference(shape, context.artifact, scale)
 
         transformations: dict[str, BaseTransformation] = {
             pixel_frame(grid.dataset_id, name): Identity(),
@@ -221,6 +198,7 @@ def read_previews(
                     expected="a positive finite scale and finite extent derived from the full-resolution image",
                 )
             transformations["global"] = isotropic_scale(spacing)
+
         images[f"{name}_image"] = _parse(image, channels=channels, transformations=transformations, raster=raster)
 
     return images

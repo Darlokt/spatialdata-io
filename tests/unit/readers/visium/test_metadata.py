@@ -68,6 +68,16 @@ class TestReadScaleFactors:
         assert result.lowres == tiny
         np.testing.assert_array_equal([1 / result.hires, 1 / result.lowres], [1e308, 1e308])
 
+    def test_diameter_precedes_inverse_scale(self, tmp_path: Path) -> None:
+        """Validate all three required numbers before deriving any inverse."""
+        path = ArtifactFile(tmp_path / "scales.json")
+        path.write_text(
+            json.dumps({"tissue_hires_scalef": 1e-310, "tissue_lowres_scalef": 0.25, "spot_diameter_fullres": 0})
+        )
+
+        with pytest.raises(ReaderFormatError, match="positive numeric 'spot_diameter_fullres'"):
+            read_scale_factors(path, version=None)
+
     def test_accepts_smallest_representable_positive_radius(self, tmp_path: Path) -> None:
         path = tmp_path / "scales.json"
         radius = float(np.nextafter(0.0, 1.0))
@@ -116,9 +126,8 @@ class TestReadCountMetadata:
 
         result = read_count_metadata(ArtifactFile(path))
 
-        assert result == CountMetadata(
-            "library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2, spaceranger_version="2.1.0"
-        )
+        assert result == CountMetadata("library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2)
+        assert result.spaceranger_version == "2.1.0"
 
     @pytest.mark.parametrize("value", [True, 0, -2, "2", np.asarray([2])])
     def test_rejects_malformed_matrix_format_version(self, tmp_path: Path, value: object) -> None:
@@ -153,8 +162,9 @@ class TestReadCountMetadata:
             (np.bytes_(b"\xff"), "non-UTF-8 bytes"),
             (b"", "empty attribute"),
             (np.int64(1), "value type int64"),
+            (np.asarray([b"spaceranger-2.1.0"]), "value type ndarray"),
         ],
-        ids=["variable-length", "fixed-length", "empty", "integer"],
+        ids=["variable-length", "fixed-length", "empty", "integer", "array"],
     )
     def test_rejects_malformed_text(self, tmp_path: Path, value: object, message: str) -> None:
         path = tmp_path / "counts.h5"

@@ -205,10 +205,11 @@ becomes `V1_Mouse_Brain`. Image-only reads use local frames by default
 and never open counts to infer a name.
 
 `sdata.attrs["visium"]` records the resolved `dataset_id` when available.
-For HDF5 matrices, `spaceranger_version` is the nonempty suffix of a
-`spaceranger-` software label. The literal label remains in the table
-metadata, including labels from other producers. The separate positive
-integer matrix `version` becomes `count_matrix_format_version`.
+For HDF5 matrices, `spaceranger_version` is the full suffix of a
+`spaceranger-` software label, including prerelease and build identifiers.
+An empty or whitespace-only suffix leaves the version unset. The table
+metadata retains the literal label, including labels from other producers.
+The separate positive integer matrix `version` becomes `count_matrix_format_version`.
 
 ## Coordinates and transformations
 
@@ -239,10 +240,22 @@ The transforms always use the declared factors.
 
 The reader adds `global` when `PhysicalSizeX` and `PhysicalSizeY` describe the
 selected spatial axes and agree within a relative tolerance of `1e-12` in
-micrometres. Calibrated spot centres must be finite. The transforms and the
-table's micrometre positions persist when written and reopened as SpatialData Zarr.
+micrometres. An override that reinterprets only a nonspatial axis preserves
+this calibration. Calibrated image extents and spot centres must be finite.
+The transforms and the table's micrometre positions persist when written
+and reopened as SpatialData Zarr.
 
-The reader warns when a supplied OME original cannot provide isotropic calibration on the selected axes. Ordinary Space Ranger outputs, missing or unequal OME spacings, and reassignments of the OME spatial axes use the pixel frames. Anisotropic spacing would turn the pixel circles into ellipses. Space Ranger's estimated display diameter supplies the circle radii and OME supplies physical calibration. You can attach a known isotropic calibration to a pixel-frame dataset with `spatialdata.transformations.set_transformation` as shown below. This changes the image and shape transforms. The stored table coordinates remain unchanged.
+Ordinary Space Ranger outputs use the pixel frames. For an OME original,
+the reader warns and keeps pixel coordinates if spacing is missing or
+unequal, or if you reassign either spatial axis. A malformed length or unit
+on a retained XY grid raises an error even if the other length is missing.
+
+Anisotropic spacing would turn the pixel circles into ellipses. Space
+Ranger's estimated display diameter supplies the circle radii and OME
+supplies physical calibration. You can attach a known isotropic calibration
+to a pixel-frame dataset with `spatialdata.transformations.set_transformation`
+as shown below. This changes the image and shape transforms. The stored
+table coordinates remain unchanged.
 
 ```python
 from spatialdata.transformations import Scale, get_transformation, set_transformation

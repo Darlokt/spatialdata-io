@@ -296,7 +296,24 @@ class TestReadIdentity:
 
 
 class TestReadBinScaleFactors:
-    """Verify read bin scale factors contracts."""
+    """Validate bin calibration and the order of scale-factor diagnostics."""
+
+    @pytest.mark.parametrize(("spacing", "reason"), [(0, "microns_per_pixel"), (0.5, "finite inverse preview scales")])
+    def test_inverse_scale_follows_spacing_and_precedes_diameter(
+        self, tmp_path: Path, spacing: float, reason: str
+    ) -> None:
+        path = ArtifactFile(tmp_path / "scales.json")
+        values = {
+            "tissue_hires_scalef": 1e-310,
+            "tissue_lowres_scalef": 0.25,
+            "microns_per_pixel": spacing,
+            "spot_diameter_fullres": 0,
+            "bin_size_um": 2,
+        }
+        path.write_text(json.dumps(values))
+
+        with pytest.raises(ReaderFormatError, match=reason):
+            metadata.read_bin_scale_factors(path, 2, version=VERSION)
 
     def test_values(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)

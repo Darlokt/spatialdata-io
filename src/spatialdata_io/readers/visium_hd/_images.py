@@ -31,47 +31,34 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
-from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
 from spatialdata_io.readers._utils.image.preview import PreviewReference, validate_preview_grid
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff, inspect_tiff_if_recognized
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.visium_hd._cytassist import warp_cytassist
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     import dask.array as da
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.options import ImageOptions, RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._layout import FullresImageSource, ImageLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 _AXES = ("c", "y", "x")
-
-
-@dataclass(frozen=True, slots=True)
-class ImageOptions:
-    """Validated full-resolution selection and the shared pyramid and chunk options."""
-
-    raster: RasterOptions
-    data_axes: str | None
-    tiff_series: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,24 +76,6 @@ class _Image:
     pixels: da.Array
     channels: list[str] | None
     scale_factors: list[int | dict[str, int]] | None = None
-
-
-def make_image_options(
-    *,
-    data_axes: str | None,
-    tiff_series: int | None,
-    scale_factors: Sequence[int] | Literal["auto"],
-    chunks: int | tuple[int, int, int],
-) -> ImageOptions:
-    """Validate raster options independently of the selected files.
-
-    The rank of ``data_axes`` and the range of ``tiff_series`` depend on the
-    file and are checked when it is read.
-    """
-    axes = validate_data_axes(data_axes)
-    validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
-    raster = make_raster_options(scale_factors, chunks)
-    return ImageOptions(raster, axes, tiff_series)
 
 
 def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version: str | None) -> _Image:

@@ -1,4 +1,4 @@
-"""Shared pyramid and chunk options with central defaults."""
+"""Planar source selection and shared pyramid and chunk options with central defaults."""
 
 from __future__ import annotations
 
@@ -8,7 +8,38 @@ import pytest
 from dask import delayed
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_TILE_SIZE
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_image_options, make_raster_options
+
+
+class TestMakeImageOptions:
+    """Planar readers share one validation order before any file inspection."""
+
+    def test_defaults_leave_selection_to_the_file(self) -> None:
+        options = make_image_options()
+
+        assert options.data_axes is None
+        assert options.tiff_series is None
+        assert options.raster == make_raster_options()
+
+    def test_owned_axes_and_factors(self) -> None:
+        factors = [2]
+        options = make_image_options(data_axes="CyX", tiff_series=0, scale_factors=factors, chunks=8)
+        factors[0] = 4
+
+        assert options.data_axes == "cyx"
+        assert options.tiff_series == 0
+        assert options.raster.scale_factors == (2,)
+        assert options.raster.chunks == (8, 8, 8)
+
+    def test_source_options_precede_raster_options(self) -> None:
+        with pytest.raises(ValueError, match="data_axes"):
+            make_image_options(data_axes="YY", tiff_series=-1, chunks=0)
+
+        with pytest.raises(ValueError, match="tiff_series"):
+            make_image_options(tiff_series=-1, chunks=0)
+
+        with pytest.raises(ValueError, match="chunks"):
+            make_image_options(chunks=0)
 
 
 class TestMakeRasterOptions:

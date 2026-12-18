@@ -22,11 +22,12 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.image.options import make_image_options
 from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium._geometry import CIRCLES, Grid, pixel_frame
-from spatialdata_io.readers.visium._images import make_image_options, read_fullres, read_previews
+from spatialdata_io.readers.visium._images import read_fullres, read_previews
 from spatialdata_io.readers.visium._layout import Element, SpatialLayout, discover_layout
 from spatialdata_io.readers.visium._metadata import dataset_metadata, read_scale_factors
 from spatialdata_io.readers.visium._tables import build_spots
@@ -34,6 +35,19 @@ from spatialdata_io.readers.visium._tables import build_spots
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from spatialdata_io.readers._utils.image.options import ImageOptions
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
+
+
+def _check_image_dependencies(fullres_kind: ImageFormat | None, options: ImageOptions) -> None:
+    """Check TIFF selection and pyramid requests against the supplied original before I/O."""
+    if fullres_kind != "tiff" and (options.data_axes is not None or options.tiff_series is not None):
+        message = "data_axes and tiff_series require a TIFF-family fullres_image_file."
+        raise ValueError(message)
+    if fullres_kind is None and options.raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()):
+        message = "scale_factors require fullres_image_file; the hires and lowres images stay single-scale."
+        raise ValueError(message)
 
 
 def visium(  # noqa: PLR0913 - Explicit format choices.
@@ -189,12 +203,9 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         original = (fullres_image_file, fullres_kind)
 
     options = make_image_options(
-        fullres_kind,
-        data_axes=data_axes,
-        tiff_series=tiff_series,
-        scale_factors=scale_factors,
-        chunks=chunks,
+        data_axes=data_axes, tiff_series=tiff_series, scale_factors=scale_factors, chunks=chunks
     )
+    _check_image_dependencies(fullres_kind, options)
 
     layout = discover_layout(
         path,
@@ -215,15 +226,15 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     images = {}
     shapes = {}
     tables = {}
-    fullres_shape = spacing = None
+    reference = spacing = None
     if layout.fullres_image is not None:
-        images["fullres_image"], fullres_shape, spacing = read_fullres(
+        images["fullres_image"], reference, spacing = read_fullres(
             layout.fullres_image, options=options, frame=pixel_frame(layout.dataset_id), version=version
         )
 
     if isinstance(layout, SpatialLayout):
         grid = Grid(layout.dataset_id, read_scale_factors(layout.scale_factors, version=version), spacing)
-        images.update(read_previews(layout, grid, fullres_shape=fullres_shape, raster=options.raster))
+        images.update(read_previews(layout, grid, reference=reference, raster=options.raster))
         if spots is not None:
             shapes[CIRCLES], tables["table"] = build_spots(spots, grid, make_var_names_unique=make_var_names_unique)
 

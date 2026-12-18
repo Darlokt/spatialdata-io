@@ -14,39 +14,20 @@ from dask.callbacks import Callback
 from spatialdata.transformations import get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.image.options import ImageOptions, make_image_options
 from spatialdata_io.readers._utils.image.raster import LazyRaster, image_format
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.visium._images import (
-    ImageOptions,
-    make_image_options,
-    read_fullres,
-)
+from spatialdata_io.readers.visium._images import read_fullres
 from spatialdata_io.readers.visium._layout import Original
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image.raster import ImageFormat
 
 _FULLRES_CONTEXT = ReaderErrorContext("visium", "full-resolution image", "2.1.0")
-
-
-def _options(
-    kind: ImageFormat | None = "tiff",
-    *,
-    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
-    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
-    data_axes: str | None = None,
-    tiff_series: int | None = None,
-) -> ImageOptions:
-    return make_image_options(
-        kind, data_axes=data_axes, tiff_series=tiff_series, scale_factors=scale_factors, chunks=chunks
-    )
 
 
 def _read(fullres: Path, options: ImageOptions | None = None) -> DataArray | DataTree:
@@ -55,7 +36,7 @@ def _read(fullres: Path, options: ImageOptions | None = None) -> DataArray | Dat
         Original(ArtifactFile(fullres), kind),
         frame="sample_pixels",
         version="2.1.0",
-        options=_options(kind) if options is None else options,
+        options=options or make_image_options(),
     )
     return image
 
@@ -75,21 +56,6 @@ def _fake_tiff(root: Path, mocker: MockerFixture, shape: tuple[int, ...], axes: 
     return path
 
 
-class TestMakeImageOptions:
-    """Check dependencies specific to Visium image selection."""
-
-    def test_series_requires_original_tiff(self) -> None:
-        with pytest.raises(ValueError, match="TIFF-family"):
-            _options("png", tiff_series=0)
-
-    def test_scale_factors_require_fullres_image(self) -> None:
-        with pytest.raises(ValueError, match="scale_factors require fullres_image_file"):
-            _options(None, scale_factors=(2,))
-
-        assert _options("png", scale_factors=(2,)).raster.scale_factors == (2,)
-        assert _options(None, chunks=(1, 8, 8)).raster.chunks == (1, 8, 8)
-
-
 class TestReadImages:
     """Build independent lazy image elements with exact axes, names and frames."""
 
@@ -98,7 +64,7 @@ class TestReadImages:
         expected = np.arange(3 * 5 * 7, dtype=np.uint16).reshape(3, 5, 7)
         tifffile.imwrite(path, expected, metadata={"axes": "CYX"}, photometric="minisblack", tile=(16, 16))
 
-        image = _read(path, _options(scale_factors=(), chunks=(1, 3, 4)))
+        image = _read(path, make_image_options(scale_factors=(), chunks=(1, 3, 4)))
 
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
@@ -117,7 +83,7 @@ class TestReadImages:
         with pytest.raises(
             ValueError, match=r"scale factors \(2, 4\) exceed the spatial extent of the full-resolution"
         ):
-            _read(path, _options(scale_factors=(2, 4)))
+            _read(path, make_image_options(scale_factors=(2, 4)))
 
     def test_reads_grayscale_png_and_jpeg_as_single_channel(self, tmp_path: Path) -> None:
         png = tmp_path / "full.png"
@@ -195,14 +161,40 @@ class TestReadImages:
 
         assert _channels(_read(path)) == ["DAPI"]
 
-    def test_axes_reinterpreted_as_channels_get_positions(self, tmp_path: Path) -> None:
+    def test_reassigning_z_to_channels_preserves_xy_calibration(self, tmp_path: Path) -> None:
+        """Only the channel labels lose their association with the OME axes."""
         path = tmp_path / "full.ome.tif"
-        tifffile.imwrite(path, np.zeros((3, 5, 7), dtype=np.uint16), ome=True, metadata={"axes": "ZYX"})
+        tifffile.imwrite(
+            path,
+            np.zeros((3, 5, 7), dtype=np.uint16),
+            ome=True,
+            metadata={"axes": "ZYX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5000000000001},
+        )
 
-        image = _read(path, _options(data_axes="CYX"))
+        image = _read(path, make_image_options(data_axes="CYX"))
 
         assert image.shape == (3, 5, 7)
         assert _channels(image) == [0, 1, 2]
+        transforms = get_transformation(image, get_all=True)
+        assert isinstance(transforms, dict)
+        np.testing.assert_array_equal(
+            transforms["global"].to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1.0])
+        )
+
+    def test_malformed_ome_length_is_an_error_even_when_y_is_missing(self, tmp_path: Path) -> None:
+        path = tmp_path / "full.ome.tif"
+        tifffile.imwrite(
+            path,
+            np.zeros((5, 7), dtype=np.uint8),
+            ome=True,
+            metadata={"PhysicalSizeX": 1, "PhysicalSizeXUnit": "pixel"},
+        )
+
+        with pytest.raises(ReaderFormatError, match="PhysicalSizeX") as caught:
+            _read(path)
+
+        assert caught.value.context == _FULLRES_CONTEXT
+        assert caught.value.path == path
 
     # The shared CYX normalization tests every axis permutation; these check the reader's context.
     def test_unmappable_declared_axes_are_malformed_content(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -219,7 +211,7 @@ class TestReadImages:
         path = _fake_tiff(tmp_path, mocker, (3, 5, 7), ("c", "y", "x"))
 
         with pytest.raises(ValueError, match="rank") as caught:
-            _read(path, _options(data_axes="YX"))
+            _read(path, make_image_options(data_axes="YX"))
 
         assert type(caught.value) is ValueError
         assert caught.value.__notes__ == [f"While handling {_FULLRES_CONTEXT.describe(path=path)}."]
@@ -227,7 +219,7 @@ class TestReadImages:
     def test_data_axes_resolve_an_unknown_axis(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _fake_tiff(tmp_path, mocker, (3, 5, 7), ("Q", "Y", "X"))
 
-        image = _read(path, _options(data_axes="cyx"))
+        image = _read(path, make_image_options(data_axes="cyx"))
 
         assert image.shape == (3, 5, 7)
         assert _channels(image) == [0, 1, 2]
@@ -257,7 +249,7 @@ class TestReadImages:
         assert caught.value.path == path
         assert caught.value.expected == "one TIFF series or an explicit tiff_series selection"
 
-        selected = _read(path, _options(tiff_series=1))
+        selected = _read(path, make_image_options(tiff_series=1))
         assert selected.dtype == second.dtype
         np.testing.assert_array_equal(selected.data.compute(), second[None])
 
@@ -266,7 +258,7 @@ class TestReadImages:
         tifffile.imwrite(path, np.zeros((5, 7), dtype=np.uint8))
 
         with pytest.raises(IndexError) as caught:
-            _read(path, _options(tiff_series=1))
+            _read(path, make_image_options(tiff_series=1))
 
         assert any("full-resolution image" in note for note in caught.value.__notes__)
 

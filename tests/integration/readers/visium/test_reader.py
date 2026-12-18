@@ -635,6 +635,24 @@ class TestRegistration:
 
 
 class TestImages:
+    def test_png_pyramid_keeps_previews_single_scale(self, tmp_path: Path) -> None:
+        pixels = np.arange(80 * 96, dtype=np.uint8).reshape(80, 96)
+        _write_calibrated_grid(tmp_path, pixels)
+        (tmp_path / "slide.png").write_bytes(imagecodecs.png_encode(pixels))
+
+        result = visium(tmp_path, fullres_image_file="slide.png", scale_factors=(2,), chunks=(1, 8, 8))
+
+        assert list(result.images) == ["fullres_image", "hires_image", "lowres_image"]
+        original = result.images["fullres_image"]
+        assert isinstance(original, DataTree)
+        assert set(original.children) == {"scale0", "scale1"}
+        np.testing.assert_array_equal(original["scale0"]["image"].to_numpy(), pixels[None])
+
+        for key in ("hires_image", "lowres_image"):
+            preview = result.images[key]
+            assert isinstance(preview, DataArray)
+            assert preview.chunksizes["x"][0] == 8
+
     @pytest.mark.parametrize(
         ("kind", "expected"),
         [
@@ -838,8 +856,9 @@ def test_all_preview_only(tmp_path: Path) -> None:
     _write_spatial(tmp_path, version="v2")
     (tmp_path / "spatial/tissue_hires_image.png").unlink()
 
-    result = visium(tmp_path, elements="all")
+    result = visium(tmp_path, elements="all", chunks=(1, 2, 2))
     assert list(result.images) == ["lowres_image"]
+    assert result.images["lowres_image"].chunksizes["x"] == (2, 1)
     assert not result.tables
 
     with pytest.raises(ValueError, match="Feature name options require spots"):

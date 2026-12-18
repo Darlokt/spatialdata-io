@@ -1,4 +1,8 @@
-"""Choose output chunks and generated resolutions from raster shape and dtype.
+"""Validate raster options and choose output chunks and generated resolutions.
+
+Planar readers with a selectable TIFF series can validate source axes,
+series and output options together before discovery. Each reader decides
+which files and products accept those options.
 
 Image chunks include channels. Labels on the same grid use just the
 spatial sizes. Pass these sizes to the model to avoid its default
@@ -237,3 +241,37 @@ def make_raster_options(
         return RasterOptions(factors, chunks)
     sizes = (chunks, chunks, chunks, chunks) if allow_volume else (chunks, chunks, chunks)
     return RasterOptions(factors, sizes)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageOptions:
+    """Validated planar image selection and owned pyramid and chunk options."""
+
+    raster: RasterOptions
+    data_axes: str | None
+    tiff_series: int | None
+
+
+def make_image_options(
+    *,
+    data_axes: str | None = None,
+    tiff_series: int | None = None,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
+) -> ImageOptions:
+    """Validate planar source and output options before opening any files.
+
+    Normalize a caller's axis override to lowercase and validate the optional
+    zero-based series index before freezing the planar raster options. Leave
+    both selections unset by default. The reader checks compatibility with
+    the selected products and file formats. Axis rank and series bounds
+    require the inspected source.
+    """
+    # Chunk and pyramid options alone need neither Dask nor the TIFF package.
+    from spatialdata_io.readers._utils.image.axes import validate_data_axes  # noqa: PLC0415
+    from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index  # noqa: PLC0415
+
+    axes = validate_data_axes(data_axes)
+    validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
+    raster = make_raster_options(scale_factors, chunks)
+    return ImageOptions(raster, axes, tiff_series)

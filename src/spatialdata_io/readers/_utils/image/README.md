@@ -55,6 +55,13 @@ Readers that offer generated pyramids and output rechunking expose
 `RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
 and pass the result to the SpatialData model.
 
+Planar readers that also expose `data_axes` and an optional `tiff_series`
+can call `make_image_options()` once before discovery. It validates those
+selections first and returns the same planar options in `ImageOptions.raster`.
+The reader checks which products and formats accept the selections. For
+example, classic Visium uses the supplied suffix and Visium HD checks for
+a TIFF signature before falling back to the suffix.
+
 - `scale_factors`: integer downsampling factors of at least two, one per
   generated pyramid level, applied equally to images and labels.
   The default `"auto"` halves each spatial axis above 1.5 times its output chunk size
