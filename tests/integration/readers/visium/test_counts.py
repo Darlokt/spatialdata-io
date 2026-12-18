@@ -53,20 +53,6 @@ class TestCountEncodings:
         assert caught.value.path == path
         assert caught.value.context.artifact == "count matrix"
 
-    def test_rejects_mex_legacy_selector_before_silent_feature_relabeling(self, tmp_path: Path) -> None:
-        mex = tmp_path / "filtered_feature_bc_matrix"
-        _write_mex(mex, compressed=False)
-        _write_spatial(tmp_path, version="v2")
-        conflict = mex / "genes.tsv"
-        conflict.write_text("wrong-id-a\twrong-a\nwrong-id-b\twrong-b\nwrong-id-c\twrong-c\n", encoding="utf-8")
-
-        with pytest.raises(ReaderFormatError, match=r"genes\.tsv") as caught:
-            visium(tmp_path, dataset_id="sample")
-
-        assert caught.value.context.reader == "visium"
-        assert caught.value.context.artifact == "count matrix"
-        assert str(conflict) in str(caught.value)
-
     @pytest.mark.parametrize("name", _MEX_MEMBERS)
     def test_mex_member_with_plain_and_gzip_spelling(self, tmp_path: Path, name: str) -> None:
         mex = tmp_path / "filtered_feature_bc_matrix"

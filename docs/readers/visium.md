@@ -136,10 +136,22 @@ V1_Adult_Mouse_Brain/
 └── spatial/                                            # extracted V1_Adult_Mouse_Brain_spatial.tar.gz
 ```
 
-Discovery looks only at the dataset root and `spatial/`.
+Automatic discovery looks for filtered counts at the dataset root and
+registration files in `spatial/`.
 
-- The standard HDF5 matrix wins over the standard MEX directory, which wins over one prefixed source. A prefixed HDF5 matrix beside a prefixed MEX directory is ambiguous and raises.
-- A MEX directory must hold one complete `matrix.mtx`, `barcodes.tsv`, `features.tsv` triplet with the same optional filename prefix. Each member can be plain or gzip-compressed. For example, `matrix.mtx`, `barcodes.tsv.gz`, and `features.tsv.gz` can be read together. Providing both spellings of the same member raises an ambiguity error. A matching uncompressed `[<prefix>]genes.tsv` also raises because it introduces a competing feature annotation source.
+- The standard HDF5 matrix wins over the standard MEX directory, followed
+  by a single prefixed source. A prefixed HDF5 matrix beside a prefixed MEX
+  directory is ambiguous when neither standard source exists. An invalid
+  selected source raises an error even if a lower-priority source is usable.
+- A MEX directory must hold exactly one complete triplet of `matrix.mtx`,
+  `barcodes.tsv` and `features.tsv` with the same optional filename prefix.
+  Each member can be plain or gzip-compressed. For example, `matrix.mtx`,
+  `barcodes.tsv.gz` and `features.tsv.gz` can be read together. Providing
+  both spellings of a selected member raises an ambiguity error.
+- Visium reads feature IDs, names and types from the selected `features.tsv`
+  or `features.tsv.gz`. It ignores extra `genes.tsv` and `genes.tsv.gz` files,
+  including those with the same prefix. A legacy gene table alone cannot
+  supply the required feature types.
 - Other files in `spatial/` (QC images, CytAssist images, enrichment tables) are ignored.
 - Pass `counts_source` to select an HDF5 file (`.h5` or `.hdf5`) or MEX directory.
   For example, `counts_source="raw_feature_bc_matrix.h5"` retains spots outside tissue.

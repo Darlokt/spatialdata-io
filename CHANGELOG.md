@@ -429,8 +429,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [#306](https://github.com/scverse/spatialdata-io/issues/306), [#397](https://github.com/scverse/spatialdata-io/issues/397)
 - Visium, Visium HD and Xenium read 10x HDF5 counts directly. Visium and Xenium
   also read their Matrix Market inputs directly. The readers check integer precision
-  before conversion to sparse floating-point arrays. Visium rejects competing modern
-  and legacy feature files for the same matrix.
+  before conversion to sparse floating-point arrays. For MEX input, Visium
+  requires one complete modern triplet and ignores extra `genes.tsv` and
+  `genes.tsv.gz` files.
   [Raw-count precision](docs/user-guide/spatialdata/tables.md#raw-count-precision)
 - Curio, DBiT, ISS and Steinbock combine duplicate sparse entries in imported expression
   without integer overflow. If a sum exceeds the source integer dtype, the output

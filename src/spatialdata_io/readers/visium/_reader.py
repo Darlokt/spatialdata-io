@@ -79,6 +79,8 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         HDF5 file (``.h5`` or ``.hdf5``) or MEX directory for spots. The default
         prefers standard filtered HDF5, then MEX, then a single sample-prefixed
         filtered source. MEX members may independently be gzip-compressed.
+        MEX requires ``features.tsv`` or ``features.tsv.gz``. Extra legacy
+        ``genes.tsv`` and ``genes.tsv.gz`` files are ignored.
         Select raw counts explicitly to retain spots outside tissue.
     fullres_image_file
         Original TIFF, BigTIFF, BTF, PNG or JPEG. Required for ``fullres_image``.
@@ -172,21 +174,22 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     if not isinstance(make_var_names_unique, bool):
         message = "make_var_names_unique must be a boolean."
         raise TypeError(message)
-    if isinstance(selected, frozenset):
-        if "spots" not in selected and (counts_source is not None or not make_var_names_unique):
-            message = "counts_source and feature name options require spots."
-            raise ValueError(message)
-        if ("fullres_image" in selected) != (fullres_image_file is not None):
-            message = "Select fullres_image and supply fullres_image_file together."
-            raise ValueError(message)
 
-    original = (
-        None
-        if fullres_image_file is None
-        else (fullres_image_file, image_format(fullres_image_file, parameter="fullres_image_file"))
-    )
+    explicit = selected if isinstance(selected, frozenset) else None
+    if explicit is not None and "spots" not in explicit and (counts_source is not None or not make_var_names_unique):
+        message = "counts_source and feature name options require spots."
+        raise ValueError(message)
+    if explicit is not None and ("fullres_image" in explicit) != (fullres_image_file is not None):
+        message = "Select fullres_image and supply fullres_image_file together."
+        raise ValueError(message)
+
+    original = fullres_kind = None
+    if fullres_image_file is not None:
+        fullres_kind = image_format(fullres_image_file, parameter="fullres_image_file")
+        original = (fullres_image_file, fullres_kind)
+
     options = make_image_options(
-        original[1] if original else None,
+        fullres_kind,
         data_axes=data_axes,
         tiff_series=tiff_series,
         scale_factors=scale_factors,
@@ -201,6 +204,8 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         original=original,
         path_policy=path_policy,
     )
+
+    # Only discovery can reveal that a valid "all" request has images alone.
     spots = layout.spots if isinstance(layout, SpatialLayout) else None
     if spots is None and not make_var_names_unique:
         message = "Feature name options require spots."

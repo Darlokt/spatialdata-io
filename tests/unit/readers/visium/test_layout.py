@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from typing import TYPE_CHECKING
 
 import h5py
@@ -92,43 +93,25 @@ class TestDiscoverLayout:
         assert counts.matrix.file.name == "sample_matrix.mtx" + (".gz" if compressed else "")
         assert all(member.compressed is compressed for member in (counts.matrix, counts.barcodes, counts.features))
 
-    @pytest.mark.parametrize("prefix", ["", "sample_"])
-    @pytest.mark.parametrize("compressed", [False, True])
-    def test_rejects_matching_legacy_gene_selector(self, tmp_path: Path, prefix: str, *, compressed: bool) -> None:
+    def test_only_modern_features_select_a_mex_triplet(self, tmp_path: Path) -> None:
+        """Legacy tables neither complete a triplet nor compete with its feature file."""
         _write_required_spatial(tmp_path)
         mex = tmp_path / "filtered_feature_bc_matrix"
-        _write_mex(mex, prefix=prefix, compressed=compressed)
-        conflict = mex / f"{prefix}genes.tsv"
-        conflict.touch()
+        _write_mex(mex, prefix="sample_")
+        features = mex / "sample_features.tsv.gz"
+        features.rename(mex / "sample_genes.tsv.gz")
+        (mex / "sample_genes.tsv").touch()
 
-        with pytest.raises(ReaderFormatError, match=r"genes\.tsv") as caught:
+        with pytest.raises(ReaderFormatError, match="no complete MEX triplet") as caught:
             _discover(tmp_path)
+        assert caught.value.path == mex
+        assert caught.value.context == ReaderErrorContext("visium", "count matrix")
 
-        assert caught.value.context.reader == "visium"
-        assert caught.value.context.artifact == "count matrix"
-        assert str(conflict) in str(caught.value)
-        assert "features.tsv" in str(caught.value)
-
-    @pytest.mark.parametrize("prefix", ["", "sample_"])
-    @pytest.mark.parametrize("compressed", [False, True])
-    @pytest.mark.parametrize("extra", ["unrelated", "gzip", "directory"])
-    def test_ignores_artifacts_that_do_not_select_legacy_genes(
-        self, tmp_path: Path, prefix: str, extra: str, *, compressed: bool
-    ) -> None:
-        _write_required_spatial(tmp_path)
-        mex = tmp_path / "filtered_feature_bc_matrix"
-        _write_mex(mex, prefix=prefix, compressed=compressed)
-        if extra == "directory":
-            (mex / f"{prefix}genes.tsv").mkdir()
-        else:
-            name = "other_genes.tsv" if extra == "unrelated" else f"{prefix}genes.tsv.gz"
-            (mex / name).touch()
-
+        features.touch()
         counts = _discover(tmp_path).counts
-
         assert isinstance(counts, MtxFiles)
-        assert counts.matrix.file.name == f"{prefix}matrix.mtx" + (".gz" if compressed else "")
-        assert counts.matrix.compressed is compressed
+        assert counts.features.file == features
+        assert counts.features.compressed
 
     @pytest.mark.parametrize("kind", ["h5", "mex"])
     def test_legacy_prefixed_count_source_infers_dataset_prefix(self, tmp_path: Path, kind: str) -> None:
@@ -136,9 +119,11 @@ class TestDiscoverLayout:
         if kind == "h5":
             _write_h5(tmp_path / "library_filtered_feature_bc_matrix.h5")
         else:
-            mex = tmp_path / "library_filtered_feature_bc_matrix"
+            # Neither the resolved directory nor the member prefix owns the slide identity.
+            mex = tmp_path / "raw_feature_bc_matrix"
             _write_mex(mex, prefix="member_")
             (mex / "member_features.tsv.gz").rename(mex / "member_features.tsv")
+            (tmp_path / "library_filtered_feature_bc_matrix").symlink_to(mex, target_is_directory=True)
 
         layout = discover_layout(tmp_path)
         assert layout.dataset_id == "library"
@@ -148,6 +133,25 @@ class TestDiscoverLayout:
         assert layout.spots is not None
         assert layout.spots.role == "filtered"
         assert layout.spots.position_format == "headerless"
+
+    def test_standard_mex_precedes_prefixed_counts_unless_overridden(self, tmp_path: Path) -> None:
+        """A malformed winner fails even when a lower-priority source is usable."""
+        _write_required_spatial(tmp_path)
+        mex = tmp_path / "filtered_feature_bc_matrix"
+        mex.mkdir()
+        h5 = tmp_path / "other_filtered_feature_bc_matrix.h5"
+        _write_h5(h5, library_ids=b"library")
+
+        with pytest.raises(ReaderFormatError, match="no complete MEX triplet") as caught:
+            discover_layout(tmp_path, elements="all")
+        assert caught.value.path == mex
+
+        layout = discover_layout(tmp_path, elements="all", counts_source=h5)
+        assert layout.dataset_id == "library"
+
+        with pytest.raises(FileNotFoundError) as missing:
+            discover_layout(tmp_path, elements="all", counts_source="missing.h5")
+        assert missing.value.filename == str(tmp_path / "missing.h5")
 
     def test_requires_id_without_library_or_prefix(self, tmp_path: Path) -> None:
         _write_mex(tmp_path / "filtered_feature_bc_matrix")
@@ -222,7 +226,10 @@ class TestDiscoverLayout:
         with pytest.raises(FileNotFoundError) as error:
             _discover(tmp_path)
 
+        assert error.value.errno == errno.ENOENT
         assert error.value.filename == str(tmp_path / "filtered_feature_bc_matrix.h5")
+        assert "count matrix" in str(error.value)
+        assert "counts_source" in str(error.value)
 
     def test_reads_hdf5_identity_before_naming_later_errors_with_its_version(self, tmp_path: Path) -> None:
         _write_required_spatial(tmp_path)

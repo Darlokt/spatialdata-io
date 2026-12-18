@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import json
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -60,10 +59,11 @@ def _assert_table_contract(result: SpatialData) -> None:
     assert isinstance(table.X, sparse.csr_array)
     assert not isinstance(table.X, sparse.spmatrix)
     assert table.X.format == "csr"
-    np.testing.assert_array_equal(
-        table.X.toarray(),
-        np.asarray([[1, 0, 5], [0, 2, 0], [3, 4, 6]], dtype=np.float32),
-    )
+    assert table.X.shape == (3, 3)
+    assert table.X.dtype == np.float32
+    np.testing.assert_array_equal(table.X.indptr, [0, 2, 3, 6])
+    np.testing.assert_array_equal(table.X.indices, [0, 2, 1, 0, 1, 2])
+    np.testing.assert_array_equal(table.X.data, [1, 5, 2, 3, 4, 6])
 
     assert table.obs_names.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
     assert table.var_names.tolist() == ["gene-a", "gene-b", "protein-a"]
@@ -239,26 +239,25 @@ class TestVisium:
         assert set(restored.shapes) == {"spot_circles"}
         assert restored.tables["table"].shape == (3, 3)
 
-    def test_mixed_mex_member_compression(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(("prefix", "legacy_gzip"), [("sample_", False), ("", True)])
+    def test_modern_mex_ignores_legacy_features(self, tmp_path: Path, prefix: str, *, legacy_gzip: bool) -> None:
+        """A plausible legacy file must never relabel the mixed-compression matrix."""
         mex = tmp_path / "filtered_feature_bc_matrix"
         _write_mex(mex, compressed=False)
         _gzip(mex / "barcodes.tsv")
         _gzip(mex / "matrix.mtx")
+        if prefix:
+            for member in list(mex.iterdir()):
+                member.rename(mex / f"{prefix}{member.name}")
+
+        legacy = mex / f"{prefix}genes.tsv"
+        legacy.write_text("wrong-id-a\twrong-a\nwrong-id-b\twrong-b\nwrong-id-c\twrong-c\n", encoding="utf-8")
+        if legacy_gzip:
+            _gzip(legacy)
+            legacy.mkdir()
         _write_spatial(tmp_path, version="v2")
 
         _assert_table_contract(visium(tmp_path, dataset_id="sample"))
-
-    def test_mex_retains_exact_feature_identity_with_benign_legacy_named_artifacts(self, tmp_path: Path) -> None:
-        mex = tmp_path / "filtered_feature_bc_matrix"
-        _write_mex(mex, compressed=True)
-        _write_spatial(tmp_path, version="v2")
-        (mex / "genes.tsv").mkdir()
-        (mex / "genes.tsv.gz").write_bytes(gzip.compress(b"wrong-id\twrong-name\n"))
-        (mex / "other_genes.tsv").write_text("wrong-id\twrong-name\n", encoding="utf-8")
-
-        result = visium(tmp_path, dataset_id="sample")
-
-        _assert_table_contract(result)
 
 
 class TestProductSelection:
@@ -283,6 +282,9 @@ class TestProductSelection:
             path, np.zeros((8, 10), dtype=np.uint8), ome=True, metadata={"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
         )
         (tmp_path / "slide.tif").symlink_to(path)
+        # A standalone original has no dependency on the Space Ranger tree.
+        (tmp_path / "spatial").touch()
+
         tasks = []
         with Callback(pretask=lambda key, *_: tasks.append(key)):
             result = visium(tmp_path, elements=("fullres_image",), fullres_image_file="slide.tif")
@@ -723,6 +725,13 @@ class TestPathPolicy:
             source.symlink_to(target)
 
         _assert_table_contract(visium(tmp_path, dataset_id="sample"))
+
+        # These targets are inside the dataset but outside the MEX directory.
+        # Only an absolute override makes that directory the containment boundary.
+        _assert_table_contract(visium(tmp_path, dataset_id="sample", counts_source=mex.name))
+        with pytest.raises(ReaderFormatError, match="resolving outside the dataset root") as caught:
+            visium(tmp_path, dataset_id="sample", counts_source=mex)
+        assert caught.value.path == mex / "matrix.mtx"
 
     @pytest.mark.cli
     def test_staged_mex_ancestor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
