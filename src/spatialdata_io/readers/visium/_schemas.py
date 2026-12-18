@@ -1,4 +1,4 @@
-"""Typed Visium spot positions and their barcode, tissue and coordinate invariants.
+"""Validate the complete Visium position grid and the two count axes.
 
 Every capture spot has one row, in or out of the tissue (in Space Ranger 1.x
 headerless, in 2.0 and later with this header)::
@@ -21,8 +21,12 @@ Pixel positions must be finite and can extend beyond the image when the
 CytAssist field covers more of the capture area than the microscope image.
 Numeric token grammar and rounding follow Arrow's declared types, without a
 second text decoder. Validate unique grid sites before any subset is taken.
-Feature names can repeat, while count barcodes must be unique. Check the
-original strings before disambiguating any symbols.
+
+The shared count decoders supply the original axes. Feature names can
+repeat, while count barcodes must be unique. Check the original strings
+before disambiguating symbols or repairing extra annotation names. The
+nonempty identifier rule applies only to the scientific fields. Ordinary
+text annotations may contain empty strings.
 
 References
 ----------
@@ -39,6 +43,8 @@ from typing import TYPE_CHECKING, Literal
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
+
+from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -63,7 +69,6 @@ XY_COLUMNS = ("pxl_col_in_fullres", "pxl_row_in_fullres")
 OBS_POSITION_COLUMNS = ("in_tissue", "array_row", "array_col")
 REGION_KEY = "region"
 INSTANCE_KEY = "spot_id"
-SPOT_ID_DTYPE = pd.ArrowDtype(pa.string())
 
 
 def classify_position_row(columns: Sequence[str], *, path: Path, context: ReaderErrorContext) -> PositionFormat:
@@ -91,6 +96,11 @@ def classify_position_row(columns: Sequence[str], *, path: Path, context: Reader
     return "headerless"
 
 
+def _invalid_identifiers(values: pd.Index) -> bool:
+    """Check literal identifier text on a nonempty axis, independently of uniqueness."""
+    return bool(values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any())
+
+
 def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderErrorContext) -> pd.DataFrame:
     """Normalize owned projected source fields and preserve barcode and row order.
 
@@ -101,13 +111,14 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     if frame.empty:
         raise context.error(path, found="zero rows", expected="at least one spot row")
 
-    barcodes = frame["barcode"]
-    if (barcodes.str.len() == 0).any() or barcodes.str.contains("\x00", regex=False).any():
+    frame = frame.set_index("barcode")
+    barcodes = frame.index
+    if _invalid_identifiers(barcodes):
         raise context.error(
             path, found="empty or NUL-containing barcodes", expected="nonempty barcode strings without NUL"
         )
     if not barcodes.is_unique:
-        duplicates = tuple(barcodes[barcodes.duplicated()].drop_duplicates().head(5).tolist())
+        duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
         raise context.error(path, found=f"duplicate barcodes {duplicates!r}", expected="unique barcode strings")
 
     if not frame["in_tissue"].isin([0, 1]).all():
@@ -117,7 +128,7 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     if repeated.any():
         raise context.error(
             path,
-            found=f"duplicate array sites for barcodes {barcodes[repeated].head(6).tolist()!r}",
+            found=f"duplicate array sites for barcodes {barcodes[repeated][:6].tolist()!r}",
             expected="one barcode per (array_row, array_col)",
         )
 
@@ -125,10 +136,28 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
         values = pa.array(frame[column])
         if not pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py():
             raise context.error(path, found=f"nonfinite values in {column!r}", expected="finite numeric values")
-    return frame.set_index("barcode")
+    return frame
 
 
-def validate_axis(values: pd.Index, field: str, *, path: Path, context: ReaderErrorContext) -> None:
+def _validate_count_field(values: pd.Index, field: str, *, path: Path, context: ReaderErrorContext) -> None:
     """Reject missing or unstorable spot and feature identifiers before building AnnData."""
-    if values.empty or values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
+    if values.empty or _invalid_identifiers(values):
         raise context.error(path, found=f"empty or NUL-containing {field}", expected=f"nonempty {field} without NUL")
+
+
+def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext) -> None:
+    """Check names and declared identifiers before any repair. Multiple probes may target one gene."""
+    _validate_count_field(var.index, "feature names", path=path, context=context)
+    for field in FEATURE_ID_COLUMNS:
+        if field in var:
+            _validate_count_field(pd.Index(var[field]), field, path=path, context=context)
+
+
+def validate_barcodes(barcodes: pd.Index, path: Path, *, context: ReaderErrorContext) -> None:
+    """Require one distinct barcode per count row, even on an all-zero matrix."""
+    _validate_count_field(barcodes, "barcodes", path=path, context=context)
+    if not barcodes.is_unique:
+        duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
+        raise context.error(
+            path, found=f"duplicate observation barcodes {duplicates!r}", expected="unique count-matrix barcodes"
+        )

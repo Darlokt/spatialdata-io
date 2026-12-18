@@ -15,6 +15,7 @@ from spatialdata_io.readers.visium._schemas import (
     POSITION_SOURCE_SCHEMA,
     classify_position_row,
     normalize_positions,
+    validate_features,
 )
 
 _PATH = Path("positions.csv")
@@ -127,6 +128,7 @@ class TestNormalizePositions:
         ("column", "value", "message"),
         [
             ("barcode", "", "empty"),
+            ("barcode", None, "nonempty barcode strings"),
             ("barcode", "001-1", "duplicate barcodes"),
             ("barcode", "a\x00b", "NUL"),
             ("pxl_row_in_fullres", float("inf"), "finite numeric"),
@@ -149,3 +151,29 @@ class TestNormalizePositions:
     def test_rejects_empty_positions(self) -> None:
         with pytest.raises(ReaderFormatError, match="zero rows"):
             normalize_positions(_frame().iloc[:0], path=_PATH, context=_CONTEXT)
+
+
+class TestValidateFeatures:
+    """Distinguish required probe identities from repeated targets and optional tags."""
+
+    def test_probes_can_share_a_gene_but_must_have_identifiers(self) -> None:
+        path = Path("probes.h5")
+        context = ReaderErrorContext("visium", "count matrix")
+        var = pd.DataFrame(
+            {
+                "gene_ids": ["g", "g"],
+                "probe_ids": ["p1", "p2"],
+                "feature_types": ["Gene Expression", "Gene Expression"],
+                "note": ["", ""],
+            },
+            index=["gene", "gene"],
+            dtype=pd.StringDtype(storage="pyarrow"),
+        )
+        validate_features(var, path, context=context)
+
+        var.loc["gene", "probe_ids"] = pd.NA
+        with pytest.raises(ReaderFormatError, match="nonempty probe_ids") as caught:
+            validate_features(var, path, context=context)
+
+        assert caught.value.path == path
+        assert caught.value.context is context

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 import h5py
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import sparse
 from spatialdata import SpatialData
@@ -190,6 +191,25 @@ class TestCountEncodings:
 
 
 class TestBarcodeAlignment:
+    def test_mex_reports_feature_errors_before_duplicate_barcodes(self, tmp_path: Path) -> None:
+        """Report each invalid axis at its own member, even when both are malformed."""
+        mex = tmp_path / "filtered_feature_bc_matrix"
+        _write_mex(mex, compressed=False, barcodes=("barcode-a", "barcode-a", "barcode-c"))
+        _write_spatial(tmp_path, version="v2")
+        features = mex / "features.tsv"
+        valid = features.read_text()
+        features.write_text(valid.replace("gene-id-a", ""))
+
+        with pytest.raises(ReaderFormatError, match="empty or NUL-containing gene_ids") as caught:
+            visium(tmp_path, dataset_id="sample", elements=("spots",))
+        assert caught.value.path == features
+
+        features.write_text(valid)
+        with pytest.raises(ReaderFormatError, match=r"duplicate observation barcodes.*barcode-a") as caught:
+            visium(tmp_path, dataset_id="sample", elements=("spots",))
+        assert caught.value.path == mex / "barcodes.tsv"
+        assert caught.value.context.artifact == "count matrix"
+
     @pytest.mark.parametrize(
         ("version", "barcodes"),
         [
@@ -214,6 +234,7 @@ class TestBarcodeAlignment:
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.data, np.asarray([1, 5, 2, 3, 4, 6], dtype=np.float32))
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[20, 10], [40, 30], [60, 50]])
+        assert_table_roundtrip(result, tmp_path)
 
     @pytest.mark.parametrize("count_format", ["hdf5", "mex"])
     def test_aligns_literal_count_barcodes_to_shuffled_positions(
@@ -229,7 +250,7 @@ class TestBarcodeAlignment:
         path = _write_spatial(tmp_path, version="v2")
         header = path.read_text(encoding="utf-8").splitlines()[0]
         path.write_text(
-            header + "\n007,1,0,2,10,20\nunused,1,3,3,70,80\nNA,1,2,0,50,60\n7,0,1,1,30,40\n",
+            header + "\n007,1,0,2,10,20\nunused,1,3,3,70,80\nNA,1,2,0,50,60\n7,0,1,1,30,-0.0\n",
             encoding="utf-8",
         )
 
@@ -242,9 +263,23 @@ class TestBarcodeAlignment:
         table = result.tables["table"]
         assert table.obs_names.tolist() == list(barcodes)
         assert table.obs["spot_id"].tolist() == list(barcodes)
+        assert table.obs["spot_id"].dtype == table.obs_names.dtype == pd.StringDtype(storage="pyarrow")
+        assert not table.obs["spot_id"].isna().any()
         assert table.obs["in_tissue"].tolist() == [1, 0, 1]
-        assert result.shapes["spot_circles"].index.tolist() == list(barcodes)
-        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[60, 50], [40, 30], [20, 10]])
+        circles = result.shapes["spot_circles"]
+        assert circles.index.tolist() == list(barcodes)
+        assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+        xy = table.obsm["spatial_pixels"]
+        assert isinstance(xy, np.ndarray)
+        np.testing.assert_array_equal(xy, [[60, 50], [-0.0, 30], [20, 10]])
+        assert np.signbit(xy[1, 0])
+        assert np.signbit(circles.geometry.x.iloc[1])
+        assert_table_roundtrip(result, tmp_path)
+
+        # A caller editing the link column must not change either source index.
+        assert isinstance(table.obs, pd.DataFrame)
+        table.obs.loc["7", "spot_id"] = "changed"
+        assert table.obs_names.tolist() == circles.index.tolist() == list(barcodes)
 
     @pytest.mark.parametrize("barcode", ["barcode", "in_tissue", "pxl_col_in_fullres"])
     def test_preserves_literal_first_headerless_barcode(self, tmp_path: Path, barcode: str) -> None:
