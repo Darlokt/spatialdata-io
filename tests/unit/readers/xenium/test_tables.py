@@ -150,16 +150,17 @@ class TestReadCells:
         assert cells.ids.dtype == pd.ArrowDtype(pa.uint64())
         assert cells.frame["total_counts"].dtype == pd.ArrowDtype(pa.uint64())
 
-    @pytest.mark.parametrize("value", ["-1", str(2**64)])
-    def test_csv_counts_reject_unsigned_domain_violations(self, tmp_path: Path, value: str) -> None:
+    @pytest.mark.parametrize("value", ["-1", str(2**64), "NA", "2.0"])
+    def test_csv_counts_require_unsigned_integers(self, tmp_path: Path, value: str) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv"))
         path = bundle.root / "cells.csv"
         lines = path.read_text().splitlines()
         first = lines[1].split(",")
         first[lines[0].replace('"', "").split(",").index("total_counts")] = value
         path.write_text("\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n")
-        with pytest.raises(ReaderFormatError, match="malformed CSV"):
+        with pytest.raises(ReaderFormatError) as caught:
             read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
+        assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
     def test_null_nucleus_area_becomes_nan(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
@@ -259,19 +260,6 @@ class TestReadCells:
         assert cells.frame["unassigned_codeword_counts"].isna().tolist() == [True, False, False, False]
         assert cells.frame["unassigned_codeword_counts"].dtype == pd.ArrowDtype(pa.uint64())
         assert cells.frame["total_counts"].tolist()[0] == 16
-
-    @pytest.mark.parametrize(("value", "found"), [("NA", "invalid value 'NA'"), ("2.0", "invalid value '2.0'")])
-    def test_csv_counts_are_integers(self, tmp_path: Path, value: str, found: str) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv"))
-        path = bundle.root / "cells.csv"
-        lines = path.read_text().splitlines()
-        first = lines[1].split(",")
-        first[lines[0].replace('"', "").split(",").index("total_counts")] = value
-        path.write_text("\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n")
-
-        with pytest.raises(ReaderFormatError) as caught:
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
-        assert found in str(caught.value)
 
     def test_csv_record_width(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv"))
@@ -386,14 +374,9 @@ class TestBuildTable:
             axis=1,
         )
 
-        with pytest.warns(UserWarning, match=r"xenium: the cells table header has column names") as caught:
+        with pytest.warns(UserWarning, match="cells table header"):
             table = build_table(replace(cells, frame=frame), counts, store, None)
 
-        assert str(caught[0].message) == (
-            "xenium: the cells table header has column names that a SpatialData table does not accept; using "
-            "'Cell_Area' -> 'Cell_Area_1', 'my note' -> 'my_note', 'Label_ID' -> 'Label_ID_1', '_index' -> 'index'. "
-            "Rename the source columns to choose the names explicitly."
-        )
         obs = cast("pd.DataFrame", table.obs)
         assert list(obs.columns[:4]) == ["Cell_Area_1", "my_note", "Label_ID_1", "index"]
         np.testing.assert_array_equal(obs["cell_area"], cells.frame["cell_area"])

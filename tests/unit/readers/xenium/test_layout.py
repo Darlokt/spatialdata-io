@@ -95,8 +95,9 @@ class TestDiscoverLayout:
         tables_only: frozenset[Element] = frozenset({"table", "cell_boundaries"})
 
         assert discover_layout(tmp_path, tables_only).cells_store is None
-        with pytest.raises(FileNotFoundError, match=r"cells.zarr.zip \(labels"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, frozenset({"nucleus_labels"}))
+        assert caught.value.filename == str(tmp_path / "cells.zarr.zip")
 
     def test_csv_twins(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv_gz"))
@@ -125,8 +126,9 @@ class TestDiscoverLayout:
 
         (tmp_path / "cells.csv").unlink()
         (tmp_path / "cells.csv.gz").unlink()
-        with pytest.raises(FileNotFoundError, match=r"cells\.parquet"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, frozenset({"table"}))
+        assert caught.value.filename == str(tmp_path / "cells.parquet")
 
     def test_transcript_sources(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(transcripts="csv"))
@@ -143,15 +145,17 @@ class TestDiscoverLayout:
         assert compressed.expression.transcripts.kind == "csv_gz"
 
         (tmp_path / "transcripts.csv.gz").unlink()
-        with pytest.raises(FileNotFoundError, match=r"transcripts\.parquet"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, selection)
+        assert caught.value.filename == str(tmp_path / "transcripts.parquet")
 
     def test_transcripts_require_the_count_vocabulary_without_a_table(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         (tmp_path / "cell_feature_matrix.h5").unlink()
 
-        with pytest.raises(FileNotFoundError, match=r"cell_feature_matrix\.h5"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, frozenset({"transcripts"}))
+        assert caught.value.filename == str(tmp_path / "cell_feature_matrix.h5")
 
     def test_count_sources(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("h5", "mtx", "mtx_archive")))
@@ -160,15 +164,17 @@ class TestDiscoverLayout:
         (tmp_path / "cell_feature_matrix.h5").unlink()
         assert isinstance(_table(tmp_path).matrix, MtxFiles)
         (tmp_path / "cell_feature_matrix" / "matrix.mtx.gz").unlink()
-        with pytest.raises(FileNotFoundError, match=r"matrix\.mtx\.gz"):
+        with pytest.raises(FileNotFoundError) as caught:
             _table(tmp_path)
+        assert caught.value.filename == str(tmp_path / "cell_feature_matrix/matrix.mtx.gz")
         for path in (tmp_path / "cell_feature_matrix").iterdir():
             path.unlink()
         (tmp_path / "cell_feature_matrix").rmdir()
         assert isinstance(_table(tmp_path).matrix, MtxArchive)
         (tmp_path / "cell_feature_matrix.tar.gz").unlink()
-        with pytest.raises(FileNotFoundError, match=r"cell_feature_matrix\.h5"):
+        with pytest.raises(FileNotFoundError) as caught:
             _table(tmp_path)
+        assert caught.value.filename == str(tmp_path / "cell_feature_matrix.h5")
 
     def test_focus_set_lists_every_ome_tiff_beside_the_entry(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
@@ -186,8 +192,9 @@ class TestDiscoverLayout:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
         (tmp_path / "morphology_focus" / "morphology_focus_0004.ome.tif").mkdir()
 
-        with pytest.raises(IsADirectoryError, match=r"morphology_focus_0004\.ome\.tif"):
+        with pytest.raises(IsADirectoryError) as caught:
             discover_layout(tmp_path, frozenset({"morphology_focus"}))
+        assert caught.value.filename == str(tmp_path / "morphology_focus/morphology_focus_0004.ome.tif")
 
     def test_image_entries(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
@@ -293,8 +300,9 @@ class TestDiscoverLayout:
     def test_missing_root_and_experiment(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
             discover_layout(tmp_path / "missing", NOTHING)
-        with pytest.raises(FileNotFoundError, match=r"experiment\.xenium"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, NOTHING)
+        assert caught.value.filename == str(tmp_path / "experiment.xenium")
         (tmp_path / "file").write_text("")
         with pytest.raises(NotADirectoryError):
             discover_layout(tmp_path / "file", NOTHING)

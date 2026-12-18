@@ -404,8 +404,9 @@ class TestCodexNativeLayouts:
         (tmp_path / "reg002.qptiff").symlink_to(tmp_path / "missing")
 
         assert list(codex(tmp_path, regions=["reg001"]).images) == ["reg001_fullres_image"]
-        with pytest.raises(FileNotFoundError, match=r"reg002\.qptiff"):
+        with pytest.raises(FileNotFoundError) as caught:
             codex(tmp_path, regions=["reg002"])
+        assert caught.value.filename == str(tmp_path / "reg002.qptiff")
 
     def test_codex_restricts_qptiff_to_cim(self, tmp_path: Path) -> None:
         path = tmp_path / "fusion.qptiff"

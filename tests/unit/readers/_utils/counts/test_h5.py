@@ -30,8 +30,7 @@ def _compressed(values: list[float], indices: list[int], dtype: str) -> sparse.c
 
 class TestH5Counts:
     @pytest.mark.parametrize("dtype", ["int32", "float32", "float64"])
-    def test_rejects_repeated_entries_with_source_context(self, dtype: str) -> None:
-
+    def test_rejects_repeated_entries(self, dtype: str) -> None:
         source = _compressed([2, 3, 4], [1, 0, 1], dtype)
 
         with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\) entries"):

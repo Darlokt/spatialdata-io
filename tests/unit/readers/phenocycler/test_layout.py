@@ -151,8 +151,9 @@ class TestDiscoverLayout:
             _discover(tmp_path)
 
     def test_reports_missing_file_wrong_suffix_directory_named_qpi(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match=r"absent.qptiff"):
+        with pytest.raises(FileNotFoundError) as caught:
             _discover(tmp_path / "absent.qptiff")
+        assert caught.value.filename == str(tmp_path / "absent.qptiff")
         unsupported = tmp_path / "unsupported.png"
         unsupported.touch()
         with pytest.raises(ReaderFormatError, match=r"QPI \.tif"):

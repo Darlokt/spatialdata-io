@@ -163,7 +163,7 @@ class TestReadMetrics:
         ("payload", "match"),
         [
             (b"region_area\ninf\n", "nonfinite metric"),
-            (b"a,b\n1\n", "Expected 2 columns, got 1"),
+            (b"a,b\n1\n", "malformed CSV"),
             (b"a,a\n1,2\n", "repeated column names"),
             (b"a,b\n1,2\n3,4\n", "2 records"),
             (b"a,b\n", "0 records"),

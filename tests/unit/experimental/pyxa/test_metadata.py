@@ -292,7 +292,7 @@ class TestInspectMosaic:
         with pytest.raises(FileNotFoundError) as error:
             inspect_mosaic(MosaicSource(path, None, 0))
         assert error.value.filename == str(path)
-        assert "mosaic" in error.value.__notes__[0]
+        assert any("mosaic" in note for note in error.value.__notes__)
 
     def test_selected_array_metadata_is_contained(self, store: Path, link_outside_root: Callable[[Path], Path]) -> None:
         link_outside_root(store / "scale0" / "image" / "zarr.json")

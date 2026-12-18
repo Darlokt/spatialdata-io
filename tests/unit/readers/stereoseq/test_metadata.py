@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from traceback import format_exception_only
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,17 @@ from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_missing_gef_reports_the_source(tmp_path: Path) -> None:
+    path = ArtifactFile(tmp_path / "missing.gef")
+    with pytest.raises(FileNotFoundError) as caught:
+        inspect_square(path, (1,))
+
+    assert caught.value.errno == errno.ENOENT
+    diagnostic = "".join(format_exception_only(caught.value))
+    assert "stereoseq" in diagnostic
+    assert str(path) in diagnostic
 
 
 class TestInspectCells:

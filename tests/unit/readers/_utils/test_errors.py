@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from types import FunctionType
@@ -82,7 +81,6 @@ class TestWarnUser:
         with pytest.warns(UserWarning, match="sibling") as caught:
             emit("reader: sibling")
 
-        assert f"{_PACKAGE_DIRECTORY}{os.sep}" == errors._PACKAGE_PREFIX
         assert caught[0].filename == str(sibling)
 
 

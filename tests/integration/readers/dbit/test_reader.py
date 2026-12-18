@@ -392,8 +392,9 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
 )
 def test_missing_required_image(tmp_path: Path, options: dict[str, object]) -> None:
     write_layout(tmp_path)
-    with pytest.raises(FileNotFoundError, match=r"\.png"):
+    with pytest.raises(FileNotFoundError) as caught:
         dbit(tmp_path, **options)  # pyrefly: ignore[bad-argument-type] - Exercise independent optional keyword combinations.
+    assert caught.value.filename == str(tmp_path / str(options.get("tissue_image_file", "tissue_lowres_image.png")))
 
 
 def test_bad_raster_precedes_table_allocation(tmp_path: Path, mocker: MockerFixture) -> None:
@@ -592,8 +593,9 @@ def test_all_available_products(tmp_path: Path) -> None:
 def test_all_image_only_and_missing_positions(tmp_path: Path) -> None:
     write_layout(tmp_path)
     (tmp_path / "barcode_list.txt").unlink()
-    with pytest.raises(FileNotFoundError, match="barcode_list"):
+    with pytest.raises(FileNotFoundError) as caught:
         dbit(tmp_path, elements="all")
+    assert caught.value.filename == str(tmp_path / "barcode_list.txt")
     (tmp_path / "sample.h5ad").unlink()
     (tmp_path / "tissue_lowres_image.png").write_bytes(imagecodecs.png_encode(np.zeros((8, 8), dtype=np.uint8)))
     result = dbit(tmp_path, elements="all")

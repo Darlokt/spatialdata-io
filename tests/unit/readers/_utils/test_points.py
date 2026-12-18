@@ -13,7 +13,7 @@ from dask.callbacks import Callback
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, get_transformation
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 
 if TYPE_CHECKING:
@@ -21,8 +21,6 @@ if TYPE_CHECKING:
 
 
 class TestCategorizeFeatures:
-    context = SourceIdentity("example", "transcripts", "1.0")
-
     @pytest.mark.parametrize("values", [[], ["001", "é", "001", "z", "é"]])
     def test_matches_direct_lookup_and_keeps_unused_categories(self, values: list[str]) -> None:
         series = pd.Series(values, dtype=pd.ArrowDtype(pa.string()))
@@ -34,18 +32,17 @@ class TestCategorizeFeatures:
 
     @pytest.mark.parametrize(("bad", "sample"), [(None, "<NA>"), ("", "''"), ("unknown", "'unknown'")])
     def test_unknown_or_missing_values_fail(self, bad: str | None, sample: str) -> None:
-
         series = pd.Series(["001", bad, "001"], dtype=pd.ArrowDtype(pa.string()), name="gene")
         with pytest.raises(ReaderFormatError) as caught:
             categorize_features(series, pd.Index(["001"]))
-        assert f"unknown gene values [{sample}]" in str(caught.value)
-        assert "gene values from the count matrix" in str(caught.value)
+        assert sample in str(caught.value)
+        assert "gene" in str(caught.value)
 
     def test_reports_first_five_distinct_unknowns_in_source_order(self) -> None:
         series = pd.Series(["z", "A", "z", "é", "001", "A", "b", "2", "extra"], dtype=pd.ArrowDtype(pa.string()))
         with pytest.raises(ReaderFormatError) as caught:
             categorize_features(series, pd.Index(["A"]))
-        assert "unknown feature values ['z', 'é', '001', 'b', '2']" in str(caught.value)
+        assert "['z', 'é', '001', 'b', '2']" in str(caught.value)
 
     def test_limits_long_feature_names_in_errors(self) -> None:
         series = pd.Series(["start" + "x" * 10000 + "end"], dtype=pd.ArrowDtype(pa.string()))
@@ -55,8 +52,6 @@ class TestCategorizeFeatures:
 
 
 class TestParseTranscriptPoints:
-    context = SourceIdentity("example", "counts", "1.0")
-
     @staticmethod
     def _frame(unused: str = "unused") -> dd.DataFrame:
         names = pd.Categorical(["B", "A"], categories=["B", unused, "A"])
@@ -85,7 +80,6 @@ class TestParseTranscriptPoints:
         pd.testing.assert_frame_equal(points.compute(), frame.compute())
 
     def test_rejects_reserved_category_before_scanning_events(self) -> None:
-
         frame = self._frame("__UNKNOWN_CATEGORIES__")
         tasks: list[object] = []
         with (
@@ -110,7 +104,7 @@ class TestParseTranscriptPoints:
             reason = "injected"
             raise RuntimeError(reason)
 
-        parser = mocker.patch.object(PointsModel, "parse", side_effect=fail)
+        mocker.patch.object(PointsModel, "parse", side_effect=fail)
         with warnings.catch_warnings(record=True) as captured:
             warnings.simplefilter("always")
             with pytest.raises(RuntimeError, match="injected"):
@@ -121,9 +115,9 @@ class TestParseTranscriptPoints:
                     transformations={"roi": Identity()},
                     sort=sort,
                 )
+            messages = [str(item.message) for item in captured]
+            assert "an unrelated point warning" in messages
+            assert (message in messages) is sort
+            captured.clear()
             warnings.warn(message, UserWarning, stacklevel=1)
-        assert parser.call_args.kwargs["sort"] is sort
-        expected = ["an unrelated point warning", message]
-        if sort:
-            expected.insert(0, message)
-        assert [str(item.message) for item in captured] == expected
+            assert len(captured) == 1

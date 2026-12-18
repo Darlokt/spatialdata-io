@@ -347,7 +347,7 @@ class TestHalfUnits:
             "0.0e-9223372036854775808",
         ],
     )
-    def test_unrepresentable_width_has_artifact_context(self, token: str) -> None:
+    def test_unrepresentable_width_identifies_the_axis(self, token: str) -> None:
         with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match=r"rounding.*(width|exponent)") as caught:
             half_units(pa.array([token]), "x")
         assert "'x'" in str(caught.value)

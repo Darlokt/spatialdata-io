@@ -129,7 +129,7 @@ class TestReadCounts:
     ) -> None:
         path = _write(tmp_path, "c.csv", "fov,cell_ID,A\n1,1,1\n1,2\n", compressed=compressed)
         sources = mocker.spy(type(path.path), "open")
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV \("):
+        with pytest.raises(ReaderFormatError, match="malformed CSV"):
             _matrix(path)
         assert sources.spy_return_list
         assert all(source.closed for source in sources.spy_return_list)
@@ -164,7 +164,7 @@ class TestReadCounts:
             ("fov,cell_ID,A\n1,1,0\n1,1,2\n", "duplicate"),
             ("fov,cell_ID,A\n1,1,1.5\n", "malformed CSV"),
             ("fov,cell_ID,A\n0,1,1\n", "missing or zero 'fov'"),
-            ("fov,cell_ID,A\n1,1\n", r"malformed CSV \("),
+            ("fov,cell_ID,A\n1,1\n", "malformed CSV"),
         ],
     )
     def test_rejects(self, tmp_path: Path, text: str, match: str) -> None:

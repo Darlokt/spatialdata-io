@@ -820,14 +820,16 @@ def test_all_authoritative_manifest_references(tmp_path: Path, *, with_csc: bool
 
     manifest["images"] = {"morphology_3d_filepath": "missing.ome.tif"}
     path.write_text(json.dumps(manifest))
-    with pytest.raises(FileNotFoundError, match=r"missing.ome.tif"):
+    with pytest.raises(FileNotFoundError) as caught:
         atera(tmp_path, elements="all")
+    assert caught.value.filename == str(tmp_path / "missing.ome.tif")
 
     manifest.pop("images")
     path.write_text(json.dumps(manifest))
     primary.unlink()
-    with pytest.raises(FileNotFoundError, match="cell_feature_matrix"):
+    with pytest.raises(FileNotFoundError) as caught:
         atera(tmp_path, elements="all")
+    assert caught.value.filename == str(primary)
 
 
 def test_docstring_atera(tmp_path: Path, run_docstring: RunDocstring) -> None:

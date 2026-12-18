@@ -43,8 +43,9 @@ class TestDiscoverLayout:
         assert selected.analysis.metrics == tmp_path / "missing"
 
     def test_missing_and_wrong_kind(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match=r"anndata\.h5ad"):
+        with pytest.raises(FileNotFoundError, match=r"anndata\.h5ad") as missing:
             discover_layout(tmp_path, analysis=False, path_policy="strict")
+        assert missing.value.filename == str(tmp_path)
         directory = tmp_path / "run_anndata.h5ad"
         directory.mkdir()
         with pytest.raises(IsADirectoryError) as error:

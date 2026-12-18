@@ -6,6 +6,7 @@ import io
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.counts import mtx
@@ -63,6 +64,11 @@ class TestCoordinates:
 
 
 class TestMtxCounts:
+    @pytest.mark.parametrize("record", [b"1 1 9223372036854775808\n", b"1 1 7 0\n"], ids=["overflow", "extra-field"])
+    def test_rejects_unparseable_coordinates(self, record: bytes) -> None:
+        with pytest.raises(pa.ArrowInvalid):
+            mtx._coordinates(io.BytesIO(record), (1, 1), 1)
+
     @pytest.mark.parametrize(
         ("dimensions", "records", "reason"),
         [
@@ -74,10 +80,8 @@ class TestMtxCounts:
             ("1 1 1", "1 1 0x10", "decimal integer fields"),
             ("1 1 1", "1+1 1 2", "decimal integer fields"),
             ("1 1 2", "1 1 9223372036854775807\n1 1 1", "exceed int64"),
-            ("1 1 1", "1 1 9223372036854775808", "invalid value"),
             ("1 1 1", "0 1 7", "outside the declared"),
             ("1 1 1", "1 2 7", "outside the declared"),
-            ("1 1 1", "1 1 7 0", "Expected 3 columns"),
             ("1 1 2", "1 1 7", "expected 2 Matrix Market records"),
             ("1 1 1000000000000", "1 1 7", "expected 1000000000000 Matrix Market records"),
             ("1 1 0", "1 1 0", "declares 0 records"),

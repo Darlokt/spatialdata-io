@@ -315,8 +315,9 @@ class TestProductSelection:
         assert not result.tables
         assert set(result.coordinate_systems) == {"hires_pixels", "pixels"}
         np.testing.assert_array_equal(_affine_matrix(result.images["hires_image"], "pixels"), np.diag([2.0, 2.0, 1.0]))
-        with pytest.raises(FileNotFoundError, match="lowres"):
+        with pytest.raises(FileNotFoundError) as caught:
             visium(tmp_path, elements=("lowres_image",))
+        assert caught.value.filename == str(tmp_path / "spatial/tissue_lowres_image.png")
 
     def test_calibrated_original_alone(self, tmp_path: Path) -> None:
         path = tmp_path / "source"
@@ -910,8 +911,9 @@ def test_all_preview_only(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Feature name options require spots"):
         visium(tmp_path, elements="all", make_var_names_unique=False)
 
-    with pytest.raises(FileNotFoundError, match="missing"):
+    with pytest.raises(FileNotFoundError) as caught:
         visium(tmp_path, elements="all", fullres_image_file="missing.tif")
+    assert caught.value.filename == str(tmp_path / "missing.tif")
 
 
 def test_docstring_visium(tmp_path: Path, run_docstring: RunDocstring) -> None:

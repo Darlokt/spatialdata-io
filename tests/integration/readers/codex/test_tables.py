@@ -87,14 +87,7 @@ class TestCellTables:
         with pytest.warns(UserWarning, match="column names") as caught:
             result = codex(tmp_path)
 
-        # AnnData separately reports its own index conversion.
-        assert [str(warning.message) for warning in caught if str(warning.message).startswith("codex")] == [
-            (
-                "codex: the cell table header has column names that a SpatialData table does not accept; using "
-                "'CD45 RO' -> 'CD45_RO', 'Region' -> 'Region_1', 'tile num' -> 'tile_num_1'. Rename the source columns "
-                "to choose the names explicitly."
-            )
-        ]
+        assert sum("cell table header" in str(warning.message) for warning in caught) == 1
         table = result.tables["table"]
         assert table.obs.columns.tolist()[-3:] == ["CD45_RO", "Region_1", "tile_num_1"]
         assert table.obs["tile_num"].tolist() == ["2", "1", "2"]

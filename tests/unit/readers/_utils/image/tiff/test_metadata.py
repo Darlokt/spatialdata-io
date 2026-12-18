@@ -61,7 +61,7 @@ class TestInspectTiffIfRecognized:
         path.write_bytes(b"other")
         assert inspect_tiff_if_recognized(path) is None
 
-    def test_truncated_tiff_has_reader_context(self, tmp_path: Path) -> None:
+    def test_truncated_tiff_preserves_unpack_error(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "short.tif")
         path.write_bytes(b"II*\x00")
         with pytest.raises(struct.error):
@@ -190,7 +190,7 @@ class TestSampleColor:
 
 
 class TestParseOmeXml:
-    def test_malformed_ome_xml_is_a_raster_format_error_with_context(self, tmp_path: Path) -> None:
+    def test_malformed_ome_xml_preserves_parser_cause(self, tmp_path: Path) -> None:
         path = tmp_path / "image.ome.tif"
         # Mismatched tags: tifffile recognizes OME-XML, ome-types cannot parse it.
         description = (

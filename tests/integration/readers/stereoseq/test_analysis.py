@@ -38,8 +38,9 @@ def test_generated_region_cannot_claim_imported_palette(tmp_path: Path) -> None:
     table = ad.read_h5ad(path)
     table.uns["region_colors"] = ["red"]
     table.write_h5ad(path)
-    with pytest.raises(ReaderFormatError, match=r"(?s)region_colors.*sample.cellbin_0.5.h5ad"):
+    with pytest.raises(ReaderFormatError, match="region_colors") as caught:
         stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+    assert any(str(path) in note for note in caught.value.__notes__)
 
 
 def test_analysis_palette_cannot_change_owners(tmp_path: Path) -> None:
@@ -164,12 +165,10 @@ class TestStereoseqAnalysisExpression:
             source.write_h5ad(path)
         with pytest.warns(UserWarning, match="combined") as reported:
             result = stereoseq(tmp_path, elements=("analyses",), analysis_files=tuple(paths))
-        assert [str(warning.message) for warning in reported] == [
-            f"stereoseq {path.name}: combined 1 duplicate sparse entry in X; promoted int8 to float32 to preserve "
-            "exact sums; combined 1 duplicate sparse entry in layers['counts']; promoted int8 to float32 to "
-            "preserve exact sums"
-            for path in paths
-        ]
+        messages = [str(warning.message) for warning in reported]
+        assert len(messages) == len(paths)
+        for path in paths:
+            assert any(path.name in message and "X" in message and "counts" in message for message in messages)
         assert {warning.filename for warning in reported} == {__file__}
         assert len(result.tables) == 2
         for table in result.tables.values():
@@ -333,12 +332,7 @@ class TestStereoseqAnalysisAnnotations:
         with pytest.warns(UserWarning, match="as uns keys") as reported:
             result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
-        assert [str(warning.message) for warning in reported] == [
-            (
-                "stereoseq: the uns of sample.cellbin_0.5.h5ad has names that a SpatialData table does not accept as "
-                "uns keys; using 'my key' -> 'my_key'. Rename them in the source to choose the names explicitly."
-            )
-        ]
+        assert sum(path.name in str(warning.message) for warning in reported) == 1
         table = result.tables["cell_analysis_r0_5_table"]
         assert "my key" not in table.uns
         assert table.uns["my_key"] == {"nested key": "kept"}
@@ -360,5 +354,5 @@ class TestStereoseqAnalysisAnnotations:
         with pytest.raises(ValueError, match="indices") as caught:
             stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         notes = caught.value.__notes__
-        assert notes[0] == ("while normalizing adata.X" if slot == "X" else "while normalizing adata.layers['counts']")
+        assert any(slot in note for note in notes)
         assert any("analysis table" in note and str(path.resolve()) in note for note in notes)

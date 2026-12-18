@@ -178,14 +178,16 @@ class TestDiscoverLayout:
         assert any(artifact in note for note in error.value.__notes__)
 
     def test_explicit_prefix_without_files(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match=r"Run_2_metadata_file\.csv"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(_touch(tmp_path, *_CORE), file_prefix="Run_2", elements=_TABLE)
+        assert caught.value.filename == str(tmp_path / "Run_2_metadata_file.csv")
 
     @pytest.mark.parametrize("missing", [*_CORE, "Run_1_tx_file.csv"])
     def test_required_files(self, tmp_path: Path, missing: str) -> None:
         root = _touch(tmp_path, *(name for name in _CORE if name != missing))
-        with pytest.raises(FileNotFoundError, match=missing):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(root, file_prefix="Run_1", elements=None)
+        assert caught.value.filename == str(root / missing)
 
     def test_points_use_matrix_keys_and_skip_rasters(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "Run_1_tx_file.csv", "CellLabels")

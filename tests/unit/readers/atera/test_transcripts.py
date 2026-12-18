@@ -301,13 +301,17 @@ class TestReadTranscripts:
         rewrite_member(path, header, json.dumps({**meta, "fill_value": None}))
         if member == "gene_offset":
             assert len(read_transcripts(artifact, features=None).compute()) == 7
-            with pytest.raises(ReaderFormatError, match=r"(?s)gene_offset.*0.0.*6.0"):
+            with pytest.raises(ReaderFormatError) as caught:
                 _ = read_transcripts(artifact, features=("G1",))
         else:
             assert len(read_transcripts(artifact, features=("G1",)).compute()) == 2
             points = read_transcripts(artifact, features=("G2",))
-            with pytest.raises(ReaderFormatError, match=rf"(?s){member}.*1.0.*6.0"):
+            with pytest.raises(ReaderFormatError) as caught:
                 points.compute(scheduler="synchronous")
+
+        assert member in str(caught.value)
+        assert chunk in str(caught.value)
+        assert any("6.0" in note for note in caught.value.__notes__)
 
     def test_codeword_counts_alone_validate_offsets(self, tmp_path: Path) -> None:
         def configure(root: zarr.Group) -> None:

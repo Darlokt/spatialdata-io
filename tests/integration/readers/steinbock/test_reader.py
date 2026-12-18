@@ -218,8 +218,9 @@ def test_selected_dependencies_and_calibration(tmp_path: Path) -> None:
     frames = get_transformation(masks.labels["cell_labels"], get_all=True)
     assert isinstance(frames, dict)
     assert set(frames) == {"pixels_a"}
-    with pytest.raises(OSError, match=r"signature|open"):
+    with pytest.raises(OSError, match="steinbock") as caught:
         steinbock(root, elements=["table"])
+    assert any(str(root / "cells.h5ad") in note for note in caught.value.__notes__)
 
 
 def test_renamed_sources_and_mixed_calibration(tmp_path: Path) -> None:
@@ -567,8 +568,9 @@ def test_all_complete_families(tmp_path: Path) -> None:
     assert len(result.labels) == 2
     assert result.tables
     (tmp_path / "masks").rename(tmp_path / "hidden_masks")
-    with pytest.raises(FileNotFoundError, match="masks"):
+    with pytest.raises(FileNotFoundError) as caught:
         steinbock(tmp_path, elements="all")
+    assert caught.value.filename == str(tmp_path / "masks")
 
 
 def test_docstring_steinbock(tmp_path: Path, run_docstring: RunDocstring) -> None:

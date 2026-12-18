@@ -249,8 +249,9 @@ class TestImportedSegmentation:
     def test_transcript_assignment_import(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="transcripts"))
 
-        with pytest.raises(FileNotFoundError, match="nucleus_boundaries"):
+        with pytest.raises(FileNotFoundError) as caught:
             xenium(bundle.root)
+        assert caught.value.filename == str(bundle.root / "nucleus_boundaries.parquet")
         result = xenium(
             bundle.root,
             elements=("table", "cell_boundaries", "transcripts", "morphology_focus"),

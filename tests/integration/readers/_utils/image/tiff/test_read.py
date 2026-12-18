@@ -775,7 +775,7 @@ class TestReadTiff:
         )
         path.write_bytes(b"corrupt")
 
-        with pytest.raises(tifffile.TiffFileError, match="not a TIFF") as caught:
+        with pytest.raises(tifffile.TiffFileError) as caught:
             result.data[:1, :16, :16].compute(scheduler="synchronous")
         assert any("series=0" in note and "selection=" in note for note in caught.value.__notes__)
 

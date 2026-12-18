@@ -68,13 +68,9 @@ class TestValidateElementName:
 
     @pytest.mark.parametrize("name", _INVALID)
     def test_rejects_invalid_name(self, name: str) -> None:
-        with pytest.raises(
-            ValueError,
-            match=re.escape("dataset_id must be a valid SpatialData element name: nonempty, only alphanumeric")
-            + ".*"
-            + re.escape(f"; found {name!r}."),
-        ):
+        with pytest.raises(ValueError, match="dataset_id") as caught:
             validate_element_name(name, parameter="dataset_id")
+        assert repr(name) in str(caught.value)
 
     @pytest.mark.parametrize("name", [*_VALID, *_INVALID])
     def test_agrees_with_spatialdata(self, name: str) -> None:
@@ -90,7 +86,7 @@ class TestValidateElementName:
 
     @pytest.mark.parametrize("name", [None, 3, 1.5, b"sample", ["sample"], ("sample",)])
     def test_rejects_non_string(self, name: object) -> None:
-        with pytest.raises(TypeError, match=re.escape(f"region must be a string; found {type(name).__name__}.")):
+        with pytest.raises(TypeError, match="region"):
             validate_element_name(name, parameter="region")
 
     def test_type_is_checked_before_reservation(self) -> None:
@@ -99,13 +95,7 @@ class TestValidateElementName:
 
     @pytest.mark.parametrize("name", ["table", "Table", "TABLE", "tAbLe", "images", "IMAGES"])
     def test_rejects_reserved_name_in_any_letter_case(self, name: str) -> None:
-        with pytest.raises(
-            ValueError,
-            match=re.escape(
-                "dataset_id must be a valid SpatialData element name other than ['images', 'table'] in any letter "
-                f"case, because SpatialData compares element names case-insensitively; found {name!r}."
-            ),
-        ):
+        with pytest.raises(ValueError, match="dataset_id"):
             validate_element_name(name, parameter="dataset_id", reserved=frozenset({"table", "images"}))
 
     @pytest.mark.parametrize("reserved", [("Table",), ("TABLE",), ["table"]])
@@ -121,12 +111,6 @@ class TestValidateElementName:
     def test_invalid_rule_is_checked_before_reservation(self) -> None:
         with pytest.raises(ValueError, match="not starting with '__'; found '__table'"):
             validate_element_name("__table", parameter="dataset_id", reserved=("__table",))
-
-    def test_parameter_prefixes_message(self) -> None:
-        parameter = "the H5AD filename stem, which names the grid unless dataset_id is given,"
-
-        with pytest.raises(ValueError, match=re.escape(f"{parameter} must be a valid SpatialData element name")):
-            validate_element_name("bad name", parameter=parameter)
 
 
 def _sanitize(value: str, reserved: tuple[str, ...] = ()) -> str:
@@ -172,10 +156,9 @@ class TestSanitizeElementName:
             assert _sanitize(value) == expected
 
         assert len(caught) == 1
-        assert str(caught[0].message) == (
-            f"test: the stem {value!r} is not a usable SpatialData element name; using {expected!r}. "
-            "Pass name to choose the name explicitly."
-        )
+        message = str(caught[0].message)
+        assert repr(value) in message
+        assert repr(expected) in message
 
     def test_every_invalid_fixture_name_is_repaired(self) -> None:
         assert {value for value, _ in _REPAIRS} >= set(_INVALID)
@@ -236,10 +219,7 @@ class TestSanitizeElementName:
 
         assert result == "Roi_1"
         assert len(caught) == 1
-        assert str(caught[0].message) == (
-            "test: the ROI file prefix 'Roi 1' is not a usable SpatialData element name; using 'Roi_1'. "
-            "Rename the source files to choose the name explicitly."
-        )
+        assert "Rename" in str(caught[0].message)
 
     def test_without_parameter_a_valid_name_is_silent(self) -> None:
         with warnings.catch_warnings():
@@ -249,13 +229,6 @@ class TestSanitizeElementName:
 
 def _columns(columns: list[str], reserved: tuple[str, ...] = ()) -> list[str]:
     return sanitize_column_names(columns, source="test: the header", reserved=reserved)
-
-
-def _message(pairs: str) -> str:
-    return (
-        f"test: the header has column names that a SpatialData table does not accept; using {pairs}. "
-        "Rename the source columns to choose the names explicitly."
-    )
 
 
 def _assert_usable(result: list[str], reserved: tuple[str, ...]) -> None:
@@ -285,7 +258,6 @@ class TestSanitizeColumnNames:
             assert _columns(["keep", value]) == ["keep", expected]
 
         assert len(caught) == 1
-        assert str(caught[0].message) == _message(f"{value!r} -> {expected!r}")
 
     @pytest.mark.parametrize(
         ("columns", "expected"),
@@ -321,13 +293,15 @@ class TestSanitizeColumnNames:
         with pytest.warns(UserWarning, match="column names"):
             assert _columns(columns) == expected
 
-    def test_one_warning_lists_every_change_in_column_order(self) -> None:
+    def test_one_warning_lists_every_changed_column(self) -> None:
         with pytest.warns(UserWarning, match="column names") as caught:
             result = _columns(["CD45 RO", "ok", "area", "Area", "_index", "CD45_RO"])
 
         assert result == ["CD45_RO_1", "ok", "area", "Area_1", "index", "CD45_RO"]
         assert len(caught) == 1
-        assert str(caught[0].message) == _message("'CD45 RO' -> 'CD45_RO_1', 'Area' -> 'Area_1', '_index' -> 'index'")
+        message = str(caught[0].message)
+        for name in ("CD45 RO", "CD45_RO_1", "Area", "Area_1", "_index", "index"):
+            assert repr(name) in message
 
     @pytest.mark.parametrize(
         ("columns", "reserved", "expected"),
@@ -352,8 +326,10 @@ class TestSanitizeColumnNames:
             assert _columns(["region", "CellID", "x"], ("region", "CellID")) == ["region", "CellID", "x"]
 
     def test_rejects_duplicate_columns(self) -> None:
-        with pytest.raises(ValueError, match=re.escape("test: the header has duplicate column names ['a', 'b c'].")):
+        with pytest.raises(ValueError, match="duplicate column names") as caught:
             _columns(["b c", "a", "b c", "a", "ok"])
+        assert "'a'" in str(caught.value)
+        assert "'b c'" in str(caught.value)
 
     @pytest.mark.parametrize("reserved", [(), ("region", "cell_id", "a_b")])
     @pytest.mark.parametrize(
@@ -390,18 +366,12 @@ class TestSanitizeColumnNames:
             )
 
         assert result == ["Run_Metrics", "_index", "QC_1", "ok"]
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "test: the categories has names that a SpatialData table does not accept as uns keys; using "
-                "'Run Metrics' -> 'Run_Metrics', 'QC' -> 'QC_1'. Rename them in the source to choose the names "
-                "explicitly."
-            )
-        ]
+        assert len(caught) == 1
         uns = dict.fromkeys(["qc", *result], 1)
         validate_table_attr_keys(ad.AnnData(uns=uns))
 
     def test_uns_duplicates_are_rejected(self) -> None:
-        with pytest.raises(ValueError, match=re.escape("test: the categories has duplicate names ['a'].")):
+        with pytest.raises(ValueError, match="duplicate names"):
             sanitize_column_names(["a", "a"], source="test: the categories", kind="uns")
 
 
@@ -420,13 +390,7 @@ class TestSanitizeUnsKeys:
         assert table.uns["z_key"] is nested
         assert table.uns["_index"] is frame
         assert (table.uns["Positions_1"], table.uns["a"]) == (3, "kept")
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "test: the H5AD uns has names that a SpatialData table does not accept as uns keys; using "
-                "'z key' -> 'z_key', 'Positions' -> 'Positions_1'. Rename them in the source to choose the names "
-                "explicitly."
-            )
-        ]
+        assert len(caught) == 1
         validate_table_attr_keys(table)
 
     def test_exact_reserved_key_keeps_its_spelling(self) -> None:

@@ -303,7 +303,7 @@ class TestBarcodeAlignment:
         with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             visium(tmp_path)
 
-        assert "in_tissue" in caught.value.__notes__[0]
+        assert any("in_tissue" in note for note in caught.value.__notes__)
 
     def test_duplicate_raw_header_names_are_rejected_before_projection(self, tmp_path: Path) -> None:
         """Duplicate raw header names are rejected before projection."""

@@ -83,8 +83,10 @@ class TestReadCells:
         mask = _read(path, "cell_labels", chunks=(1, 3, 4)).labels["cell_labels"]
         assert isinstance(mask, DataArray)
         assert mask.data[1, 1].compute() == 1
-        with pytest.raises(ReaderFormatError, match=r"(?s)masks/1.*chunk '1.1'.*6.3"):
+        with pytest.raises(ReaderFormatError, match="masks/1") as caught:
             mask.data[5, 6].compute()
+        assert "1.1" in str(caught.value)
+        assert any("6.3" in note for note in caught.value.__notes__)
 
     def test_generated_label_level_preserves_uint32_values_with_default_chunks(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
@@ -167,8 +169,9 @@ class TestReadCells:
             attrs=version,
             overrides={"polygon_sets/0/cell_index": np.array([3, 0, 1, 1], dtype=np.uint32)},
         )
-        with pytest.raises(ReaderFormatError, match=r"(?s)out-of-range owner.*12\.11"):
+        with pytest.raises(ReaderFormatError, match="out-of-range owner") as caught:
             _read(path, "nucleus_boundaries")
+        assert any("12.11" in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("pairs", "message"),

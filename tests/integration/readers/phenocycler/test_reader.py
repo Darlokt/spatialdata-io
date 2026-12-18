@@ -322,10 +322,12 @@ class TestPhenocycler:
 
         chosen = phenocycler(tmp_path, regions=["selected"])
         assert list(chosen.images) == ["region_002_fullres_image"]
-        with pytest.raises(IsADirectoryError, match=r"selected\.qptiff"):
+        with pytest.raises(IsADirectoryError) as caught:
             phenocycler(tmp_path, regions=["selected"], elements=["companion_image"])
-        with pytest.raises(FileNotFoundError, match=r"other\.qptiff"):
+        assert caught.value.filename == str(tmp_path / "selected.qptiff")
+        with pytest.raises(FileNotFoundError) as caught:
             phenocycler(tmp_path, regions=["other"])
+        assert caught.value.filename == str(tmp_path / "other.qptiff")
 
     def test_mask_cannot_replace_the_preferred_reference(self, tmp_path: Path) -> None:
         high = tmp_path / "B.er.qptiff"

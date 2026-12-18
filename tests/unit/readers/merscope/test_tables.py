@@ -145,13 +145,13 @@ class TestReadCells:
             _unlinked(files)
         assert caught.value is failure
         assert caught.value.errno == 13
-        assert artifact in caught.value.__notes__[0]
+        assert any(artifact in note for note in caught.value.__notes__)
 
     def test_malformed_records_name_the_artifact(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
+        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             _unlinked(_sources(tmp_path, "cell,A\na,1,2\n"))
         assert "header's width" in str(caught.value)
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
+        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             _unlinked(_sources(tmp_path, metadata="EntityID,center_x,center_y\na,1\n"))
 
     @pytest.mark.parametrize(

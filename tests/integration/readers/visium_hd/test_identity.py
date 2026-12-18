@@ -215,8 +215,9 @@ class TestSourceIdentity:
         if not unused_counts:
             _remove_counts(tmp_path)
         (tmp_path / "feature_slice.h5").unlink()
-        with pytest.raises(FileNotFoundError, match="feature_slice"):
+        with pytest.raises(FileNotFoundError) as caught:
             visium_hd(tmp_path, elements=("hires_image", "lowres_image"))
+        assert caught.value.filename == str(tmp_path / "feature_slice.h5")
 
     @pytest.mark.parametrize(("version", "segmented"), [("4.2.0", True), ("9.0.0-rc1+vendor", False), ("dev", True)])
     def test_later_or_opaque_release_reads_by_artifacts(self, tmp_path: Path, version: str, *, segmented: bool) -> None:
@@ -236,5 +237,6 @@ class TestSourceIdentity:
     def test_missing_requested_product_still_fails_without_counts(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False, images=True)
         _remove_counts(tmp_path)
-        with pytest.raises(FileNotFoundError, match="segmented_outputs"):
+        with pytest.raises(FileNotFoundError) as caught:
             visium_hd(tmp_path, elements=("cell_table",))
+        assert caught.value.filename == str(tmp_path / "segmented_outputs")

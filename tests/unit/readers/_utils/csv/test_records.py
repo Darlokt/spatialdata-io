@@ -45,12 +45,10 @@ class TestPairedQuotes:
 
 class TestCsvDataBuffer:
     def test_borrows_unmodified_record_buffer(self) -> None:
-
         payload = bytearray(b'"a",0\r\n"b""c",1\n')
         assert records_module._csv_data_buffer(payload) is payload
 
     def test_preserves_initial_literal_bom_in_decoded_records(self) -> None:
-
         payload = bytearray("\ufeffA,42\n".encode())
         records = records_module._csv_data_buffer(payload)
         table = pacsv.read_csv(pa.py_buffer(records), read_options=pacsv.ReadOptions(column_names=["target", "id"]))
@@ -61,8 +59,7 @@ class TestCsvDataBuffer:
         ("payload", "found"),
         [(b'"a"\n"b\nc"\n', "odd number of double quotes"), (b"1\r2\n", "bare carriage return")],
     )
-    def test_malformed_encoded_payload_names_the_source(self, payload: bytes, found: str) -> None:
-
+    def test_rejects_malformed_physical_lines(self, payload: bytes, found: str) -> None:
         with pytest.raises(ReaderFormatError, match=found):
             records_module._csv_data_buffer(bytearray(payload))
 
@@ -100,7 +97,7 @@ class TestParseCsvRecords:
 
         assert owner.closed
 
-    def test_unrepresentable_parser_block_has_source_context(self, mocker: MockerFixture) -> None:
+    def test_rejects_unrepresentable_parser_block(self, mocker: MockerFixture) -> None:
         mocker.patch.object(records_module, "_parser_block_size", return_value=2**31)
 
         with pytest.raises(ReaderFormatError, match="Arrow parser block"):

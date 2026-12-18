@@ -290,10 +290,9 @@ class TestReadIdentity:
         failure = OSError(errno.EIO, "I/O error", str(path))
         mocker.patch.object(h5py.AttributeManager, "__getitem__", side_effect=failure)
 
-        with pytest.raises(OSError, match="I/O error") as error:
+        with pytest.raises(OSError, check=lambda error: error is failure):
             metadata.read_identity(path)
 
-        assert error.value is failure
         assert sum("visium_hd count identity" in note for note in failure.__notes__) == 1
 
     def test_unreadable_file(self, tmp_path: Path) -> None:

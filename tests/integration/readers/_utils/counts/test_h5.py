@@ -101,7 +101,7 @@ class TestRead10xH5Axes:
 
 
 class TestRead10xH5:
-    def test_missing_source_preserves_io_error_and_adds_artifact_context(self, tmp_path: Path) -> None:
+    def test_missing_source_preserves_io_error(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "missing.h5")
         with pytest.raises(FileNotFoundError):
             read_10x_h5(path)
@@ -363,7 +363,7 @@ class TestRead10xH5:
 
         assert source.resolve() not in _open_hdf5_sources()
 
-    def test_malformed_v3_preserves_failure_context_and_closes_source(self, tmp_path: Path) -> None:
+    def test_malformed_v3_closes_source(self, tmp_path: Path) -> None:
         source = tmp_path / "malformed.h5"
         with h5py.File(source, "w") as file:
             matrix = file.create_group("matrix")

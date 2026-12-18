@@ -194,8 +194,9 @@ class TestGeojson:
 
         with pytest.raises(FileNotFoundError, match=r"generic GeoJSON shapes") as caught:
             geojson(missing, coordinate_system="source")
-        with pytest.raises(IsADirectoryError, match="existing regular file"):
+        with pytest.raises(IsADirectoryError) as wrong_kind:
             geojson(directory, coordinate_system="source")
+        assert wrong_kind.value.filename == str(directory)
 
         assert caught.value.filename == str(missing)
 

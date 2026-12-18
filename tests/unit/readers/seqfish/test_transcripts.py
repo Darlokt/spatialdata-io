@@ -142,8 +142,8 @@ class TestReadTranscripts:
     @pytest.mark.parametrize(
         ("record", "found"),
         [
-            ("annotation,2.5,GeneB,-1,1,1.5\n", "CSV conversion error to uint64: invalid value '-1'"),
-            ("annotation,2.5,GeneB,1,-1,1.5\n", "CSV conversion error to uint64: invalid value '-1'"),
+            ("annotation,2.5,GeneB,-1,1,1.5\n", "malformed CSV"),
+            ("annotation,2.5,GeneB,1,-1,1.5\n", "malformed CSV"),
             ('"multiline\nannotation",2.5,GeneB,1,1,1.5\n', "odd number of double quotes"),
             (f"annotation,2.5,GeneB,{2**64 - 2},1,1.5\n", "unknown transcript cell 18446744073709551614"),
         ],

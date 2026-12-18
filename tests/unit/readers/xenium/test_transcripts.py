@@ -385,7 +385,7 @@ class TestReadTranscripts:
     # CSV has no null spelling: an empty numeric field is malformed, and NaN text is a nonfinite number.
     @pytest.mark.parametrize(
         ("value", "match"),
-        [("", r"malformed CSV .*invalid value ''"), ("NaN", "nonfinite qv")],
+        [("", "malformed CSV"), ("NaN", "nonfinite qv")],
         ids=["empty", "nan"],
     )
     def test_csv_numeric_fields_hold_finite_numbers(self, tmp_path: Path, value: str, match: str) -> None:

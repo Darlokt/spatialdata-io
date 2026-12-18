@@ -66,8 +66,10 @@ class TestReadZarr:
         pixels = read_zarr(source, identity=CONTEXT)
         assert pixels[0, 0].compute() == 1
         if fill is None:
-            with pytest.raises(ReaderFormatError, match=r"(?s)chunk '1.1'.*v1"):
+            with pytest.raises(ReaderFormatError) as caught:
                 pixels[2, 4].compute()
+            assert "1.1" in str(caught.value)
+            assert any("v1" in note for note in caught.value.__notes__)
         else:
             assert pixels[2, 4].compute() == 0
 

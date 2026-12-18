@@ -149,8 +149,9 @@ class TestPyxa:
         data = pyxa(root, elements=[element])
         assert {key for _, key, _ in data.gen_elements()} == {element}
         (root / "cell_metadata_v1.csv").unlink()
-        with pytest.raises(FileNotFoundError, match="cell_metadata"):
+        with pytest.raises(FileNotFoundError) as caught:
             pyxa(root, elements=[element])
+        assert caught.value.filename == str(root / "cell_metadata_v1.csv")
 
     def test_image_without_rna_and_instrument_revision(self, tmp_path: Path) -> None:
         root = write_export(tmp_path, split=True)
@@ -202,10 +203,10 @@ class TestPyxa:
         path.write_bytes(b"truncated")
         with pytest.raises(pa.ArrowInvalid) as error:
             pyxa(root, elements=("cell_boundaries",))
-        note = error.value.__notes__[0]
-        assert "segmentation geometries" in note
-        assert "v1" in note
-        assert str(path) in note
+        notes = "\n".join(error.value.__notes__)
+        assert "segmentation geometries" in notes
+        assert "v1" in notes
+        assert str(path) in notes
 
 
 def test_all_available_products(tmp_path: Path) -> None:

@@ -56,7 +56,7 @@ class TestDiscoverLayout:
         assert region.raster is None
 
     def test_missing_table(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match=r"cell table or stitched image.*no matching regions") as error:
+        with pytest.raises(FileNotFoundError, match="no matching regions") as error:
             discover_layout(tmp_path)
         assert error.value.errno == errno.ENOENT
         assert error.value.filename == str(tmp_path)
@@ -139,8 +139,9 @@ class TestDiscoverLayout:
 
         layout = discover_layout(tmp_path, regions=("reg001",))
         assert [source.name for source in layout.regions] == ["reg001"]
-        with pytest.raises(FileNotFoundError, match="reg002"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, regions=("reg002",))
+        assert caught.value.filename == str(tmp_path / "stitched/reg002")
 
     def test_marker_sets_from_several_directories_are_ambiguous(self, tmp_path: Path) -> None:
         region = tmp_path / "stitched" / "reg001"

@@ -180,7 +180,7 @@ class TestReadCountMetadata:
         path = tmp_path / "counts.h5"
         path.write_bytes(b"not hdf5")
 
-        with pytest.raises(OSError, match="signature") as caught:
+        with pytest.raises(OSError, match="count metadata") as caught:
             read_count_metadata(ArtifactFile(path))
 
-        assert any("count metadata" in note for note in caught.value.__notes__)
+        assert any(str(path) in note for note in caught.value.__notes__)

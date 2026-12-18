@@ -182,13 +182,19 @@ class TestRequireFile:
         assert require_file(alias) == target.resolve()
 
     def test_rejects_missing_and_dangling_paths(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match="missing path component"):
-            require_file(tmp_path / "missing")
+        missing = tmp_path / "missing"
+        with pytest.raises(FileNotFoundError) as raised:
+            require_file(missing)
+        assert raised.value.errno == errno.ENOENT
+        assert raised.value.filename == str(missing)
 
         dangling = tmp_path / "dangling"
-        dangling.symlink_to(tmp_path / "missing")
-        with pytest.raises(FileNotFoundError, match="dangling symlink"):
+        dangling.symlink_to(missing)
+        with pytest.raises(FileNotFoundError) as raised:
             require_file(dangling)
+        assert raised.value.filename == str(dangling)
+        assert isinstance(raised.value.__cause__, FileNotFoundError)
+        assert raised.value.__cause__.filename == str(missing)
 
     def test_rejects_directory_and_unsupported_kind(self, tmp_path: Path) -> None:
         with pytest.raises(IsADirectoryError) as raised:
@@ -210,7 +216,7 @@ class TestRequireFile:
 
         assert raised.value is error
 
-    def test_contextualizes_stat_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_preserves_stat_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "file"
         path.touch()
         error = PermissionError("denied")
@@ -227,8 +233,10 @@ class TestRequireFile:
         mocker.patch.object(artifacts, "_resolve_existing", return_value=path)
         path.unlink()
 
-        with pytest.raises(FileNotFoundError, match="disappeared"):
+        with pytest.raises(FileNotFoundError) as raised:
             require_file(path)
+        assert raised.value.filename == str(path)
+        assert isinstance(raised.value.__cause__, FileNotFoundError)
 
 
 class TestRequireDirectory:
@@ -497,7 +505,7 @@ class TestDatasetRootFile:
 
         with pytest.raises(IsADirectoryError):
             root.file("directory_link")
-        with pytest.raises(FileNotFoundError, match="dangling symlink"):
+        with pytest.raises(FileNotFoundError):
             root.file("dangling")
 
     def test_treats_tilde_literally(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -592,8 +600,9 @@ class TestDatasetRootOptionalFile:
         if parent_state == "dangling":
             parent.symlink_to(tmp_path / "missing", target_is_directory=True)
 
-        with pytest.raises(FileNotFoundError, match="parent directory"):
+        with pytest.raises(FileNotFoundError) as raised:
             _root(tmp_path).optional_file("parent/artifact")
+        assert raised.value.filename == str(parent)
 
     def test_checks_parent_containment_when_leaf_is_absent(self, external_directory_link: Path) -> None:
         root = external_directory_link.parent
@@ -608,12 +617,12 @@ class TestDatasetRootOptionalFile:
         (tmp_path / "directory").mkdir()
         root = _root(tmp_path)
 
-        with pytest.raises(FileNotFoundError, match="dangling symlink"):
+        with pytest.raises(FileNotFoundError):
             root.optional_file("dangling")
         with pytest.raises(IsADirectoryError):
             root.optional_file("directory")
 
-    def test_contextualizes_lstat_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_preserves_lstat_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
         root = _root(tmp_path)
         error = PermissionError("denied")
         mocker.patch.object(Path, "lstat", side_effect=error)
@@ -648,8 +657,9 @@ class TestDatasetRootOptionalDirectory:
         (tmp_path / "dangling").symlink_to(tmp_path / "missing", target_is_directory=True)
         root = _root(tmp_path)
 
-        with pytest.raises(FileNotFoundError, match="parent directory"):
+        with pytest.raises(FileNotFoundError) as raised:
             root.optional_directory("missing/directory")
+        assert raised.value.filename == str(tmp_path / "missing")
         with pytest.raises(NotADirectoryError):
             root.optional_directory("file")
         with pytest.raises(FileNotFoundError):

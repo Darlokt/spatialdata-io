@@ -76,11 +76,16 @@ the test. Check each part of the diagnostic where it originates.
 | Lazy task | Compute a valid selection, then trigger a deferred failure. Check the source and selection after worker transport without requiring a live traceback or cause to cross processes. |
 | CLI | Check exit status, stderr and actionable details. A handled failure appears once. Unexpected errors remain visible. |
 
-Keep assertions about wording local to the diagnostic being tested.
-Avoid matching an entire sentence, translated OS text or the order of
-unrelated notes. Remove tests that only check argument forwarding or
-private formatting. Retain distinct parsing, cleanup and attribution paths
-even when they produce similar messages.
+Use native fields such as `error.filename` for filesystem failures. When
+checking a source note, search all notes for the relevant fact. A decoder
+can add its own notes before the reader sees the exception. Check separate
+facts independently unless their order is part of the contract, such as a
+preview of invalid IDs in source order.
+
+Avoid matching entire sentences, translated OS text or third-party parser
+wording. Remove tests that only check argument forwarding or private
+formatting. Retain distinct parsing, cleanup and attribution paths even
+when they produce similar messages.
 
 Use `pytest.warns(UserWarning, match=...)` for a [documented fallback](implementation/contracts.md#errors-and-warnings).
 Assert the resulting data or transform too. This ISS test also proves that

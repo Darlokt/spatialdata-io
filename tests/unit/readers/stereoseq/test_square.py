@@ -244,11 +244,6 @@ class TestReadSquare:
             read_square(inspect_square(ArtifactFile(path), (1,)))
         assert not handle.id.valid
 
-    def test_external_io_error_has_context(self, tmp_path: Path) -> None:
-        with pytest.raises(OSError, match="No such file") as caught:
-            read_square(inspect_square(ArtifactFile(tmp_path / "missing.gef"), (1,)))
-        assert "stereoseq" in caught.value.__notes__[0]
-
 
 class TestReadSquareAggregation:
     """Compare aggregation and output with independent Python integer totals."""

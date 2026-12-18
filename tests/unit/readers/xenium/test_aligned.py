@@ -300,7 +300,8 @@ class TestXeniumAlignedImage:
             xenium_aligned_image(tmp_path / "missing.ome.tif", pixel_size=PIXEL_SIZE, already_registered=True)
         with pytest.raises(FileNotFoundError):
             xenium_aligned_image(tmp_path / "x.ome.tif", tmp_path / "missing.csv", pixel_size=PIXEL_SIZE)
-        with pytest.raises(FileNotFoundError, match=r"missing_keypoints\.csv"):
+        with pytest.raises(FileNotFoundError) as caught:
             xenium_aligned_image(
                 tmp_path / "x.ome.tif", pixel_size=PIXEL_SIZE, keypoints_file=tmp_path / "missing_keypoints.csv"
             )
+        assert caught.value.filename == str(tmp_path / "missing_keypoints.csv")

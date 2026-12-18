@@ -250,7 +250,7 @@ class TestRead10xMtx:
         assert tuple(var["gene_ids"]) == FEATURE_IDS
         assert "feature_types" not in var
 
-    def test_missing_companion_preserves_context(self, tmp_path: Path) -> None:
+    def test_missing_companion_preserves_filename(self, tmp_path: Path) -> None:
         files = _write_mex(tmp_path, prefix="broken_", compressed=True)
         files.features.file.unlink()
         with pytest.raises(FileNotFoundError) as caught:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import shutil
+from pathlib import Path
 from traceback import format_exception_only
 from typing import TYPE_CHECKING, Literal
 
@@ -46,7 +47,6 @@ from tests.integration.readers.visium_hd._fixtures import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
@@ -159,7 +159,7 @@ class TestSourcePoints:
     def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(16,), segmented=False)
 
-        with pytest.raises(FileNotFoundError, match=r"native 2 µm grid") as missing:
+        with pytest.raises(FileNotFoundError) as missing:
             visium_hd(tmp_path, elements=("bins", "hires_image"))
         assert missing.value.errno == errno.ENOENT
         assert missing.value.filename == str(tmp_path / "binned_outputs/square_002um")
@@ -167,8 +167,9 @@ class TestSourcePoints:
             visium_hd(tmp_path, bin_sizes=(2, 16))
 
         (tmp_path / "binned_outputs/square_002um").mkdir()
-        with pytest.raises(FileNotFoundError, match="tissue_positions"):
+        with pytest.raises(FileNotFoundError) as caught:
             visium_hd(tmp_path, bin_sizes=(16,))
+        assert caught.value.filename == str(tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet")
 
     @pytest.mark.parametrize("statistics", [True, False])
     def test_selected_pixel_rows(self, tmp_path: Path, *, statistics: bool) -> None:
@@ -1114,13 +1115,15 @@ def test_optional_nucleus_counts(tmp_path: Path, missing: str) -> None:
     result = visium_hd(tmp_path, elements="all")
     assert "nucleus_boundaries" in result.shapes
     assert "nucleus_table" not in result.tables
-    with pytest.raises(FileNotFoundError, match=(tmp_path / missing).name):
+    with pytest.raises(FileNotFoundError) as caught:
         visium_hd(tmp_path, elements=("nucleus_table",))
+    assert Path(caught.value.filename).name == Path(missing).name
 
 
 def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
     write_bundle(tmp_path, sizes=(2,), segmented=False, images=True)
-    (tmp_path / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5").unlink()
+    matrix = tmp_path / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5"
+    matrix.unlink()
 
     result = visium_hd(tmp_path, elements="all")
     assert set(result.images) == {"cytassist_image", "hires_image", "lowres_image"}
@@ -1130,10 +1133,12 @@ def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
         visium_hd(tmp_path, elements="all", bin_geometry="labels")
     with pytest.raises(ValueError, match="cell_counts requires"):
         visium_hd(tmp_path, elements="all", cell_counts="raw")
-    with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
+    with pytest.raises(FileNotFoundError) as caught:
         visium_hd(tmp_path, elements="all", bin_sizes=(2,))
-    with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
+    assert caught.value.filename == str(matrix)
+    with pytest.raises(FileNotFoundError) as caught:
         visium_hd(tmp_path)
+    assert caught.value.filename == str(matrix)
 
 
 def test_docstring_visium_hd(tmp_path: Path, run_docstring: RunDocstring) -> None:

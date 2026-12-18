@@ -112,13 +112,14 @@ class TestReadTable:
             tmp_path, csc_row_order=rows, csc_feature_order=features, include_optional_annotations=False
         )
         assert csc is not None
-        with pytest.raises(ReaderFormatError, match=r"(?s)(?:barcode|feature_id).*csc_cell_feature_matrix"):
+        with pytest.raises(ReaderFormatError, match=r"barcode|feature_id") as caught:
             _read(
                 require_file(csr),
                 require_file(csc),
                 feature_types=None,
                 feature_ids=("ENSG_B",),
             )
+        assert any(str(csc) in note for note in caught.value.__notes__)
 
     def test_mismatched_csc_ids_with_identical_barcodes(self, tmp_path: Path) -> None:
         csr, csc = write_matrices(tmp_path, include_optional_annotations=False, csc_cell_ids=MATRIX_CELL_IDS[::-1])

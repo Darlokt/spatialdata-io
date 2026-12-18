@@ -24,7 +24,7 @@ class TestReadManifest:
         with pytest.raises(FileNotFoundError) as raised:
             read_manifest(path)
         assert raised.value.filename == str(path)
-        assert "atera" in raised.value.__notes__[0]
+        assert any("atera" in note for note in raised.value.__notes__)
 
     @pytest.mark.parametrize("release", ["/private/run", "atera --key secret", " 1.0", True])
     def test_release_must_be_a_token(self, tmp_path: Path, release: object) -> None:

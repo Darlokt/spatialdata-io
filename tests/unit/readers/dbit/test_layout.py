@@ -34,8 +34,9 @@ def test_exact_names_and_table_ambiguity(tmp_path: Path) -> None:
         _discover(tmp_path)
     table = tmp_path / "experiment.H5AD"
     table.touch()
-    with pytest.raises(FileNotFoundError, match=r"barcode_list.txt"):
+    with pytest.raises(FileNotFoundError) as caught:
         _discover(tmp_path)
+    assert caught.value.filename == str(tmp_path / "barcode_list.txt")
     positions = tmp_path / "barcode_list.txt"
     positions.touch()
     layout = _discover(tmp_path)
@@ -84,5 +85,6 @@ def test_wrong_kind(tmp_path: Path, name: str) -> None:
 
 def test_dangling_optional_image(tmp_path: Path) -> None:
     (tmp_path / "tissue_lowres_image.png").symlink_to("missing.png")
-    with pytest.raises(FileNotFoundError, match=r"missing.png|tissue_lowres_image"):
+    with pytest.raises(FileNotFoundError) as caught:
         _discover(tmp_path)
+    assert caught.value.filename == str(tmp_path / "tissue_lowres_image.png")

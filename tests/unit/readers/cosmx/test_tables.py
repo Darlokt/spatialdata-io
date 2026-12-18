@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gzip
-import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -116,14 +115,9 @@ class TestReadMetadata:
         rows = ("A,1,c_x,x,y,c_1_1,u,", "B,2,c_y,x,y,c_1_2,v,", "C,3,c_z,x,y,c_2_1,w,")
         lines = _METADATA.splitlines()
         text = "\n".join([header + lines[0], *(row + line for row, line in zip(rows, lines[1:], strict=True))]) + "\n"
-        message = (
-            "cosmx: the cell metadata CSV header has column names that a SpatialData table does not accept; using "
-            "'Region' -> 'Region_1', 'Cell_ID' -> 'Cell_ID_1', 'cell_id' -> 'cell_id_2', 'my note' -> 'my_note', "
-            "'Cell' -> 'Cell_1', 'note' -> 'note_1'. Rename the source columns to choose the names explicitly."
-        )
-        with pytest.warns(UserWarning, match=re.escape(message)) as caught:
+        with pytest.warns(UserWarning, match="cell metadata CSV") as caught:
             obs = read_metadata(_cells(tmp_path, text)).obs
-        assert [str(warning.message) for warning in caught] == [message]
+        assert len(caught) == 1
         assert obs.columns.tolist() == [
             "fov", "cell_ID", "Area", "Mean.DAPI", "Region_1", "Cell_ID_1", "cell_id_2", "my_note", "NOTE", "cell",
             "Cell_1", "note_1",

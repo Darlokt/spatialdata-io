@@ -166,8 +166,9 @@ class TestDiscoverLayout:
     def test_probe_request_requires_the_probe_artifact(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 8), segmented=False)
         selection = replace(_DEFAULT, bin_sizes=(2,), bin_counts="raw_probe")
-        with pytest.raises(FileNotFoundError, match=r"raw_probe_bc_matrix\.h5"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, selection)
+        assert caught.value.filename == str(tmp_path / "binned_outputs/square_002um/raw_probe_bc_matrix.h5")
 
     def test_explicit_points_skip_unselected_calibration_and_companions(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(8,), segmented=False)
@@ -274,8 +275,9 @@ class TestDiscoverLayout:
     def test_missing_requested_cytassist(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         (tmp_path / "spatial").mkdir()
-        with pytest.raises(FileNotFoundError, match="cytassist_image"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(tmp_path, Selection(elements=frozenset({"cytassist_image"})))
+        assert caught.value.filename == str(tmp_path / "binned_outputs/square_002um/spatial/cytassist_image.tiff")
 
     def test_no_selected_counts_uses_feature_slice(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, images=True)
@@ -291,11 +293,12 @@ class TestDiscoverLayout:
     def test_no_counts_requires_feature_even_with_unselected_matrix(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         (tmp_path / "feature_slice.h5").unlink()
-        with pytest.raises(FileNotFoundError, match="feature_slice"):
+        with pytest.raises(FileNotFoundError) as caught:
             discover_layout(
                 tmp_path,
                 Selection(elements=frozenset({"nucleus_boundaries"})),
             )
+        assert caught.value.filename == str(tmp_path / "feature_slice.h5")
 
     def test_selected_cell_counts_need_no_feature_or_bin_counts(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)

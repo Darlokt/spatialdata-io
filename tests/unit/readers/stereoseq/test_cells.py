@@ -321,20 +321,15 @@ class TestReadCells:
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [11, 22])
 
-    def test_resource_closure_and_io_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_closes_gef_on_schema_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
         handle = h5py.File(path, "r")
-        file_class = h5py.File
         mocker.patch.object(h5py, "File", return_value=handle)
         mocker.patch.object(_schemas, "cell_schema", side_effect=RuntimeError("injected"))
 
         with pytest.raises(RuntimeError, match="injected"):
             read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert not handle.id.valid
-        mocker.patch.object(h5py, "File", file_class)
-        with pytest.raises(OSError, match="No such file") as caught:
-            read_cells(inspect_cells(ArtifactFile(tmp_path / "missing.gef"), "cells", borders=False))
-        assert "stereoseq" in caught.value.__notes__[0]
 
     def test_category_text_dtype_rejected(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")

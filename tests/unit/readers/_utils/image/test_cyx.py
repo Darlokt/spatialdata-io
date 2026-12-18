@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 
 _CONTEXT = SourceIdentity("test", "image", "1.0")
 _PATH = Path("image.tif")
-_EXPECTED = "Y and X axes with at most one channel or samples axis and only singleton other axes"
 
 
 def _raster(shape: tuple[int, ...], axes: str, color: SampleColor | None = None) -> LazyRaster:
@@ -211,9 +210,9 @@ class TestNormalizeCyxImage:
     @pytest.mark.parametrize(
         ("shape", "axes", "found"),
         [
-            ((2, 4, 5), "ZYX", "Axis 'z' has length 2 and is absent from target_axes."),
-            ((2, 3, 4, 5), "CSYX", "source_axes contains duplicate axes: ('c', 'c', 'y', 'x')."),
-            ((3, 4, 5), "CZX", "Raster source axes must contain 'x' and 'y'"),
+            ((2, 4, 5), "ZYX", "Axis 'z'"),
+            ((2, 3, 4, 5), "CSYX", "duplicate axes"),
+            ((3, 4, 5), "CZX", "'x' and 'y'"),
         ],
     )
     def test_declared_axes_that_cannot_become_cyx_are_malformed_content(
@@ -223,14 +222,13 @@ class TestNormalizeCyxImage:
             normalize_cyx_image(_raster(shape, axes), None)
 
         assert found in str(caught.value)
-        assert _EXPECTED in str(caught.value)
         assert type(caught.value.__cause__) is ValueError
 
     @pytest.mark.parametrize(
         ("data_axes", "match"),
         [("yx", "source_axes rank 2 does not match array rank 3"), ("zyx", "Axis 'z' has length 2")],
     )
-    def test_caller_axes_that_do_not_fit_are_a_caller_error_with_context(self, data_axes: str, match: str) -> None:
+    def test_incompatible_caller_axes_raise_plain_value_error(self, data_axes: str, match: str) -> None:
         with pytest.raises(ValueError, match=match) as caught:
             normalize_cyx_image(_raster((2, 4, 5), "CYX"), data_axes)
 

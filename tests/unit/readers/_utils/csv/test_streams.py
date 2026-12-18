@@ -61,7 +61,7 @@ class TestOpenCsvStream:
         path.write_bytes(gzip.compress(_HEADER + _ROWS * 16 + b"5,bad\n", mtime=0))
         seen: list[int] = []
         with (
-            pytest.raises(ReaderFormatError, match="invalid value 'bad'") as caught,
+            pytest.raises(ReaderFormatError, match="bad") as caught,
             open_csv_stream(path, compressed=True) as stream,
             pacsv.open_csv(
                 stream,
@@ -79,9 +79,8 @@ class TestOpenCsvStream:
         path = tmp_path / "cells.csv"
         path.write_bytes(_HEADER + _ROWS)
         failure = ValueError("unrelated")
-        with pytest.raises(ValueError, match="unrelated") as caught, open_csv_stream(path) as stream:
+        with pytest.raises(ValueError, check=lambda error: error is failure), open_csv_stream(path) as stream:
             raise failure
-        assert caught.value is failure
         assert stream.closed
 
     def test_padded_members_and_headers_can_cross_input_blocks(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -128,7 +127,7 @@ class TestOpenCsvStream:
         ],
         ids=["truncated", "crc", "header-crc", "reserved-flag", "trailing"],
     )
-    def test_corruption_is_contextual_and_closes_stream(self, tmp_path: Path, member: bytes) -> None:
+    def test_corruption_closes_stream(self, tmp_path: Path, member: bytes) -> None:
         path = tmp_path / "cells.csv.gz"
         path.write_bytes(gzip.compress(_HEADER, mtime=0) + member)
 
@@ -155,13 +154,12 @@ class TestOpenCsvStream:
         failed = EOFError("injected read failure")
         mocker.patch.object(type(path), "open", return_value=source)
         mocker.patch.object(source, "read", side_effect=failed)
-        with pytest.raises(EOFError) as caught, open_csv_stream(path) as stream:
+        with pytest.raises(EOFError, check=lambda error: error is failed), open_csv_stream(path) as stream:
             stream.read()
 
-        assert caught.value is failed
         assert stream.closed
 
-    def test_header_io_error_gets_one_context_note(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_header_io_error_closes_owned_stream(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "cells.csv"
         source = io.BytesIO()
         failed = OSError(errno.EIO, "injected read failure")
@@ -169,36 +167,30 @@ class TestOpenCsvStream:
         mocker.patch.object(source, "readline", side_effect=failed)
 
         with (
-            pytest.raises(OSError, match="injected read failure") as caught,
+            pytest.raises(OSError, check=lambda error: error is failed),
             open_csv_stream(path) as stream,
         ):
             csv_header(stream)
 
-        assert caught.value is failed
         assert stream.closed
 
     @pytest.mark.parametrize(
-        ("payload", "found"),
-        [
-            (b"a,b\n1\n", "Expected 2 columns, got 1"),
-            (b"a,b\n1,-1\n", "CSV conversion error to uint64: invalid value '-1'"),
-            (b"a,b\n\xff,1\n", "invalid UTF8 data"),
-        ],
+        "payload", [b"a,b\n1\n", b"a,b\n1,-1\n", b"a,b\n\xff,1\n"], ids=["width", "unsigned", "utf8"]
     )
-    def test_reports_arrow_failures_as_reader_errors(self, tmp_path: Path, payload: bytes, found: str) -> None:
+    def test_reports_arrow_failures_as_reader_errors(self, tmp_path: Path, payload: bytes) -> None:
         path = tmp_path / "cells.csv"
         path.write_bytes(payload)
         options = pacsv.ConvertOptions(column_types={"a": pa.string(), "b": pa.uint64()}, null_values=[])
-        with pytest.raises(ReaderFormatError, match=found) as raised, open_csv_stream(path) as stream:
+        with pytest.raises(ReaderFormatError) as raised, open_csv_stream(path) as stream:
             pacsv.read_csv(stream, convert_options=options)
 
         assert stream.closed
         assert isinstance(raised.value.__cause__, pa.ArrowInvalid)
+        assert str(raised.value.__cause__) in str(raised.value)
 
 
 class TestCsvErrors:
     def test_passes_other_errors_and_results_through(self) -> None:
-
         with csv_errors():
             table = pacsv.read_csv(io.BytesIO(b"a\n1\n"))
         assert table.column("a").to_pylist() == [1]

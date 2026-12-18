@@ -127,7 +127,7 @@ class TestParseLinkedTable:
         assert adata.uns[TableModel.ATTRS_KEY] is stale
         parser.assert_not_called()
 
-    def test_preserves_parser_exception_identity_and_adds_context(self, mocker: MockerFixture) -> None:
+    def test_preserves_parser_exception_identity(self, mocker: MockerFixture) -> None:
         adata = _table()
         original = TypeError("injected parser failure")
         parser = mocker.patch.object(TableModel, "parse", side_effect=original)
@@ -142,8 +142,7 @@ class TestParseLinkedTable:
         assert raised.value is original
         assert isinstance(adata.X, sparse.csr_array)
 
-    def test_linkage_failure_precedes_parser_and_records_path(self, mocker: MockerFixture) -> None:
-
+    def test_linkage_failure_precedes_parser(self, mocker: MockerFixture) -> None:
         parser = mocker.patch.object(TableModel, "parse")
 
         with pytest.raises(ReaderFormatError, match="observed regions"):

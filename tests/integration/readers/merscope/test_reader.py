@@ -254,13 +254,7 @@ class TestSelection:
         with pytest.warns(UserWarning, match="column names") as caught:
             result = merscope(fixture.root, elements=("table", "cell_boundaries"))
 
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "merscope: the cell_metadata.csv header has column names that a SpatialData table does not accept; "
-                "using 'CD45 RO' -> 'CD45_RO', 'Region' -> 'Region_1'. Rename the source columns to choose the names "
-                "explicitly."
-            )
-        ]
+        assert sum("cell_metadata.csv" in str(warning.message) for warning in caught) == 1
         table = result.tables["table"]
         assert table.obs.columns.tolist() == [
             "fov",
@@ -786,8 +780,9 @@ def test_all_events_without_cell_metadata(tmp_path: Path) -> None:
     assert list(result.points) == ["transcripts"]
     assert list(result.shapes) == ["cell_boundaries", "cell_boundaries_z2", "cell_boundaries_z0"]
     (root / "cell_by_gene.csv").unlink()
-    with pytest.raises(FileNotFoundError, match="cell_by_gene"):
+    with pytest.raises(FileNotFoundError) as caught:
         merscope(root, elements="all")
+    assert caught.value.filename == str(root / "cell_by_gene.csv")
 
 
 def test_docstring_merscope(tmp_path: Path, run_docstring: RunDocstring) -> None:

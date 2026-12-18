@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import dask.array as da
@@ -27,13 +26,9 @@ class TestValidateDataAxes:
     def test_returns_lowercase_axes(self, data_axes: str | None, expected: str | None) -> None:
         assert validate_data_axes(data_axes) == expected
 
-    @pytest.mark.parametrize(
-        ("data_axes", "found"),
-        [(("C", "Y", "X"), "tuple"), (["C", "Y", "X"], "list"), (b"CYX", "bytes"), (3, "int")],
-    )
-    def test_rejects_non_strings_naming_the_type(self, data_axes: object, found: str) -> None:
-        message = f"data_axes must be a string such as 'CYX', or None; found {found}."
-        with pytest.raises(TypeError, match=f"^{message}$"):
+    @pytest.mark.parametrize("data_axes", [("C", "Y", "X"), ["C", "Y", "X"], b"CYX", 3])
+    def test_rejects_non_strings(self, data_axes: object) -> None:
+        with pytest.raises(TypeError, match="data_axes"):
             validate_data_axes(data_axes)
 
     @pytest.mark.parametrize(
@@ -43,11 +38,7 @@ class TestValidateDataAxes:
         ["YYX", "yYx", "CSYX", "ZY", "CX", "C1YX", "ÄYX", "\u212aYX", "", "C Y X", "C,Y,X"],
     )
     def test_rejects_invalid_letters(self, data_axes: str) -> None:
-        message = (
-            "data_axes must contain distinct single-letter axes including X and Y, "
-            f"with S (samples) counting as C; found {data_axes!r}."
-        )
-        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        with pytest.raises(ValueError, match="data_axes"):
             validate_data_axes(data_axes)
 
 

@@ -356,8 +356,9 @@ class TestXenium:
         # Hexadecimal nuclei carry their labels only in cells.zarr.zip.
         nuclei = profile.family != "hex_ids"
 
-        with pytest.raises(FileNotFoundError, match=r"cells\.zarr\.zip"):
+        with pytest.raises(FileNotFoundError) as caught:
             xenium(stripped.root)
+        assert caught.value.filename == str(stripped.root / "cells.zarr.zip")
         result = _read_without_store(stripped.root, nuclei=nuclei)
         reference = _read_without_store(full.root, nuclei=nuclei)
         identifier_type = pd.ArrowDtype(pa.uint64() if profile.family == "integer_ids" else pa.string())
@@ -519,8 +520,9 @@ def test_all_shared_count_axes_and_stripped_export(tmp_path: Path) -> None:
     assert "cell_circles" not in result.shapes
     assert set(result.images) == {"morphology_focus"}
     (tmp_path / "cell_feature_matrix.h5").unlink()
-    with pytest.raises(FileNotFoundError, match="cell_feature_matrix"):
+    with pytest.raises(FileNotFoundError) as caught:
         xenium(tmp_path, elements="all")
+    assert caught.value.filename == str(tmp_path / "cell_feature_matrix.h5")
 
 
 def test_all_requires_declared_images_and_respects_event_source(tmp_path: Path) -> None:
@@ -531,8 +533,9 @@ def test_all_requires_declared_images_and_respects_event_source(tmp_path: Path) 
     (tmp_path / "transcripts.zarr.zip").unlink()
     assert not xenium(tmp_path, elements="all").points
     (tmp_path / "morphology_mip.ome.tif").unlink()
-    with pytest.raises(FileNotFoundError, match="morphology_mip"):
+    with pytest.raises(FileNotFoundError) as caught:
         xenium(tmp_path, elements="all")
+    assert caught.value.filename == str(tmp_path / "morphology_mip.ome.tif")
     assert xenium(tmp_path, elements=("cell_circles",)).shapes
 
 

@@ -1,4 +1,4 @@
-"""Arrow header parsing with reader context."""
+"""Arrow header parsing from owned files and borrowed streams."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import gzip
 import io
 from typing import TYPE_CHECKING
 
+import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.csv import header as header_module
@@ -49,7 +50,7 @@ class TestCsvHeader:
         path.write_bytes(gzip.compress(b"id,targ") + gzip.compress(b"et\n1,A\n"))
         assert csv_header(path, compressed=True) == ("id", "target")
 
-    def test_selected_gzip_corruption_has_artifact_context(self, tmp_path: Path) -> None:
+    def test_rejects_corruption_in_selected_gzip_stream(self, tmp_path: Path) -> None:
         path = _file(tmp_path, b"not-gzip")
         with pytest.raises(ReaderFormatError, match="invalid gzip"):
             csv_header(path, compressed=True)
@@ -74,7 +75,6 @@ class TestCsvHeader:
             assert source.readline() == b"value\n"
 
     def test_header_exceeding_parser_block_limit_stops_reading(self, mocker: MockerFixture) -> None:
-
         mocker.patch.object(header_module, "_HEADER_READ_BYTES", 4)
         mocker.patch.object(header_module, "_MAX_ARROW_BLOCK_BYTES", 8)
 
@@ -110,32 +110,38 @@ class TestCsvHeader:
             assert not source.closed
             assert source.read() == b"unread record\n"
 
+    def test_reports_duplicate_names(self) -> None:
+        with pytest.raises(ReaderFormatError) as caught:
+            csv_header(io.BytesIO(b"spot_id,area,spot_id,tag,area\n"))
+        assert "spot_id" in str(caught.value)
+        assert "area" in str(caught.value)
+
     @pytest.mark.parametrize(
-        ("payload", "found"),
+        ("payload", "cause"),
         [
-            (b"a,b,a,c,b\n", r"repeated column names \['a', 'b'\]"),
-            (b"", r"malformed CSV \(Empty CSV file\)"),
-            (b"a,b", r"malformed CSV \(CSV parse error: Empty CSV file or block"),
-            (b'"a\nb",c\n', r"malformed CSV \(CSV parse error: Empty CSV file or block"),
-            (b"a,\xff\n", r"malformed CSV \('utf-8' codec can't decode byte 0xff"),
+            (b"", pa.ArrowInvalid),
+            (b"a,b", pa.ArrowInvalid),
+            (b'"a\nb",c\n', pa.ArrowInvalid),
+            (b"a,\xff\n", UnicodeDecodeError),
         ],
+        ids=["empty", "no-newline", "multiline", "invalid-utf8"],
     )
-    def test_rejects_unusable_headers_with_context(self, tmp_path: Path, payload: bytes, found: str) -> None:
-        path = _file(tmp_path, payload)
-        with pytest.raises(ReaderFormatError, match=found):
+    def test_preserves_parser_cause(self, payload: bytes, cause: type[Exception]) -> None:
+        with pytest.raises(ReaderFormatError) as raised:
+            csv_header(io.BytesIO(payload))
+        assert isinstance(raised.value.__cause__, cause)
+
+    def test_preserves_open_failure(self, tmp_path: Path) -> None:
+        path = tmp_path / "missing.csv"
+        with pytest.raises(FileNotFoundError) as caught:
             csv_header(path)
+        assert caught.value.filename == str(path)
 
-    def test_names_the_artifact_of_an_unreadable_file(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = _file(tmp_path, b"a\n")
-        mocker.patch.object(type(path), "open", side_effect=PermissionError(13, "denied"))
-        with pytest.raises(PermissionError):
-            csv_header(path)
-
-    def test_stream_failures_keep_context_and_caller_ownership(self, mocker: MockerFixture) -> None:
-
+    def test_leaves_borrowed_stream_open_on_failure(self, mocker: MockerFixture) -> None:
+        failure = OSError(5, "read failed")
         with io.BytesIO() as source:
-            mocker.patch.object(source, "readline", side_effect=OSError(5, "read failed"))
-            with pytest.raises(OSError, match="read failed"):
+            mocker.patch.object(source, "readline", side_effect=failure)
+            with pytest.raises(OSError, check=lambda error: error is failure):
                 csv_header(source)
 
             assert not source.closed

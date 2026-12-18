@@ -184,8 +184,7 @@ class TestPrepareAnndataDataframe:
             pa.float16(),
         ],
     )
-    def test_unsupported_arrow_storage_fails_contextually(self, arrow_type: pa.DataType) -> None:
-        """Reject unsupported Arrow representations with artifact and column context."""
+    def test_unsupported_arrow_storage_names_the_column_and_type(self, arrow_type: pa.DataType) -> None:
         frame = pd.DataFrame({"unsupported": pd.Series([None], dtype=pd.ArrowDtype(arrow_type)).array})
 
         with pytest.raises(ReaderFormatError, match="column 'unsupported'") as error:

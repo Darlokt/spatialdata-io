@@ -73,8 +73,9 @@ def _prepare_layout(source_root: Path, destination: Path) -> ad.AnnData:
 def test_prepared_mouse_e10(require_test_dataset: Callable[[str], Path], tmp_path: Path) -> None:
     """Check all paired positions and expression against unmodified source axes."""
     root = require_test_dataset("dbit_mouse_e10")
-    with pytest.raises(FileNotFoundError, match=r"barcode_list.txt"):
+    with pytest.raises(FileNotFoundError) as caught:
         dbit(root)
+    assert caught.value.filename == str(root.resolve() / "barcode_list.txt")
     prepared = tmp_path / "prepared"
     source = _prepare_layout(root, prepared)
     result = dbit(prepared)

@@ -276,9 +276,10 @@ class TestReadCsvBlocks:
     def test_unprojected_record_width_errors_only_when_its_partition_runs(
         self, tmp_path: Path, record: bytes, scheduler: str
     ) -> None:
-        path = _file(tmp_path, b"id,gene,x\n" + b"0,A,0\n" * 4 + record)
+        path = _file(tmp_path, b"id,gene,x\n" + b"0,A,0\n" * 4 + record, name="events.csv")
+        identity = SourceIdentity("example", "transcripts", "v2")
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), identity=_CONTEXT, block_bytes=16
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), identity=identity, block_bytes=16
         )
 
         first = frame.partitions[0].compute()["gene"].tolist()
@@ -289,7 +290,9 @@ class TestReadCsvBlocks:
 
         diagnostic = "".join(format_exception_only(raised.value))
         assert str(path) in diagnostic
-        assert _CONTEXT.artifact in diagnostic
+        assert identity.reader in diagnostic
+        assert identity.artifact in diagnostic
+        assert "v2" in diagnostic
 
     def test_literal_glob_characters_in_the_path(self, tmp_path: Path) -> None:
         directory = tmp_path / "[roi]*?"
@@ -349,10 +352,9 @@ class TestReadCsvBlocks:
         mocker.patch.object(type(path), "open", return_value=source)
         mocker.patch.object(source, method, side_effect=failure)
 
-        with pytest.raises(OSError, match="injected read failure") as caught:
+        with pytest.raises(OSError, check=lambda error: error is failure):
             frame.get_partition(0).compute()
 
-        assert caught.value is failure
-        assert caught.value.filename == str(path)
-        assert any("transcripts" in note for note in caught.value.__notes__)
+        assert failure.filename == str(path)
+        assert any("transcripts" in note for note in failure.__notes__)
         assert source.closed

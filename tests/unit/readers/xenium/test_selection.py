@@ -239,8 +239,8 @@ class TestXeniumExplorerSelection:
             ("#a\n#b\nA,B\n1,2\n", r"header \['A', 'B'\]"),
             ("#Area: 1\n#b\nX,Y\n1,2\n", "without a selection name"),
             ("#Selection name:  \n#b\nX,Y\n1,2\n", "without a selection name"),
-            ("#a\n#b\nSelection,X,Y\nS,x,1\n", "CSV conversion error to double: invalid value 'x'"),
-            ("#a\n#b\nSelection,X,Y\nS,1\n", "Expected 3 columns, got 2"),
+            ("#a\n#b\nSelection,X,Y\nS,x,1\n", "malformed CSV"),
+            ("#a\n#b\nSelection,X,Y\nS,1\n", "malformed CSV"),
             ("#a\n#b\nSelection,X,Y\nS,inf,1\n", "nonfinite coordinates"),
             ("#a\n#b\nSelection,X,Y\n,1,1\n", "unnamed selections"),
             ('#a\n#b\nSelection,X,Y\n"S,1,1\n', "malformed CSV"),
@@ -268,8 +268,9 @@ class TestXeniumExplorerSelection:
     def test_rejects_non_utf8(self, tmp_path: Path) -> None:
         latin = tmp_path / "latin.csv"
         latin.write_bytes(b"#Selection name: \xe9\n#b\nX,Y\n0,0\n1,0\n0,1\n")
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV .*'utf-8' codec"):
+        with pytest.raises(ReaderFormatError) as caught:
             xenium_explorer_selection(latin)
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
 
     @pytest.mark.parametrize("malformed", [False, True])
     def test_csv_is_parsed_directly_from_owned_stream(

@@ -15,24 +15,6 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory, option
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from pytest_mock import MockerFixture
-
-
-class _OneShotPaths:
-    def __init__(self, values: tuple[Path, ...], *, error: OSError | None = None) -> None:
-        self._values = values
-        self._error = error
-        self.iterations = 0
-
-    def __iter__(self) -> Iterator[Path]:
-        self.iterations += 1
-        if self.iterations > 1:
-            message = "Iterable was consumed more than once."
-            raise RuntimeError(message)
-        yield from self._values
-        if self._error is not None:
-            raise self._error
-
 
 _UNREADABLE_SKIP = pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="directory permissions do not restrict root"
@@ -131,14 +113,11 @@ class TestListDirectory:
         assert raised.value.filename == str(unreadable)
 
     @_UNREADABLE_SKIP
-    @pytest.mark.parametrize("enter_hidden", [False, True])
-    def test_recursive_listing_propagates_unreadable_subdirectory(
-        self, unreadable: Path, *, enter_hidden: bool
-    ) -> None:
+    def test_recursive_listing_propagates_unreadable_subdirectory(self, unreadable: Path) -> None:
         root = unreadable.parent
 
         with pytest.raises(PermissionError) as raised:
-            list_directory(root, recursive=True, enter_hidden_directories=enter_hidden)
+            list_directory(root, recursive=True, enter_hidden_directories=False)
 
         assert raised.value.filename == str(unreadable)
 
@@ -168,7 +147,7 @@ class TestListDirectory:
         assert result == (tmp_path / ".root" / "a.csv",)
 
     def test_not_entering_hidden_directories_requires_recursion(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match=r"enter_hidden_directories=False requires recursive=True\."):
+        with pytest.raises(ValueError, match="enter_hidden_directories"):
             list_directory(tmp_path, enter_hidden_directories=False)
 
     @_UNREADABLE_SKIP
@@ -188,27 +167,13 @@ class TestListDirectory:
         assert result == (hidden, tmp_path / "a.csv")
 
 
-class TestRequireUniquePath:
-    def test_rejects_zero_candidates_with_search_path(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError) as raised:
-            require_unique_path((), search_path=tmp_path)
+def test_no_candidates_are_allowed_only_for_optional_inputs(tmp_path: Path) -> None:
+    assert optional_unique_path((), search_path=tmp_path) is None
+    with pytest.raises(FileNotFoundError) as raised:
+        require_unique_path((), search_path=tmp_path)
 
-        assert raised.value.filename == str(tmp_path)
-        assert "exactly one candidate" in str(raised.value)
-
-    def test_returns_sole_candidate_without_sorting(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        candidate = Path("missing.csv")
-        ordered = mocker.patch("builtins.sorted")
-
-        assert require_unique_path((candidate,), search_path=tmp_path) is candidate
-        ordered.assert_not_called()
-
-
-class TestOptionalUniquePath:
-    def test_returns_none_or_sole_candidate(self, tmp_path: Path) -> None:
-        assert optional_unique_path((), search_path=tmp_path) is None
-        candidate = Path("candidate")
-        assert optional_unique_path((candidate,), search_path=tmp_path) is candidate
+    assert raised.value.errno == errno.ENOENT
+    assert raised.value.filename == str(tmp_path)
 
 
 @pytest.mark.parametrize("select", [require_unique_path, optional_unique_path])
@@ -230,14 +195,18 @@ class TestUniqueCandidates:
         assert str(raised.value).index(str(second)) < str(raised.value).index(str(first))
         assert "2 candidates" in str(raised.value)
 
-    def test_consumes_iterable_once_and_propagates_iteration_errors(
+    def test_accepts_one_shot_candidates_and_propagates_late_failures(
         self, tmp_path: Path, select: Callable[..., Path | None]
     ) -> None:
-        values = _OneShotPaths((Path("only"),))
-        assert select(values, search_path=tmp_path) == Path("only")
-        assert values.iterations == 1
+        candidate = Path("only")
+        assert select(iter([candidate]), search_path=tmp_path) is candidate
 
         error = PermissionError("scan denied")
+
+        def interrupted() -> Iterator[Path]:
+            yield candidate
+            raise error
+
         with pytest.raises(PermissionError) as raised:
-            select(_OneShotPaths((), error=error), search_path=tmp_path)
+            select(interrupted(), search_path=tmp_path)
         assert raised.value is error

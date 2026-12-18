@@ -161,8 +161,8 @@ class TestReadTable:
             (",A\n", "no count rows"),
             (",A\n1,1\n0,2\n", "nonpositive cell IDs"),
             (",A\n1,1\n1,2\n", "duplicate cell IDs"),
-            (",A\n1,2.0\n", "invalid value '2.0'"),
-            (",A\n1,1,2\n", "Expected 2 columns, got 3"),
+            (",A\n1,2.0\n", "malformed CSV"),
+            (",A\n1,1,2\n", "malformed CSV"),
         ],
     )
     def test_invalid_counts(self, tmp_path: Path, counts: str, found: str) -> None:
@@ -177,7 +177,7 @@ class TestReadTable:
             ("label,area,center_x,center_y\n", "different count and metadata IDs"),
             ("label,area,center_x,center_y\n1,2,3,4\n", "different count and metadata IDs"),
             ("label,area,center_x,center_y\n0,2,3,4\n", "nonpositive cell IDs"),
-            ("label,area,center_x,center_y\n-1,2,3,4\n", "invalid value '-1'"),
+            ("label,area,center_x,center_y\n-1,2,3,4\n", "malformed CSV"),
             ("label,area,center_x,center_y\n1,2,3,4\n1,2,3,4\n", "duplicate cell IDs"),
             ("label,area,center_x,center_y\n1,-1,3,4\n2,1,3,4\n", "negative cell area"),
             ("label,area,center_x,center_y\n1,2,nan,4\n2,1,3,4\n", "nonfinite 'center_x' values"),
@@ -251,7 +251,7 @@ class TestProjections:
         assert projected.ids is not None
         assert projected.ids.tolist() == [2**64 - 1, 2**64 - 2]
         assert projected.expression is None
-        with pytest.raises(ReaderFormatError, match="invalid value"):
+        with pytest.raises(ReaderFormatError, match="malformed CSV"):
             read_counts(path, "matrix")
 
     def test_bounded_header_before_decoding(self, tmp_path: Path) -> None:

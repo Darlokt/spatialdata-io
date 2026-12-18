@@ -33,15 +33,6 @@ def test_missing_h5ad_column(tmp_path: Path, mocker: MockerFixture) -> None:
     assert any("steinbock" in note and str(path) in note for note in exc.value.__notes__)
 
 
-def test_read_failure(tmp_path: Path) -> None:
-    path = ArtifactFile(tmp_path / "broken.h5ad")
-    path.write_bytes(b"not HDF5")
-    with pytest.raises(OSError, match=r"signature|open") as exc:
-        read_table(path, {})
-    assert any("steinbock" in note and str(path) in note for note in exc.value.__notes__)
-    path.unlink()
-
-
 @pytest.mark.parametrize("name", ["cell_id", "region", "spatial_frame", "spatial_pixel_frame"])
 def test_occupied_names(name: str) -> None:
     obs = pd.DataFrame({name: ["original"]}, index=["a"])

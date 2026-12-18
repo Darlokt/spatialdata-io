@@ -95,9 +95,10 @@ def test_palette_redirection(tmp_path: Path) -> None:
     layout = _layout(tmp_path, table)
     with (
         pytest.warns(UserWarning, match=r"cell type"),
-        pytest.raises(ReaderFormatError, match=r"(?s)palette.*cell_type_colors.*sample.h5ad"),
+        pytest.raises(ReaderFormatError, match="cell_type_colors") as caught,
     ):
         read_spots(layout, spot_inset=0, aligned_image=None)
+    assert any(str(layout.table) in note for note in caught.value.__notes__)
 
 
 def test_generated_region_cannot_claim_a_palette(tmp_path: Path) -> None:

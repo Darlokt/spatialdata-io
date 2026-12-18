@@ -89,7 +89,7 @@ class TestReadAlignment:
             ("1,0,0\n0,1,0\n", "3 x 3"),
             ("1,0,0\n0,1,0\n0,0,2\n", "3 x 3"),
             ("0,0,0\n0,0,0\n0,0,1\n", "3 x 3"),
-            ("1,0,x\n0,1,0\n0,0,1\n", "invalid value 'x'"),
+            ("1,0,x\n0,1,0\n0,0,1\n", "malformed CSV"),
             ("1,0,inf\n0,1,0\n0,0,1\n", "3 x 3"),
             ("1,0,0\n0,1,0\n0,0,1\n0,0,1\n", "3 x 3"),
         ],
@@ -248,22 +248,26 @@ class TestReadGlobalTransformation:
     @pytest.mark.parametrize(
         ("contents", "message"),
         [
-            (None, "No such file"),
+            (None, None),
             ("fixedX,alignmentX\n1,2\n", "missing columns"),
             (KEYPOINT_HEADER + "0,0,0,0\n0,1,1e308,1\n1,0,1,0\n", "unrepresentable landmark residuals"),
         ],
         ids=["missing", "malformed", "overflow"],
     )
-    def test_warns_when_optional_check_cannot_run(self, tmp_path: Path, contents: str | None, message: str) -> None:
+    def test_warns_when_optional_check_cannot_run(
+        self, tmp_path: Path, contents: str | None, message: str | None
+    ) -> None:
         matrix = _csv(tmp_path / "alignment.csv", "2,0,0\n0,2,0\n0,0,1\n")
         points_path = tmp_path / "keypoints.csv"
         points = ArtifactFile(points_path) if contents is None else _csv(points_path, contents)
 
-        with pytest.warns(UserWarning, match=rf"could not check H&E alignment using 'keypoints\.csv'.*{message}"):
+        with pytest.warns(UserWarning, match=r"keypoints\.csv") as caught:
             transform, facts = read_global_transformation(
                 AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT
             )
 
+        if message is not None:
+            assert any(message in str(warning.message) for warning in caught)
         assert facts["landmark_check"] == "unavailable"
         assert "median_residual_px" not in facts
         np.testing.assert_array_equal(transform.matrix, np.diag([0.5, 0.5, 1.0]))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from json import JSONDecodeError
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, cast, override
@@ -106,17 +107,8 @@ class TestReadJsonObject:
         with pytest.raises(ValueError, match="max_bytes"):
             read_json_object(ArtifactFile(tmp_path / "missing"), max_bytes=-2)
 
-    @pytest.mark.parametrize("payload", [b"[]", b'{"value":"\xff"}', b"{"])
-    def test_closes_on_content_failure(self, tmp_path: Path, mocker: MockerFixture, payload: bytes) -> None:
-        path = cast("ArtifactFile", tmp_path / "metadata.json")
-        stream = _ManagedStream(payload)
-        mocker.patch.object(Path, "open", autospec=True, return_value=stream)
-        with pytest.raises(ReaderFormatError):
-            read_json_object(path)
-        assert stream.closed
-
     def test_short_raw_reads_are_consumed_and_closed(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = cast("ArtifactFile", tmp_path / "metadata.json")
+        path = ArtifactFile(tmp_path / "metadata.json")
         raw = _ShortRawStream(b'{"unit":"\xc2\xb5m"}', chunk_size=1)
         buffered = io.BufferedReader(raw, buffer_size=2)
         mocker.patch.object(Path, "open", autospec=True, return_value=buffered)
@@ -140,7 +132,7 @@ class TestReadJsonObject:
         assert "new" not in second_outer
 
     def test_uses_one_owned_stream_without_path_revalidation(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = cast("ArtifactFile", tmp_path / "metadata.json")
+        path = ArtifactFile(tmp_path / "metadata.json")
         stream = _ManagedStream(b"{}")
         open_file = mocker.patch.object(Path, "open", autospec=True, return_value=stream)
         resolve = mocker.patch.object(Path, "resolve", autospec=True)
@@ -157,39 +149,14 @@ class TestReadJsonObject:
         assert stream.close_attempted
         assert stream.closed
 
-    def test_malformed_file_includes_location(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match="malformed JSON at line 1, column 2") as raised:
-            read_json_object(_artifact(tmp_path, b"{"))
+    def test_malformed_file_reports_location_and_closes(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        stream = io.BytesIO(b"{")
+        mocker.patch.object(Path, "open", return_value=stream)
+        with pytest.raises(ReaderFormatError, match="line 1, column 2") as raised:
+            read_json_object(ArtifactFile(tmp_path / "metadata.json"))
+
         assert isinstance(raised.value.__cause__, JSONDecodeError)
-
-    @pytest.mark.parametrize(
-        ("parser_error", "expected_message"),
-        [(ValueError("integer limit"), "numeric value beyond"), (RecursionError("deep"), "nesting beyond")],
-    )
-    def test_converts_parser_limit_failures(
-        self,
-        tmp_path: Path,
-        mocker: MockerFixture,
-        parser_error: Exception,
-        expected_message: str,
-    ) -> None:
-        path = _artifact(tmp_path, b"{}")
-        mocker.patch.object(json.json, "loads", side_effect=parser_error)
-
-        with pytest.raises(ReaderFormatError, match=expected_message) as raised:
-            read_json_object(path)
-
-        assert raised.value.__cause__ is parser_error
-
-    def test_does_not_hide_memory_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = _artifact(tmp_path, b"{}")
-        error = MemoryError("allocation failed")
-        mocker.patch.object(json.json, "loads", side_effect=error)
-
-        with pytest.raises(MemoryError) as raised:
-            read_json_object(path)
-
-        assert raised.value is error
+        assert stream.closed
 
     @pytest.mark.parametrize("stage", ["open", "read", "close"])
     def test_preserves_io_failures(
@@ -198,7 +165,7 @@ class TestReadJsonObject:
         mocker: MockerFixture,
         stage: str,
     ) -> None:
-        path = cast("ArtifactFile", tmp_path / "metadata.json")
+        path = ArtifactFile(tmp_path / "metadata.json")
         cause = RuntimeError("underlying cause")
         error = PermissionError(f"{stage} failed")
         error.__cause__ = cause
@@ -227,23 +194,18 @@ class TestReadJsonObject:
 class TestParseJsonObject:
     """Apply the strict object contract to text and bytes embedded in another container."""
 
-    @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
-    def test_bytes_require_utf8_without_a_bom(self, encoding: str) -> None:
-        with pytest.raises(ReaderFormatError):
-            parse_json_object("{}".encode(encoding))
-
     def test_returns_owned_object(self) -> None:
         assert parse_json_object('{"a": [1, {"b": 2.5}]}') == {"a": [1, {"b": 2.5}]}
 
-    @pytest.mark.parametrize("payload", [b"", b"{} trailing", b"\xef\xbb\xbf{}"])
+    @pytest.mark.parametrize("payload", [b"", b"{} trailing", "{}".encode("utf-8-sig")])
     def test_rejects_empty_malformed_and_bom_documents(self, payload: bytes) -> None:
         with pytest.raises(ReaderFormatError, match="malformed JSON") as raised:
             parse_json_object(payload)
 
-        assert isinstance(raised.value.__cause__, ValueError)
+        assert isinstance(raised.value.__cause__, JSONDecodeError)
 
-    def test_rejects_invalid_utf8_with_decoder_cause(self) -> None:
-        payload = b'{"value":"\xff"}'
+    @pytest.mark.parametrize("payload", [b'{"value":"\xff"}', "{}".encode("utf-16"), "{}".encode("utf-32")])
+    def test_rejects_invalid_utf8_with_decoder_cause(self, payload: bytes) -> None:
         with pytest.raises(ReaderFormatError, match="not valid UTF-8") as raised:
             parse_json_object(payload)
 
@@ -277,10 +239,26 @@ class TestParseJsonObject:
         payload = b'{"value":9007199254740993}'
         assert parse_json_object(payload) == {"value": 2**53 + 1}
 
-    def test_rejects_integer_strings_beyond_the_conversion_limit(self) -> None:
-        payload = b'{"value":' + b"1" * 5000 + b"}"
-        with pytest.raises(ReaderFormatError, match="numeric value beyond the parser limit"):
-            parse_json_object(payload)
+    @pytest.mark.skipif(not sys.get_int_max_str_digits(), reason="Python's integer conversion limit is disabled")
+    def test_translates_integer_conversion_limit(self) -> None:
+        digits = "1" * (sys.get_int_max_str_digits() + 1)
+        with pytest.raises(ReaderFormatError, match="numeric") as raised:
+            parse_json_object('{"value":' + digits + "}")
+        assert isinstance(raised.value.__cause__, ValueError)
+
+    def test_translates_nesting_limit(self, mocker: MockerFixture) -> None:
+        failure = RecursionError()
+        mocker.patch.object(json.json, "loads", side_effect=failure)
+        with pytest.raises(ReaderFormatError, match="nesting") as raised:
+            parse_json_object("{}")
+        assert raised.value.__cause__ is failure
+
+    def test_does_not_hide_memory_error(self, mocker: MockerFixture) -> None:
+        failure = MemoryError("allocation failed")
+        mocker.patch.object(json.json, "loads", side_effect=failure)
+        with pytest.raises(MemoryError) as raised:
+            parse_json_object("{}")
+        assert raised.value is failure
 
     @pytest.mark.parametrize(
         "payload",

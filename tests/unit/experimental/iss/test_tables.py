@@ -71,8 +71,9 @@ def test_generated_region_cannot_claim_imported_colors(tmp_path: Path) -> None:
     table = ad.AnnData(np.zeros((1, 1)), obs=pd.DataFrame(index=["7"]))
     table.uns["region_colors"] = ["red"]
     table.write_h5ad(path)
-    with pytest.raises(ReaderFormatError, match=r"(?s)region_colors.*cells.h5ad"):
+    with pytest.raises(ReaderFormatError, match="region_colors") as caught:
         _read(path)
+    assert any(str(path) in note for note in caught.value.__notes__)
 
 
 def test_repaired_named_index_collision(tmp_path: Path) -> None:
