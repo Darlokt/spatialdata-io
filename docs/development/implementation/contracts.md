@@ -22,8 +22,8 @@ under `spatialdata_io.readers._utils`, including for experimental readers.
 (artifact-paths-errors-and-provenance)=
 ## Resolve artifacts
 
-Open the root once in `discover_layout()` with
-`DatasetRoot.open(path, context=context, path_policy=path_policy)`.
+In `discover_layout()`, call `DatasetRoot.open()` once with the input path
+and the selected path policy.
 If the input can also be a direct scan or table, use `DatasetRoot.open_input()`.
 It returns the root and an optional filename for `root.caller_file()`.
 Pass its validated `ArtifactFile` and `ArtifactDirectory` results directly
@@ -38,8 +38,8 @@ to builders. [See a working layout](rasters.md#resolve-the-input).
 | A caller-selected independent analysis or store | `caller_root()` |
 | An independent store discovered in the dataset | `subroot()` |
 
-List a project folder with `list_directory(folder, context=context)`.
-Validate its entries with `owner.file(entry, context=context)`. A relative
+List a project folder with `list_directory()`. Validate each selected
+entry with the owning root's `file()` or `directory()` method. A relative
 override keeps the project as owner. An absolute override makes the selected
 directory the owner. An independent store always owns its children.
 
@@ -61,39 +61,74 @@ without a suffix. See `readers/curio/_layout.py`.
 
 ## Errors and warnings
 
-Import `ReaderErrorContext`, `ReaderFormatError`, `add_reader_context`
-and `warn_user` from `spatialdata_io.readers._utils.errors`. Create a
-`ReaderErrorContext(reader, artifact, detected_version=version)` for each
-artifact role. Omit the version when unknown. Report the path, the observed value
-and the specific requirement. Keep examples of offending rows bounded.
-Use `raise context.error(path, found=..., expected=...)` to construct and
-raise a `ReaderFormatError`. Omit the path when no file is involved.
-When the reader determines that a required artifact is missing, use
-`raise context.missing(path, found=..., expected=...)`. It supplies
-`FileNotFoundError` with `errno.ENOENT` and the filename. Chain any
-underlying failure with `from error`.
+### Explain the failure where it is detected
+
+A validator knows the requirement and the offending value. A reader knows
+which artifact supplied that value. Keep those responsibilities separate.
+For example, a scale validator needs the field name and the number. The
+operation reading the scale file knows its path and the producer release.
+Keep versions that determine a schema or appear in provenance on the
+source metadata. Never recover them from an error.
 
 | Situation | Action |
 | --- | --- |
-| Wrong public argument type | Raise `TypeError` naming the parameter. |
-| Invalid option value or combination | Raise `ValueError` before I/O when knowable from the arguments. Give a valid choice. |
-| Missing, inaccessible or wrong-kind path | Preserve the filesystem exception, including `errno` and `filename`. The path helpers already add context. |
-| Ambiguous layout, containment violation, malformed field, conflicting IDs or missing dependency of a detected product | Raise `ReaderFormatError`. Chain a translated parser error with `from error`. |
-| A decoder already reports a precise failure | Preserve it, including `RasterFormatError` for encoded raster failures. Where needed call `add_reader_context(error, context=context, path=path)` in the handler and use a bare `raise`. |
-| A documented fallback still produces a valid result | Use `warn_user()` if the caller needs to know what changed. State the affected input, consequence and remedy when available. |
-| An unrequested product or an absent optional companion | Skip it quietly. Leave unrelated payloads unopened. |
+| Wrong argument type or invalid option | Raise `TypeError` or `ValueError` naming the parameter. Check before I/O where possible. |
+| Missing, inaccessible or wrong-kind path | Preserve the filesystem exception and its `errno`, `filename` and any `filename2`. For a required file missing from a search, supply `errno.ENOENT` and the search location. |
+| Ambiguous layout, containment violation, malformed field or conflicting identities | Raise `ReaderFormatError`. State the requirement and give a bounded example of the problem. |
+| Known parser failure | Translate at the failing call with `raise ... from error` when the reader can give a more useful explanation. Keep essential details in the new error even if the cause is unavailable on another worker. |
+| A decoder reports a precise failure | Preserve the exception, including `RasterFormatError` for malformed raster storage. Keep caller-supplied axis or index errors distinct from malformed file metadata. |
+| A documented fallback still produces a valid result | Use `warn_user()` when callers need to know the consequence or remedy. |
+| Unrequested product or absent optional companion | Leave unrelated payloads unopened and skip quietly. |
 
-[ISS](../../readers/iss.md) rejects an explicit table request without its
-mask before discovery. With `elements="all"`, only discovery can tell
-whether a table exists. Here is the check in `_layout.py` when the mask
-is absent, using `ReaderErrorContext("iss", "dataset layout")`.
+Import the format exceptions and `warn_user()` from
+`spatialdata_io.readers._utils.errors`. Handle failures by type and
+documented attributes. The two format exceptions are independent
+`ValueError` subclasses that take an ordinary message. Wording and note
+order can change.
 
-```{literalinclude} ../../../src/spatialdata_io/experimental/iss/_layout.py
-:language: python
-:start-at: if table is not None:
-:end-before: if image is None:
-:dedent: 8
+### Identify the source once
+
+At the operation that knows which input failed, add any missing reader,
+artifact, path and known version details with `error.add_note(...)` and
+use a bare `raise`. Keep the scope tight enough to identify the source
+unambiguously. Preserve existing notes. A native filesystem exception
+already reports its filename. Do not copy it into its reason.
+
+For example, a Visium scale validator can raise
+`ReaderFormatError(f"{key} must be a finite positive number.")`.
+For this format violation the caller adds the release when known.
+
+```python
+try:
+    scales = read_scale_factors(path)
+except ReaderFormatError as error:
+    note = f"Reading Visium scale factors from {path}"
+    if version is not None:
+        note += f" (Space Ranger {version})"
+    error.add_note(note)
+    raise
 ```
+
+A broader handler can annotate other exceptions from the same operation
+if it re-raises each one unchanged. To change the exception type, catch
+the specific parser failure at the operation that produced it. If the
+version is learned during a read, use the value known at failure time.
+
+A 10x MEX matrix has separate barcode, feature and matrix
+files. Identify the affected member where it is read. If two files
+disagree, name both roles and explain the relationship that failed.
+Avoid passing both paths down to every field validator.
+
+Include batch iteration in the scope that owns the read. A lazy partition
+or raster task must identify its input when it runs, even after the reader
+has returned. Carry the minimum immutable source and selection details
+needed by the task. For a Zarr failure the task can identify the store,
+array and slice while the failing lookup identifies the member.
+
+[ISS](../../readers/iss.md) illustrates the distinction between an invalid
+option and incomplete data. Reject an explicit table request without its
+mask before discovery. With `elements="all"`, discovery may instead find
+a table whose mask is missing. Report that input failure against the table.
 
 Missing physical spacing still permits a valid pixel result. In
 `_rasters.py`, ISS reports exactly which frame the caller receives.
@@ -108,14 +143,14 @@ Missing physical spacing still permits a valid pixel result. In
 `warn_user()` emits a `UserWarning` at the first caller outside the package.
 Summarize repeated issues once. If a message reports completed work, such
 as combining duplicate counts, emit it after successful assembly. Avoid
-blanket exception handlers, global warning filters and runtime assertions
+blanket error conversion, global warning filters and runtime assertions
 for external inputs. Document `Raises` and `Warns` and
 [test both the diagnostic and the result](../testing.md#test-errors-and-warnings).
 
 ## Read metadata and attach provenance
 
-Use `metadata.json.read_json_object(path, context=context, max_bytes=limit)`
-when the reader sets a file size limit. Omit `max_bytes` to read the whole
+Pass `max_bytes` to `metadata.json.read_json_object()` when the reader
+sets a file size limit. Omit `max_bytes` to read the whole
 file. For embedded text or UTF-8 bytes, enforce any size limit in the
 container before reading and pass the result to `metadata.json.parse_json_object()`.
 Both functions parse eagerly and require a top-level object with unique keys

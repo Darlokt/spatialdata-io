@@ -159,7 +159,10 @@ options object or local utility module.
 3. Pass each builder only its inputs. Parse a shared source once. Validate
    a field at its parser and relationships where inputs meet. For example,
    check barcode spelling in the schema and match barcodes to positions
-   during alignment. [Reconcile identities before filtering](implementation/tables.md#check-identities-before-filtering).
+   during alignment. Keep the path and producer release at the operation
+   that [identifies the failing input](implementation/contracts.md#errors-and-warnings).
+   A barcode validator needs the identifiers and their rules.
+   [Reconcile identities before filtering](implementation/tables.md#check-identities-before-filtering).
 4. Finish filtering and [linkage](implementation/tables.md#choose-the-table-target)
    before assembly. [Attach provenance](implementation/contracts.md#read-metadata-and-attach-provenance)
    and return the result. Keep writes in the caller.
@@ -215,8 +218,13 @@ For selectable outputs, see `_cli/commands/iss.py`.
 Support staged inputs in arbitrary working directories. Never prompt,
 download or change inputs. Propagate read and write failures with an
 actionable diagnostic and a nonzero exit status. Click handles syntax errors.
-The shared `__main__.py` reports filesystem and reader format errors to
-stderr. Keep that handling out of individual commands. Publish stores
+The shared `__main__.py` reports filesystem and format errors with their
+source notes on stderr. Decide how to handle failures by exception type
+and native attributes such as `filename`. Never parse a message or note
+to choose a recovery action. A translated `ReaderFormatError` carries
+the complete explanation. Show it once and leave its cause available to
+Python callers. For a raster error, show any direct cause once alongside
+the decoder's explanation. Preserve unexpected tracebacks. Publish stores
 only after success because failed writes can leave partial output.
 [Scripted example](reader-workflow.md#run-a-workflow-task)
 

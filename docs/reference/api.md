@@ -137,9 +137,8 @@ incompatible selections and errors that surface during a write.
 .. py:exception:: ReaderFormatError
 
    A :exc:`ValueError` raised when a dataset violates a reader's format
-   requirements. The message identifies the reader and artifact, what the
-   reader expected and what it found. When available, it includes the file
-   path and detected format version.
+   requirements. The message explains the failed requirement. The diagnostic
+   identifies the reader, artifact and, when known, path and format version.
 
 .. py:exception:: RasterFormatError
 
@@ -148,3 +147,9 @@ incompatible selections and errors that surface during a write.
    images are present together. A pixel decoding error can first appear
    when computing a selection or writing the store.
 ```
+
+Handle failures by exception type. For filesystem errors, use attributes
+such as `errno` and `filename`. Messages and exception notes are for people
+and their wording can change. Python tracebacks include notes that
+`str(error)` omits. Use `logger.exception(...)` inside an exception
+handler to log the full diagnostic.

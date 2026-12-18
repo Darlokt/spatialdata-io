@@ -64,11 +64,23 @@ closest test that can catch the bug.
 
 ### Test errors and warnings
 
-Use `pytest.raises` for rejected inputs. Check the exception type and
-relevant details, such as `ReaderFormatError.context.artifact`, `path`,
-`found` and `expected`, or a filesystem error's `errno` and `filename`.
-For a translated parser error, check the cause. For a preserved exception,
-check the context note. Verify cleanup on injected failure.
+Use `pytest.raises` with the specific exception type. Make one fact invalid
+in a valid fixture so that an earlier, unrelated failure cannot satisfy
+the test. Check each part of the diagnostic where it originates.
+
+| Where | Evidence to keep |
+| --- | --- |
+| Validator | The failing field or relationship and a nearby valid case. Use a short message fragment when it distinguishes two failures of the same type. |
+| Parser or file owner | Check the cause of a translated failure. For a preserved exception check identity, existing notes and cleanup. For path errors inspect `errno`, `filename` and, when relevant, `filename2`. |
+| Reader | Check that the diagnostic identifies the right source and known version. For example, distinguish a missing position from a barcode in a filtered matrix that maps outside tissue. |
+| Lazy task | Compute a valid selection, then trigger a deferred failure. Check the source and selection after worker transport without requiring a live traceback or cause to cross processes. |
+| CLI | Check exit status, stderr and actionable details. A handled failure appears once. Unexpected errors remain visible. |
+
+Keep assertions about wording local to the diagnostic being tested.
+Avoid matching an entire sentence, translated OS text or the order of
+unrelated notes. Remove tests that only check argument forwarding or
+private formatting. Retain distinct parsing, cleanup and attribution paths
+even when they produce similar messages.
 
 Use `pytest.warns(UserWarning, match=...)` for a [documented fallback](implementation/contracts.md#errors-and-warnings).
 Assert the resulting data or transform too. This ISS test also proves that

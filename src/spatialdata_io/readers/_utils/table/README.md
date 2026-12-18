@@ -117,7 +117,7 @@ see [imported sparse duplicates](#imported-sparse-duplicates).
 
 ## Owned AnnData normalization
 
-Use `read_owned_h5ad(path, context=context)` from `table.h5ad` to read an
+Use `read_owned_h5ad(path)` from `table.h5ad` to read an
 in-memory table. AnnData decoding errors retain their type and gain a note
 with the reader, artifact and path. The table may contain dense values or
 legacy sparse matrices. After the reader's final mutations, normalize its
@@ -147,7 +147,7 @@ of `raw` here. `X=None` remains valid for metadata-only tables.
 For imported H5ADs, call `palettes = CategoricalPalettes.capture(table)`
 from `table.h5ad` after dropping unwanted source columns. Repair names in
 order and append generated columns and top-level metadata. Then call
-`palettes.validate(table, context=context, path=path)` to check both axes.
+`palettes.validate(table)` to check both axes.
 Each categorical column must retain its original palette association.
 
 Reader schemas own column semantics, nullability, ordering, and validation.
@@ -156,13 +156,9 @@ After final annotation mutations and semantic validation, call
 before constructing or linking the table:
 
 ```python
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 
-obs = prepare_anndata_dataframe(
-    obs,
-    context=ReaderErrorContext(reader="example", artifact="observation annotations"),
-)
+obs = prepare_anndata_dataframe(obs)
 ```
 
 This temporary compatibility boundary replaces general Arrow extension storage
@@ -220,7 +216,6 @@ state. Build final reader-owned region and instance columns before linkage,
 then call `parse_linked_table()` once:
 
 ```python
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -229,7 +224,6 @@ table.obs["region"] = constant_categorical("cell_shapes", table.n_obs)
 table = parse_linked_table(
     table,
     TableLinkage(("cell_shapes",), "region", "cell_id"),
-    context=ReaderErrorContext(reader="example", artifact="cell table"),
     expected_instance_ids={"cell_shapes": shapes.index},
 )
 ```
@@ -241,7 +235,6 @@ validation can cover only the independently known regions:
 table = parse_linked_table(
     table,
     TableLinkage(("sample_a", "sample_b"), "region", "cell_id"),
-    context=ReaderErrorContext(reader="example", artifact="combined cell table"),
     expected_instance_ids={"sample_b": sample_b_shapes.index},
 )
 ```
@@ -286,19 +279,13 @@ This representation boundary deliberately raises precise `TypeError` and
 owned-`AnnData` state. Those failures describe direct low-level function inputs
 and are not replaced by a generic reader exception.
 
-Reader orchestration and later linkage or count-source utilities use
-`ReaderErrorContext`, `ReaderFormatError`, and `add_reader_context` from
-`spatialdata_io.readers._utils.errors` when an external artifact, schema, or
-layout needs reader and version context. Raster storage retains the specialized
-`RasterFormatError` from the same centralized module.
-
-Malformed linkage values and target membership raise `ReaderFormatError` with
-the reader context and the optional source `path` passed to
-`parse_linked_table()`. Invalid reader-authored descriptors and mapping keys
-outside the descriptor raise `ValueError`. Stale imported linkage metadata,
-expression normalization failures and public parser failures retain their
-original type, identity, traceback, and cause while gaining a note naming the
-reader context and path, so readers need no wrapper around the call.
+Malformed external linkage values and target membership violations raise
+`ReaderFormatError`. Name the failing field, region or identifiers.
+Invalid reader-authored descriptors and mapping keys outside the descriptor
+raise `ValueError`. Preserve precise errors from imported linkage metadata,
+expression normalization and public parsers. The reader assembling the
+table identifies the affected sources in a note. Keep the source path and
+reader version out of value checks and linkage calls.
 
 ## Sparse-array semantics
 
@@ -387,7 +374,7 @@ membership and raises a contextual precision error when the bound is inconclusiv
 Callers supply a nonnegative Python-integer bound. The scalar helper performs
 no array scans, I/O, aggregation or mutation.
 
-`finalize_count_arrays((X, exon), context=...)` accepts nonempty families of
+`finalize_count_arrays((X, exon))` accepts nonempty families of
 owned canonical CSR arrays after all count arithmetic. It validates finite,
 nonnegative integral values in bounded stored-buffer batches and chooses one
 common float32 dtype when the family maximum is at most 2²⁴, otherwise float64
@@ -397,8 +384,7 @@ A family already stored in one float32 or float64 dtype is never widened;
 small counts can still be narrowed to float32. Existing floating values have
 already been decoded and widening cannot recover earlier rounding.
 
-Readers pass `path=` to identify the artifact in numerical errors. Explicit
-zeros, order, shapes and sparse index widths are preserved. Suitable arrays
+Explicit zeros, order, shapes and sparse index widths are preserved. Suitable arrays
 are reused; converted arrays own new values and may share the owned structural
 buffers. No input is mutated. This helper neither parses source text, sums
 duplicates nor recovers upstream loss.

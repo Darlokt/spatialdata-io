@@ -13,8 +13,8 @@ shared path package. It does not resolve, stat, or revalidate the path.
 Pass `max_bytes` to enforce a reader's file size limit before decoding. The
 read includes at most one extra byte to detect overflow.
 `parse_json_object()` applies the same contract to embedded text or UTF-8
-bytes. The reader owns the container and bounds the member read. Both
-functions take a `ReaderErrorContext`.
+bytes. The reader owns the container and bounds the member read. The
+reader identifies the file or member if parsing fails.
 
 ## JSON contract
 
@@ -27,11 +27,11 @@ outside the finite float range.
 Parsing is eager. Without a limit, the reader consumes the whole file.
 It closes the stream on success and failure. I/O errors retain their
 original exception and gain a note naming the artifact. Malformed content
-raises a contextual `ReaderFormatError`.
+raises `ReaderFormatError` describing the invalid content.
 
 ## HDF5 text attributes
 
-`decode_hdf5_text(value, /, *, attribute, context, path)` turns one attribute
+`decode_hdf5_text(value, /, *, attribute)` turns one attribute
 value, as h5py returns it, into nonempty UTF-8 text:
 
 - `bytes` and `numpy.bytes_` (fixed-length strings) are decoded strictly;
@@ -41,8 +41,8 @@ value, as h5py returns it, into nonempty UTF-8 text:
   accepted as text;
 - a 0-d array is unwrapped to its element;
 - any other value, invalid UTF-8 and empty text raise `ReaderFormatError` with
-  the caller's context, the attribute name and the HDF5 path. NUL characters
-  are not rejected.
+  the attribute name. The store owner identifies the file. NUL characters
+  are allowed.
 
 The caller reads the attribute while it owns the open store; the decoder
 never opens files. Multi-element arrays (for example 10x `library_ids`) and

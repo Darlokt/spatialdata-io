@@ -28,20 +28,20 @@ Keep meaningful negatives and signed sentinels explicit.
 
 ### Parse CSV values
 
-For sequential reads, pass the stream from `csv.streams.open_csv_stream(path, context=context)`
+For sequential reads, pass the stream from `csv.streams.open_csv_stream()`
 to Arrow. Keep batch iteration inside the block so even a late parse failure
 identifies the artifact and closes the stream. Plain input is the default.
-Set `compressed=True` on both `csv_header()` and `open_csv_stream()` when the
-logical artifact declares gzip. A resolved symlink target can have any suffix.
+When opening a gzip file by path, set `compressed=True` on the operation
+that opens it. A resolved symlink target can have any suffix.
 
-To read a header and continue on the same stream, pass
-`csv_header(path, context=context, source=stream)`. The optional `max_bytes`
+To read a header and continue on the same stream, call `csv_header(stream)`
+on the open, decompressed stream. The optional `max_bytes`
 counts decompressed header bytes, including any UTF-8 BOM and line ending.
 The stream stays open at the first data record. Use `stream.tell()` to include
 the consumed bytes in a limit on the whole file, even for gzip.
 
 When parsing a borrowed archive member or an in-memory buffer, wrap the Arrow
-read or iteration in `csv.streams.csv_errors(context=context, path=path)`.
+read or iteration in `csv.streams.csv_errors()`.
 
 For a working example, Curio's `_schemas.py` defines each analysis report's
 types. In `_tables.py`, the reader checks the named header with `csv_header()`
@@ -87,9 +87,9 @@ range permits it. [Storage details](../../user-guide/spatialdata/tables.md)
 
 ### Keep point records lazy
 
-Read the header, then call
-`read_csv_blocks(path, header=header, schema=projection, context=context)`
-for plain CSV. Supply a projected Arrow schema in output order. Validate
+For plain CSV, pass the path, validated header and projected Arrow schema
+in output order to `read_csv_blocks()`. Identify the source inside the
+[task that reads each partition](contracts.md#identify-the-source-once). Validate
 rows inside partitions and supply explicit Dask metadata. Physical lines
 delimit records, so quoted multiline values fail on computation. A long
 record can exceed a block target. Use source IDs for stable identity
@@ -97,7 +97,7 @@ because generated row labels depend on partitioning.
 
 Convert coordinates to NumPy numbers within each partition. For feature
 names drawn from a count matrix, call
-`points.categorize_features(values, vocabulary, context=context, path=path)`
+`points.categorize_features()`
 with the named feature column and the complete count vocabulary. It keeps
 unused categories in source order. Missing or unknown features raise a
 `ReaderFormatError` when the partition runs, with up to five distinct examples.
@@ -105,8 +105,9 @@ Preserve distinct records even at coincident coordinates.
 
 Pass the normalized Dask frame to `points.parse_transcript_points()` with
 `axes="xy"` or `axes="xyz"`, the feature key, any instance key and the
-reader's transformations. Supply the context and path of the artifact that
-declares the vocabulary. The helper checks Dask's categorical metadata before
+reader's transformations. Attribute an invalid vocabulary to the file that
+declares it and an unknown event feature to the transcript source.
+The helper checks Dask's categorical metadata before
 `PointsModel.parse()` can scan the events. It passes `sort=False` for
 independent partitions and suppresses only the corresponding index warning.
 Use `sort=True` when the source guarantees ordered divisions.
@@ -123,7 +124,7 @@ order. Never densify sparse inputs.
 | 10x HDF5 or Matrix Market | `counts.h5.read_10x_h5()` and `counts.mtx.read_10x_mtx()` return CSR, observation frame and feature frame. HDF5 rejects duplicate coordinates. Matrix Market sums them exactly. Keep feature names, library metadata and scaling in the reader. |
 | Other expression encodings | Use `table.sparse.as_csr_array()` for canonical storage. Where duplicates are allowed, sum deterministically and test overflow. |
 | Nonnegative integer aggregation | Pass a proven upper bound on partial sums to `table.counts.count_accumulation_dtype()`. It returns float32 through 2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail. Call `finalize_count_arrays()` on related arrays together after aggregation and filtering. |
-| Imported H5AD | Read an owned, in-memory table with `table.h5ad.read_owned_h5ad(path, context=context)`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
+| Imported H5AD | Read an owned, in-memory table with `table.h5ad.read_owned_h5ad()`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
 
 For 10x HDF5, the full and axes-only decoders remove trailing fixed-width
 padding and reject embedded NULs in the strings they read. Readers still
@@ -176,7 +177,7 @@ so [Pyxa](../../readers/pyxa.md) links counts to one centroid per cell.
    pairs must be unique and non-null. For a single target, use
    `table.annotations.constant_categorical(target, len(obs))`.
    Append generated fields, then call
-   `palettes.validate(table, context=context, path=path)` on imported H5ADs.
+   `palettes.validate()` on imported H5ADs.
    A column and its palette can be renamed together. A generated column
    cannot claim a previously unused palette.
 3. Call `table.annotations.prepare_anndata_dataframe()` once per owned

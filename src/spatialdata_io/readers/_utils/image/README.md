@@ -38,7 +38,7 @@ A vendor reader owns:
 
 ## Validate a scaled preview
 
-`preview.validate_preview_grid(shape, scale, context=..., path=...)` checks
+`preview.validate_preview_grid(shape, scale)` checks
 that a preview's declared scale is positive and finite and its width and
 height fit in full-resolution pixels. Pass the original image as
 `reference=PreviewReference(shape, name)` or a previously validated preview
@@ -118,10 +118,10 @@ from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
-metadata = inspect_tiff(path, context=context)
-selection = select_level(metadata, None, 0, context=context)
-raster = read_tiff(selection, context=context)
-data, names = normalize_cyx_image(raster, data_axes, context=context)
+metadata = inspect_tiff(path)
+selection = select_level(metadata, None, 0)
+raster = read_tiff(selection, identity=identity)
+data, names = normalize_cyx_image(raster, data_axes)
 image = Image2DModel.parse(
     data,
     dims=("c", "y", "x"),
@@ -133,11 +133,11 @@ image = Image2DModel.parse(
 ```
 
 For a grayscale channel or mask, use
-`axes.normalize_yx_plane(raster, context=...)`. It returns a lazy YX array,
+`axes.normalize_yx_plane(raster)`. It returns a lazy YX array,
 preserves spatial singletons and native chunks, and rejects nonspatial axes
 longer than one. The reader checks the pixel dtype and registration.
 
-`normalize_cyx_image(raster, data_axes, context=...)`
+`normalize_cyx_image(raster, data_axes)`
 is the shared 2D image contract of CODEX, DBiT, Visium, Visium HD and the
 Xenium aligned image. It reads the file's declared axes, or the caller's
 `data_axes` validated by `validate_data_axes`; maps the samples axis `S` to
@@ -146,17 +146,17 @@ attributes a failure by its origin (below); and returns the lazy `c, y, x`
 array with the names from `channel_names`. The selection attached to a TIFF
 series raster supplies its OME channel records when they describe the output
 channel axis. Encoded sources and physical TIFF pages use their own declared
-colour or positional names. Readers choose files, context, levels, pyramid
+colour or positional names. Readers choose files, levels, pyramid
 settings, transformations and element names. Readers with a different output
 axis contract can compose the lower-level helpers, as the Generic reader does
 for caller-declared 3D images.
 
-`select_level(metadata, series, level, context=..., option=...)` returns a
+`select_level(metadata, series, level, option=...)` returns a
 selection that keeps the source, indices and exact level storage together.
 Without a series index the file must have exactly one series. An ambiguous
 selection raises `ReaderFormatError` with the number of series and the
 reader's option name when supplied. An out-of-range index raises `IndexError`
-with a note naming the reader context and source path. `read_tiff` accepts
+with the invalid index. `read_tiff` accepts
 this selection or a physical page returned by `select_page`.
 Use `include_base_planes=True` during inspection for readers that need the
 physical source, IFD index, Orientation and Compression of each contributing
@@ -176,8 +176,8 @@ are skipped without materialization; no total header-size ceiling is imposed:
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
 
-png = read_png(png_path, context=context)
-jpeg = read_jpeg(jpeg_path, context=context)
+png = read_png(png_path, identity=identity)
+jpeg = read_jpeg(jpeg_path, identity=identity)
 ```
 
 Each raster exposes `data`, `path`, `axes` and `color`. TIFF returns a
@@ -188,9 +188,11 @@ the source declares for that axis (see below).
 
 TIFF, PNG and JPEG entry points take an `ArtifactFile` already validated by the shared path
 package and do not resolve or kind-check it again; the canonical path is
-stored in delayed tasks. Every entry point takes the reader's
-`ReaderErrorContext`: inspection failures keep their type and gain a note
-naming the reader, artifact and path.
+stored in delayed tasks. The reader annotates inspection failures where it
+knows the source. When building the graph, supply the reader, artifact
+role and any known version as immutable task identity. Each task can then
+identify its source and selection on failure, even in another process.
+Keep distinct logical products separate when Dask combines graphs.
 
 Malformed encoded raster storage raises `RasterFormatError` from
 `spatialdata_io.readers._utils.errors`. The error type is centralized with other
@@ -198,12 +200,11 @@ reader utility errors, while its raster-specific meaning and all decisions about
 when to raise it remain owned by this package. Axis-option and array-contract
 failures retain their precise `TypeError` or `ValueError` contracts.
 
-`normalize_raster_axes` raises a plain `ValueError`. Readers attribute it by
-the origin of the axes: axes declared by the file are malformed content, so
-the reader raises a `ReaderFormatError` chained from it, with its context and
-the file path; axes given by the caller's `data_axes` keep the `ValueError`,
-which gains a note naming the reader context and path. `normalize_cyx_image`
-handles both cases. `normalize_yx_plane` uses only file-declared axes.
+`normalize_raster_axes` raises a plain `ValueError`. For axes declared
+by the file, chain a `ReaderFormatError` from that exception. For axes
+given by the caller's `data_axes`, keep the `ValueError`.
+`normalize_cyx_image` handles both cases. `normalize_yx_plane` uses only
+file-declared axes.
 
 ## TIFF and OME metadata
 
@@ -217,7 +218,7 @@ raster description, its index, and standard tags for description, software,
 resolution, position, orientation, photometric interpretation, and sample
 counts and bounds. Descriptions and software tags are limited to 1 MiB each.
 Resolutions and positions retain their source numerators and denominators.
-`select_page(metadata, index, context=...)` selects the physical page. Pass
+`select_page(metadata, index)` selects the physical page. Pass
 that selection to `read_tiff` to build its graph.
 Readers interpret the tags and assign page roles.
 `inspect_tiff(..., include_imagej_labels=True)` exposes ImageJ Labels in storage
@@ -230,7 +231,7 @@ It provides logical XYZCT dimensions, physical sizes and units (including Z),
 channels, planes, timing, acquisition metadata, and structured annotations:
 
 ```python
-metadata = inspect_tiff(path, context=context)
+metadata = inspect_tiff(path)
 if metadata.ome is not None:
     pixels = metadata.ome.images[0].pixels
     logical_size = (
@@ -270,7 +271,7 @@ contract establishes their scientific meaning.
 
 ## Laziness and resource ownership
 
-`read_zarr(source, context=...)` builds a Dask array in storage order from a
+`read_zarr(source, identity=...)` builds a Dask array in storage order from a
 `ZarrArraySource`. The reader records a validated directory root or ZIP
 artifact, exact array key, format version, shape, dtype and logical chunks
 while the selected array's metadata is open. This leaves NGFF axes and level selection,
@@ -393,7 +394,7 @@ Reader modules must not:
 
 ## OME physical pixel sizes and channel identities
 
-`ome_pixel_sizes_um(metadata, series=..., axes=..., context=...)` returns one
+`ome_pixel_sizes_um(metadata, series=..., axes=...)` returns one
 entry per requested axis. It converts each physical OME-XML length to finite
 positive micrometres with a single rounding (9 nm gives exactly `0.009`).
 The result is `None` when that size is absent. Every entry
@@ -411,18 +412,19 @@ calibrates anything and continue to own axis association, selected
 series/levels, dimensions, registration and transformations. The helper
 assigns no frame and reads no pixels.
 
-`require_matching_pixel_sizes(declared, reference, axes=..., context=...,
-path=..., expected=...)` checks that two declarations of one grid agree, for
-example a segmentation's OME sizes against its image's: per axis, two present
+`require_matching_pixel_sizes(declared, reference, axes=...)` checks that
+two declarations of one grid agree. For example, compare a segmentation's
+OME sizes with its image's. On each axis, two present
 sizes must agree within the relative tolerance `PIXEL_SIZE_RTOL = 1e-12`,
-otherwise `ReaderFormatError` names the axis and both sizes. An absent size
+otherwise `ReaderFormatError` names the axis and both sizes. The caller
+identifies the sources being compared. An absent size
 never conflicts; the reader inherits it from the other declaration. The
 tolerance absorbs last-bit differences between arithmetic paths (decimal OME
 text, an extent/width ratio, a unit conversion), not a float32 round trip
 (about `6e-8` relative). ISS, MCMICRO, seqFISH and Steinbock use it; which
 declaration calibrates the grid stays theirs.
 
-`ome_channel_names(metadata, series=..., count=..., samples=..., context=...)`
+`ome_channel_names(metadata, series=..., count=..., samples=...)`
 returns one OME identifier per raster channel. Each OME channel is identified by
 its name when all names are nonempty and unique, otherwise by its OME ID, which
 must then be unique. OME declares an interleaved RGB image as one `Channel`
@@ -449,7 +451,7 @@ to the reader's interpretation of the same dimensions. Both `c` and `s` in
 | Added singleton with neither declared `c` nor `s` | `ome_channels` |
 | Added singleton with declared `c` or `s` | `positional` |
 
-`channel_names(raster, source, count=..., context=...)` uses that correspondence
+`channel_names(raster, source, count=...)` uses that correspondence
 and the selected raster's OME metadata and colour declaration. It checks OME
 records for `ome_channels` and `ome_samples`. A reinterpreted axis gets
 positional names without looking up OME records for another axis. Generic and

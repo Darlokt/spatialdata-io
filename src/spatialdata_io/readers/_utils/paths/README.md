@@ -114,24 +114,22 @@ entry, or a value read from metadata, uses `root.file()`,
 `root.optional_directory()`:
 
 ```python
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
 )
 
-context = ReaderErrorContext(reader="example", artifact="counts")
-root: DatasetRoot = DatasetRoot.open("dataset", context=context, path_policy="strict")
-counts: ArtifactFile = root.file("counts.h5", context=context)
+root: DatasetRoot = DatasetRoot.open("dataset", path_policy="strict")
+counts: ArtifactFile = root.file("counts.h5")
 ```
 
-Use `require_file(path, context=context)` for a standalone input. It expands
+Use `require_file(path)` for a standalone input. It expands
 `~` and returns the canonical file. Choose any suffix-dependent parser
 before validation. Use `require_directory()` for a standalone directory
 such as an archive extraction target. Neither operation applies containment.
 
 For a reader that accepts a dataset or one direct file, use
-`root, override = DatasetRoot.open_input(path, context=context, path_policy=path_policy)`.
+`root, override = DatasetRoot.open_input(path, path_policy=path_policy)`.
 A directory returns `None` for the override. A direct file makes its parent
 the root. Assign its role in the reader, then pass the override to
 `root.caller_file()`. A relative file stays relative to its parent.
@@ -155,12 +153,8 @@ For a project folder such as a mask directory, list the returned folder
 and validate each selected entry with its owner.
 
 ```python
-owner, folder = root.caller_directory(mask_directory, context=masks)
-files = {
-    entry.name: owner.file(entry, context=masks)
-    for entry in list_directory(folder, context=masks)
-    if entry.name.endswith(".tiff")
-}
+owner, folder = root.caller_directory(mask_directory)
+files = {entry.name: owner.file(entry) for entry in list_directory(folder) if entry.name.endswith(".tiff")}
 ```
 
 A relative folder keeps the project as owner. An absolute folder establishes
@@ -172,10 +166,10 @@ directory. Choose the root operation by origin. Both inherit the policy and
 reuse the validated target.
 
 ```python
-analysis = root.caller_root(vpt_directory, context=vpt)
-counts = analysis.file("cell_by_gene.csv", context=matrix)
-store = root.subroot(manifest.store, context=mosaic)
-header = store.file("zarr.json", context=mosaic)
+analysis = root.caller_root(vpt_directory)
+counts = analysis.file("cell_by_gene.csv")
+store = root.subroot(manifest.store)
+header = store.file("zarr.json")
 ```
 
 The relative VPT override must first satisfy the original dataset policy.
@@ -213,10 +207,10 @@ from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
-counts, obs, var = read_10x_h5(layout.counts_h5, context=context)
-metadata = inspect_tiff(layout.morphology, context=context)
-selection = select_level(metadata, 0, 0, context=context)
-image = read_tiff(selection, context=context)
+counts, obs, var = read_10x_h5(layout.counts_h5)
+metadata = inspect_tiff(layout.morphology)
+selection = select_level(metadata, 0, 0)
+image = read_tiff(selection, identity=identity)
 ```
 
 The markers do not change execution semantics. TIFF metadata inspection remains
@@ -253,17 +247,15 @@ from spatialdata_io.readers._utils.paths.discovery import (
 )
 
 candidate = require_unique_path(
-    (path for path in list_directory(root.path, context=layout_context) if path.name.startswith("analysis-")),
-    context=layout_context,
+    (path for path in list_directory(root.path) if path.name.startswith("analysis-")),
     search_path=root.path,
 )
-analysis_directory = root.directory(candidate, context=layout_context)
+analysis_directory = root.directory(candidate)
 ```
 
-`list_directory()` is the only way readers list a directory. It lists inside
-its own error handling, so a failure carries reader and directory context
-(since Python 3.13 `Path.iterdir()` lists eagerly, before a caller could wrap
-its iteration), returns the entries sorted by POSIX spelling, and leaves out
+Use `list_directory()` for directory listings. Scope error reporting around
+the whole call, including opening the directory. It returns entries sorted
+by POSIX spelling and leaves out
 macOS AppleDouble companions (`._<name>`) in every reader. Other hidden
 entries are listed; readers decide whether they matter. With
 `recursive=True` it walks subdirectories and raises if one cannot be listed,
@@ -272,7 +264,7 @@ hidden paths passes `enter_hidden_directories=False`: subdirectories whose
 name starts with `.` are then listed but not entered, so an unreadable cache or
 `.git` directory cannot fail its read. Hidden files are listed either way.
 
-Use `root.unique_file(candidates, context=context)` to select and validate
+Use `root.unique_file(candidates)` to select and validate
 one required file when the dataset root is the search location. Use
 `require_unique_path()` or `optional_unique_path()` to retain the logical name
 or report a more specific search location. These selectors consume the
@@ -280,25 +272,16 @@ filtered iterable once and leave kind checks to the caller. Ambiguities report e
 
 ## Errors
 
-`ReaderErrorContext` identifies the reader, semantic artifact, and optional
-already-detected format version. `ReaderFormatError` records that context plus
-the found state, expected contract, and optional path. Both are defined in the
-shared errors module because table and other non-path utilities use the same
-diagnostic contract.
+Preserve filesystem failures, including `errno`, `filename` and any
+`filename2`. For a required source absent from a search, raise
+`FileNotFoundError(errno.ENOENT, reason, str(search_path))`. State the
+missing requirement in the reason. Keep the filename in its native field.
 
-Missing and wrong-kind paths use `FileNotFoundError`, `NotADirectoryError`, or
-`IsADirectoryError` with meaningful `errno` and `filename` attributes.
-For a missing source established by the layout, use
-`raise context.missing(path, found=..., expected=...)`.
-Ambiguity, containment escape, unsupported filesystem entries, and declared
-format violations use `ReaderFormatError`. Preserved exceptions receive a note;
-converted exceptions retain their original cause.
-
-`RasterFormatError` also lives in the shared errors module but remains a
-specialized type for malformed encoded raster storage. Low-level table
-representation functions continue to use precise `TypeError` and `ValueError`
-contracts rather than wrapping programmer or array-contract failures in a
-reader-layout exception.
+Use `ReaderFormatError` for ambiguity, containment escapes and unsupported
+filesystem entries. Identify conflicting candidates in deterministic order.
+The reader selecting an artifact adds its role and any known version in an
+exception note. If a parent fails, preserve that path as well as the
+requested location when they differ.
 
 ## Performance and resources
 
