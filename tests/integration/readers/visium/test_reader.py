@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
 import imagecodecs
 import numpy as np
@@ -28,6 +28,7 @@ from spatialdata_io.readers.visium import visium
 from tests._assertions import numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
+from tests.integration._guides import run_guide
 from tests.integration.readers.visium._fixtures import (
     _gzip,
     _write_calibrated_grid,
@@ -47,11 +48,17 @@ if TYPE_CHECKING:
 
 
 def _affine_matrix(element: DataArray | DataTree | GeoDataFrame, coordinate_system: str) -> np.ndarray:
-    transformation = cast(
-        "BaseTransformation",
-        get_transformation(element, to_coordinate_system=coordinate_system),
-    )
+    """Express a model transform in the spatial axes shared by circles and images."""
+    transformation = get_transformation(element, to_coordinate_system=coordinate_system)
+    assert isinstance(transformation, BaseTransformation)
     return np.asarray(transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")))
+
+
+def _xy_transforms(element: DataArray | DataTree | GeoDataFrame) -> dict[str, np.ndarray]:
+    """Compare every spatial frame even when Zarr adds an identity channel axis."""
+    transforms = get_transformation(element, get_all=True)
+    assert isinstance(transforms, dict)
+    return {frame: _affine_matrix(element, frame) for frame in transforms}
 
 
 def _assert_table_contract(result: SpatialData) -> None:
@@ -76,6 +83,51 @@ def _assert_table_contract(result: SpatialData) -> None:
 
     assert table.uns["spatial"]["sample"]["scalefactors"]["fiducial_diameter_fullres"] == 8.0
     assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+
+
+def _check_staged_conversion(root: Path, args: list[str], expected: SpatialData, *, dataset_id: str) -> None:
+    """Compare the CLI store with Python after moving the staged dataset out of reach."""
+    # Snapshot the tiny lazy images while their source files still exist.
+    pixels = {}
+    transforms = {}
+    for key, image in expected.images.items():
+        assert isinstance(image, DataArray)
+        pixels[key] = image.to_numpy()
+        transforms[key] = _xy_transforms(image)
+    circles = expected.shapes["spot_circles"]
+    circle_transforms = _xy_transforms(circles)
+
+    output = root.with_name("out.zarr")
+    result = CliRunner().invoke(visium_command, ["-i", root.name, "-o", output.name, *args])
+    assert result.exit_code == 0, (result.output, result.exception)
+    root.rename(root.with_name("removed input"))
+
+    restored = SpatialData.read(output)
+    assert restored.attrs == expected.attrs
+    assert set(restored.coordinate_systems) == {
+        f"{dataset_id}_pixels",
+        f"{dataset_id}_hires_pixels",
+        f"{dataset_id}_lowres_pixels",
+    }
+    assert restored.shapes.keys() == expected.shapes.keys()
+    assert restored.tables.keys() == expected.tables.keys()
+    assert restored.images.keys() == pixels.keys()
+    for key, image in restored.images.items():
+        assert isinstance(image, DataArray)
+        np.testing.assert_array_equal(image.to_numpy(), pixels[key], strict=True)
+        np.testing.assert_equal(_xy_transforms(image), transforms[key])
+
+    actual = restored.shapes["spot_circles"]
+    assert actual.index.tolist() == circles.index.tolist()
+    np.testing.assert_array_equal(actual.geometry, circles.geometry)
+    np.testing.assert_array_equal(actual.radius, circles.radius)
+    np.testing.assert_equal(_xy_transforms(actual), circle_transforms)
+
+    table = restored.tables["table"]
+    assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+    assert table.obs["spot_id"].tolist() == actual.index.tolist()
+    assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)
+    assert_equal(table, expected.tables["table"], exact=True)
 
 
 class TestVisium:
@@ -155,68 +207,58 @@ class TestVisium:
         _assert_table_contract(result)
 
     @pytest.mark.cli
-    def test_staged_cli_matches_python(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("explicit", [False, True], ids=["defaults", "selected"])
+    def test_staged_cli_matches_python(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, explicit: bool
+    ) -> None:
+        """Convert both the default slide and a selection that skips a broken preview."""
         root = tmp_path / "staged input"
         root.mkdir()
-        _write_spatial(root, version="v1")
-        _write_h5(root / "matrix.h5")
-        (root / "spatial/tissue_lowres_image.png").write_bytes(b"broken")
-        (root / "original.png").write_bytes(imagecodecs.png_encode(np.zeros((8, 10), dtype=np.uint8)))
+        write_spots(root, version="v1")
         monkeypatch.chdir(tmp_path)
-        (tmp_path / "original.png").mkdir()
-        expected = visium(
-            root,
-            elements=("spots", "fullres_image", "hires_image"),
-            dataset_id="slide",
-            counts_source="matrix.h5",
-            fullres_image_file="original.png",
-        )
-        result = CliRunner().invoke(
-            visium_command,
-            [
-                "-i",
-                root.name,
-                "-o",
-                "out.zarr",
-                "--elements",
-                "hires_image",
-                "--elements",
-                "fullres_image",
-                "--elements",
-                "spots",
-                "--dataset-id",
-                "slide",
-                "--counts-source",
-                "matrix.h5",
-                "--fullres-image-file",
-                "original.png",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        restored = SpatialData.read(tmp_path / "out.zarr")
-        assert set(restored.images) == {"hires_image", "fullres_image"}
-        assert get_table_keys(restored.tables["table"]) == ("spot_circles", "region", "spot_id")
-        assert set(restored.coordinate_systems) == {"slide_pixels", "slide_hires_pixels", "slide_lowres_pixels"}
-        assert restored.attrs == expected.attrs
-        assert_equal(restored.tables["table"], expected.tables["table"], exact=True)
-        actual = restored.shapes["spot_circles"]
-        circles = expected.shapes["spot_circles"]
-        assert actual.index.tolist() == circles.index.tolist()
-        np.testing.assert_array_equal(actual.geometry, circles.geometry)
-        np.testing.assert_array_equal(actual.radius, circles.radius)
-        # Zarr can expand an XY scale with an identity channel axis.
-        for key, image in restored.images.items():
-            np.testing.assert_array_equal(image, expected.images[key])
-            np.testing.assert_array_equal(
-                _affine_matrix(image, "slide_pixels"), _affine_matrix(expected.images[key], "slide_pixels")
+
+        args = []
+        if explicit:
+            (root / "filtered_feature_bc_matrix.h5").rename(root / "matrix.h5")
+            (root / "spatial/tissue_lowres_image.png").write_bytes(b"broken")
+            original = np.arange(80, dtype=np.uint8).reshape(8, 10)
+            (root / "original.png").write_bytes(imagecodecs.png_encode(original))
+
+            # Relative overrides must ignore conflicting paths in the task directory.
+            (tmp_path / "original.png").mkdir()
+            (tmp_path / "matrix.h5").mkdir()
+            expected = visium(
+                root,
+                elements=("spots", "fullres_image", "hires_image"),
+                dataset_id="slide",
+                counts_source="matrix.h5",
+                fullres_image_file="original.png",
             )
-        (root / "spatial/tissue_hires_image.png").unlink()
+            args.extend(["--elements", "hires_image", "--elements", "fullres_image", "--elements", "spots"])
+            args.extend(["--dataset-id", "slide", "--counts-source", "matrix.h5"])
+            args.extend(["--fullres-image-file", "original.png"])
+            assert set(expected.images) == {"hires_image", "fullres_image"}
+        else:
+            expected = visium(root)
+            assert set(expected.images) == {"hires_image", "lowres_image"}
+
+        _check_staged_conversion(root, args, expected, dataset_id="slide" if explicit else "sample")
+
+    @pytest.mark.cli
+    def test_cli_missing_required_preview(self, tmp_path: Path) -> None:
+        """Report the missing preview itself and leave no partial store."""
+        _write_spatial(tmp_path, version="v1")
+        missing = tmp_path / "spatial/tissue_hires_image.png"
+        missing.unlink()
+        output = tmp_path / "missing.zarr"
+
         failed = CliRunner().invoke(
-            visium_command, ["-i", root.name, "-o", "missing.zarr", "--elements", "hires_image"]
+            visium_command, ["-i", str(tmp_path), "-o", str(output), "--elements", "hires_image"]
         )
         assert failed.exit_code != 0
         assert isinstance(failed.exception, FileNotFoundError)
-        assert not (tmp_path / "missing.zarr").exists()
+        assert failed.exception.filename == str(missing)
+        assert not output.exists()
 
     def test_store_roundtrip_preserves_public_elements(self, tmp_path: Path) -> None:
         source = tmp_path / "source"
@@ -873,3 +915,23 @@ def test_docstring_visium(tmp_path: Path, run_docstring: RunDocstring) -> None:
     root.mkdir()
     write_spots(root)
     run_docstring(visium)
+
+
+def test_guide_calibration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Manual calibration uses the caller's slide ID and leaves the saved pixel grid intact."""
+    root = tmp_path / "outs"
+    root.mkdir()
+    write_spots(root)
+    monkeypatch.chdir(tmp_path)
+    namespace: dict[str, object] = {}
+    run_guide("readers/visium.md", namespace)
+
+    slide = namespace["sdata"]
+    assert isinstance(slide, SpatialData)
+    np.testing.assert_allclose(_affine_matrix(slide.shapes["spot_circles"], "global"), np.diag([0.7, 0.7, 1]))
+    np.testing.assert_allclose(_affine_matrix(slide.images["hires_image"], "global"), np.diag([1.4, 1.4, 1]))
+    assert "spatial" not in slide.tables["table"].obsm
+
+    saved = SpatialData.read(tmp_path / "sample.zarr")
+    assert "slide_pixels" in saved.coordinate_systems
+    assert "global" not in saved.coordinate_systems

@@ -88,6 +88,20 @@ class TestRead10xH5Axes:
         assert names.tolist() == ["001", "NA"]
         assert barcodes.tolist() == ["007"]
 
+    def test_embedded_nul_in_late_barcode(self, tmp_path: Path) -> None:
+        """Check the last batch of a large axis even without an expression matrix."""
+        path = ArtifactFile(tmp_path / "axes.h5")
+        with h5py.File(path, "w") as handle:
+            handle["matrix/features/name"] = [b"Gene"]
+            barcodes = handle.create_dataset("matrix/barcodes", (300_000,), dtype="S8", fillvalue=b"spot")
+            barcodes[-1] = b"X\0Y"
+
+        with pytest.raises(ReaderFormatError, match=r"/matrix/barcodes.*embedded NUL") as caught:
+            read_10x_h5_axes(path, context=CONTEXT)
+        assert caught.value.context == CONTEXT
+        assert caught.value.path == path
+        assert path.resolve() not in _open_hdf5_sources()
+
 
 class TestRead10xH5:
     def test_missing_source_preserves_io_error_and_adds_artifact_context(self, tmp_path: Path) -> None:
@@ -108,6 +122,24 @@ class TestRead10xH5:
         assert obs["filtered_barcodes"].tolist() == [True, False, True, False]
         assert tuple(var.index) == FEATURE_NAMES
         assert tuple(var["gene_ids"]) == FEATURE_IDS
+
+    @pytest.mark.parametrize("key", ["GRCh38/genes", "matrix/features/id", "matrix/features/feature_type"])
+    def test_embedded_nul_in_feature_fields(self, tmp_path: Path, key: str) -> None:
+        """Fixed-width padding can follow an ID but cannot separate parts of it."""
+        path = ArtifactFile(tmp_path / "matrix.h5")
+        if key.startswith("GRCh38/"):
+            _write_h5_legacy(path, genomes=("GRCh38",))
+        else:
+            _write_h5_v3(path)
+        with h5py.File(path, "r+") as handle:
+            handle[key][0] = b"X\0Y"
+
+        with pytest.raises(ReaderFormatError, match=rf"/{key}.*embedded NUL") as caught:
+            read_10x_h5(path, context=CONTEXT)
+        assert caught.value.context == CONTEXT
+        assert caught.value.path == path
+        assert isinstance(caught.value.__cause__, ValueError)
+        assert path.resolve() not in _open_hdf5_sources()
 
     @pytest.mark.parametrize(
         ("key", "values", "expected"),
@@ -222,6 +254,8 @@ class TestRead10xH5:
             del handle["matrix/data"], handle["matrix/barcodes"]
             handle["matrix/data"] = np.array([2**53 - 1, 2**24 + 1, 3, 4, 5, 6], dtype=">u8")
             handle["matrix/barcodes"] = np.array(["007", "NA", "样本", "NULL"], dtype=h5py.string_dtype("utf-8"))
+            # An entirely padded vector has no UTF-8 bytes after decoding.
+            handle["matrix/features/note"] = np.zeros(4, dtype="S8")
         expression, obs, var = read_10x_h5(path, context=CONTEXT)
         table = ad.AnnData(expression, obs=obs, var=var)
         dest = tmp_path / f"table.{kind}"
@@ -233,6 +267,7 @@ class TestRead10xH5:
             restored = ad.read_zarr(dest)
         assert restored.obs_names.tolist() == ["007", "NA", "样本", "NULL"]
         assert tuple(restored.var_names) == FEATURE_NAMES
+        assert restored.var["note"].tolist() == [""] * 4
         values = restored.X
         assert isinstance(values, sparse.csr_array | sparse.csr_matrix)
         assert int(values[0, 0]) == 2**53 - 1

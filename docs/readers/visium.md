@@ -17,7 +17,8 @@ Replace `slide` with your [library identifier](#library-identity).
 ## Quick conversion
 
 Choose one method and a new output directory. Keep the input available
-until writing finishes.
+until writing finishes. You can then move the input and reopen the store
+to work with the saved images, circles and table.
 
 ::::{tab-set}
 :::{tab-item} Python
@@ -88,8 +89,11 @@ Additional HDF5 feature tags are retained in `var`. The reader reserves
 dataset with one of those exact names raises `ReaderFormatError`. Other
 unusable names get a warning and a unique spelling. For example, `probe ids`
 becomes `probe_ids_1` even on a gene matrix with no probe identifiers.
-Text tags can contain empty strings and trailing fixed-width padding.
-Embedded NUL characters raise an error because H5AD cannot store them.
+
+The HDF5 reader removes trailing NUL padding from fixed-width strings.
+Embedded NUL characters in barcodes, feature names, IDs, types or extra
+text tags raise an error because H5AD cannot store them. Extra text tags
+can contain empty strings.
 
 Integer counts retain their source precision through conversion. Duplicate
 HDF5 entries for one barcode and feature fail. Matrix Market inputs require
@@ -165,15 +169,14 @@ registration files in `spatial/`.
 
 ## Selecting elements
 
-With `elements="all"`, a count source selects the table and circles with their
-required positions. Discover previews independently, each with its required scale
-factors. Include the original only when supplied in `fullres_image_file`.
-
-Omit `elements` to read spots, available previews and any supplied original.
-With `elements="all"`, a supplied original alone is sufficient even when
-the `spatial/` directory is absent.
-An explicit sequence replaces that selection. Supply each name once.
-Missing requested products raise an error. Unselected files are skipped.
+- Omit `elements` to require spots and include available previews and any
+  supplied original.
+- Pass `elements="all"` to discover spots and previews independently. A
+  supplied original alone is sufficient even without `spatial/`. Every
+  discovered product still requires its inputs. For example, a count matrix
+  without positions raises an error even if both previews are present.
+- Pass a sequence to require exactly the named products. Supply each name
+  once. Missing requested products raise an error. Unselected files are skipped.
 
 | Product | Required inputs | Returned keys |
 | --- | --- | --- |
@@ -191,6 +194,8 @@ spots = selected.shapes["spot_circles"]
 
 For example, `elements=("hires_image",)` works without a matrix or positions.
 Use `counts_source` and `make_var_names_unique=False` only with `spots`.
+With `elements="all"`, an explicit count source must exist. Setting
+`make_var_names_unique=False` raises an error if discovery finds only images.
 If you supply `fullres_image_file` with an explicit selection, include
 `fullres_image`.
 
@@ -254,8 +259,9 @@ Anisotropic spacing would turn the pixel circles into ellipses. Space
 Ranger's estimated display diameter supplies the circle radii and OME
 supplies physical calibration. You can attach a known isotropic calibration
 to a pixel-frame dataset with `spatialdata.transformations.set_transformation`
-as shown below. This changes the image and shape transforms. The stored
-table coordinates remain unchanged.
+as shown below. The example uses `slide_pixels` because the quick conversion
+sets `dataset_id="slide"`. This changes the in-memory image and shape transforms.
+The table coordinates and the previously written store remain unchanged.
 
 ```python
 from spatialdata.transformations import Scale, get_transformation, set_transformation

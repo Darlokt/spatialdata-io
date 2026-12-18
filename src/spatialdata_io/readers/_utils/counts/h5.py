@@ -1,8 +1,9 @@
 """Read the stored CSC buffers and aligned annotations of standalone 10x HDF5 matrices.
 
-Full reads own the sparse buffers and validate additional feature tags before
+Full reads own the sparse buffers and validate feature annotations before
 reader-specific selection and column naming. An axes-only read opens just the
-feature names and barcodes. Both paths close the source before returning.
+feature names and barcodes. Both paths reject embedded NULs in the text they
+decode and close the source before returning.
 """
 
 from __future__ import annotations
@@ -65,11 +66,12 @@ def _vector(item: h5py.Group | h5py.Dataset, *, length: int | None = None) -> h5
     return item
 
 
-def _text(dataset: h5py.Dataset, *, extra_tag: bool = False) -> ExtensionArray:
+def _text(dataset: h5py.Dataset) -> ExtensionArray:
     """Decode an owned Arrow-backed string vector in bounded batches.
 
-    Extra tags may be empty but must survive H5AD storage. Readers validate
-    identifiers separately, with diagnostics specific to each matrix axis.
+    Remove only trailing fixed-width padding. H5AD variable-length strings
+    cannot store an embedded NUL. Empty strings remain valid here because
+    readers decide which fields require nonempty identifiers.
     """
     if h5py.check_string_dtype(dataset.dtype) is None:
         message = f"{dataset.name} must contain HDF5 strings"
@@ -83,13 +85,12 @@ def _text(dataset: h5py.Dataset, *, extra_tag: bool = False) -> ExtensionArray:
         if dataset.dtype.kind == "S":
             strings = pc.call_function("utf8_rtrim", [strings], options=pc.TrimOptions("\0"))
 
-        # Only trailing padding is disposable. H5AD variable-length strings
-        # cannot represent a NUL inside the decoded text.
-        if extra_tag:
-            matches = pc.call_function("match_substring", [strings], options=pc.MatchSubstringOptions("\0"))
-            if pc.call_function("any", [matches]).as_py():
-                message = f"{dataset.name} contains an embedded NUL in a feature annotation"
-                raise ValueError(message)
+        # This freshly decoded, unsliced batch owns its entire UTF-8 buffer.
+        # Only NUL encodes a zero byte, so one scan covers every string.
+        _, _, utf8 = strings.buffers()
+        if not np.frombuffer(utf8, dtype=np.uint8).all():
+            message = f"{dataset.name} contains an embedded NUL"
+            raise ValueError(message)
 
         chunks.append(strings)
 
@@ -181,7 +182,7 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
 
         dataset = _vector(item, length=length)
         if h5py.check_string_dtype(dataset.dtype) is not None:
-            fields[name] = _text(dataset, extra_tag=True)
+            fields[name] = _text(dataset)
         elif dataset.dtype.kind in "biuf":
             values = dataset[:]
             fields[name] = values if values.dtype.kind == "b" else values.astype(str)

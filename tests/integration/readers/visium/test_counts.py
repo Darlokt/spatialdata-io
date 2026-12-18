@@ -129,13 +129,16 @@ class TestCountEncodings:
 
         assert_table_roundtrip(result, tmp_path)
 
-    @pytest.mark.parametrize(("field", "value"), [("id", b""), ("name", b"A\x00B")])
-    def test_invalid_feature_identifier(self, tmp_path: Path, field: str, value: bytes) -> None:
+    @pytest.mark.parametrize(
+        ("field", "value", "problem"),
+        [("id", b"", "nonempty gene_ids"), ("name", b"A\x00B", "/matrix/features/name.*embedded NUL")],
+    )
+    def test_invalid_feature_identifier(self, tmp_path: Path, field: str, value: bytes, problem: str) -> None:
         write_spots(tmp_path)
         path = tmp_path / "filtered_feature_bc_matrix.h5"
         with h5py.File(path, "r+") as file:
             file["matrix/features/" + field][0] = value
-        with pytest.raises(ReaderFormatError, match="empty or NUL") as error:
+        with pytest.raises(ReaderFormatError, match=problem) as error:
             visium(tmp_path)
         assert error.value.path == path
 
@@ -191,6 +194,19 @@ class TestCountEncodings:
 
 
 class TestBarcodeAlignment:
+    @pytest.mark.parametrize(("member", "field"), [("features.tsv", "gene_ids"), ("barcodes.tsv", "barcodes")])
+    def test_mex_rejects_embedded_nul(self, tmp_path: Path, member: str, field: str) -> None:
+        """The TSV decoder preserves literal bytes, so Visium must check each axis."""
+        mex = tmp_path / "filtered_feature_bc_matrix"
+        _write_mex(mex, compressed=False)
+        _write_spatial(tmp_path, version="v2")
+        path = mex / member
+        path.write_bytes(path.read_bytes().replace(b"-a", b"\0a", 1))
+
+        with pytest.raises(ReaderFormatError, match=f"NUL-containing {field}") as caught:
+            visium(tmp_path, dataset_id="sample", elements=("spots",))
+        assert caught.value.path == path
+
     def test_mex_reports_feature_errors_before_duplicate_barcodes(self, tmp_path: Path) -> None:
         """Report each invalid axis at its own member, even when both are malformed."""
         mex = tmp_path / "filtered_feature_bc_matrix"

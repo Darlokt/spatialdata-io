@@ -26,7 +26,8 @@ The shared count decoders supply the original axes. Feature names can
 repeat, while count barcodes must be unique. Check the original strings
 before disambiguating symbols or repairing extra annotation names. The
 nonempty identifier rule applies only to the scientific fields. Ordinary
-text annotations may contain empty strings.
+text annotations may contain empty strings. The HDF5 decoder rejects embedded
+NULs in every text vector. Check them here for MEX and position CSV fields.
 
 References
 ----------
@@ -96,9 +97,11 @@ def classify_position_row(columns: Sequence[str], *, path: Path, context: Reader
     return "headerless"
 
 
-def _invalid_identifiers(values: pd.Index) -> bool:
-    """Check literal identifier text on a nonempty axis, independently of uniqueness."""
-    return bool(values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any())
+def _invalid_identifiers(values: pd.Index, *, check_nul: bool) -> bool:
+    """Require a nonempty axis of literal identifiers, independently of uniqueness."""
+    if values.empty or values.hasnans or (values == "").any():
+        return True
+    return check_nul and bool(values.str.contains("\0", regex=False).any())
 
 
 def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderErrorContext) -> pd.DataFrame:
@@ -113,7 +116,7 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
 
     frame = frame.set_index("barcode")
     barcodes = frame.index
-    if _invalid_identifiers(barcodes):
+    if _invalid_identifiers(barcodes, check_nul=True):
         raise context.error(
             path, found="empty or NUL-containing barcodes", expected="nonempty barcode strings without NUL"
         )
@@ -139,23 +142,26 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     return frame
 
 
-def _validate_count_field(values: pd.Index, field: str, *, path: Path, context: ReaderErrorContext) -> None:
-    """Reject missing or unstorable spot and feature identifiers before building AnnData."""
-    if values.empty or _invalid_identifiers(values):
-        raise context.error(path, found=f"empty or NUL-containing {field}", expected=f"nonempty {field} without NUL")
-
-
-def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext) -> None:
+def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, check_nul: bool) -> None:
     """Check names and declared identifiers before any repair. Multiple probes may target one gene."""
-    _validate_count_field(var.index, "feature names", path=path, context=context)
+
+    def check(field: str, values: pd.Index) -> None:
+        """Report the original field name before reading the next identifier column."""
+        if _invalid_identifiers(values, check_nul=check_nul):
+            raise context.error(
+                path, found=f"empty or NUL-containing {field}", expected=f"nonempty {field} without NUL"
+            )
+
+    check("feature names", var.index)
     for field in FEATURE_ID_COLUMNS:
         if field in var:
-            _validate_count_field(pd.Index(var[field]), field, path=path, context=context)
+            check(field, pd.Index(var[field]))
 
 
-def validate_barcodes(barcodes: pd.Index, path: Path, *, context: ReaderErrorContext) -> None:
+def validate_barcodes(barcodes: pd.Index, path: Path, *, context: ReaderErrorContext, check_nul: bool) -> None:
     """Require one distinct barcode per count row, even on an all-zero matrix."""
-    _validate_count_field(barcodes, "barcodes", path=path, context=context)
+    if _invalid_identifiers(barcodes, check_nul=check_nul):
+        raise context.error(path, found="empty or NUL-containing barcodes", expected="nonempty barcodes without NUL")
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
         raise context.error(

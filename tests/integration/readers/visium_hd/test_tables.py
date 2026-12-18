@@ -163,6 +163,19 @@ class TestCountMatrices:
 
 
 class TestProbeCounts:
+    def test_embedded_nul_in_probe_id(self, tmp_path: Path) -> None:
+        """A unique but unstorable probe ID must never become the feature index."""
+        write_bundle(tmp_path, version="3.0.0", sizes=(2,), segmented=False)
+        path = write_probe_counts(tmp_path)
+        with h5py.File(path, "r+") as handle:
+            handle["matrix/features/id"][0] = b"X\0Y"
+
+        with pytest.raises(ReaderFormatError, match=r"/matrix/features/id.*embedded NUL") as error:
+            visium_hd(tmp_path, elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
+
+        assert error.value.path == path
+        assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
+
     @pytest.mark.parametrize("values", [[b"p", b"q"], [True, False]], ids=["text", "boolean"])
     def test_extra_tag_cannot_supply_probe_ids(self, tmp_path: Path, values: list[bytes] | list[bool]) -> None:
         """Two distinct values would pass a uniqueness check even for boolean tags."""

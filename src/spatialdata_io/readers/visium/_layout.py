@@ -119,7 +119,8 @@ class SpotSource:
     @property
     def version(self) -> str | None:
         """Identify the producer when the selected matrix declares it."""
-        return self.metadata.spaceranger_version if self.metadata else None
+        metadata = self.metadata
+        return metadata.spaceranger_version if metadata else None
 
 
 @dataclass(frozen=True, slots=True)

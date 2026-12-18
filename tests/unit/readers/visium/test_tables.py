@@ -170,8 +170,9 @@ class TestAlignPositions:
                 pd.Index(["b", "missing"]),
                 role="filtered",
                 position_path=path,
+                position_context=_CONTEXT,
                 barcode_path=ArtifactFile(tmp_path / "barcodes.tsv"),
-                context=ReaderErrorContext("visium", "count matrix", "2.1.0"),
+                count_context=ReaderErrorContext("visium", "count matrix", "2.1.0"),
             )
 
         assert caught.value.path == path

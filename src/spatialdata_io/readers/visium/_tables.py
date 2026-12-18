@@ -139,23 +139,25 @@ def _read_counts(matrix: H5Counts | MtxFiles, *, context: ReaderErrorContext, ma
 
     Report malformed features before barcode errors. Only HDF5 can add
     arbitrary tags, whose repaired names must preserve the scientific fields.
+    Only MEX still needs NUL checks after decoding.
     """
-    if isinstance(matrix, H5Counts):
+    hdf5 = isinstance(matrix, H5Counts)
+    if hdf5:
         path = barcode_path = matrix.path
         counts, obs, var = read_10x_h5(path, context=context)
-        validate_features(var, path, context=context)
+        validate_features(var, path, context=context, check_nul=False)
         var.columns = sanitize_column_names(
             list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
         )
     else:
         path, barcode_path = matrix.matrix.file, matrix.barcodes.file
         counts, obs, var = read_10x_mtx(matrix, context=context)
-        validate_features(var, matrix.features.file, context=context)
+        validate_features(var, matrix.features.file, context=context, check_nul=True)
 
     if make_var_names_unique:
         var.index = make_index_unique(var.index)
 
-    validate_barcodes(obs.index, barcode_path, context=context)
+    validate_barcodes(obs.index, barcode_path, context=context, check_nul=not hdf5)
     return _Counts(counts, obs, var, path, barcode_path)
 
 
@@ -165,8 +167,9 @@ def align_positions(  # noqa: PLR0913 - Each population has its own diagnostic p
     *,
     role: MatrixRole,
     position_path: ArtifactFile,
+    position_context: ReaderErrorContext,
     barcode_path: ArtifactFile,
-    context: ReaderErrorContext,
+    count_context: ReaderErrorContext,
 ) -> pd.DataFrame:
     """Gather exactly one position per validated matrix barcode in count order.
 
@@ -174,12 +177,14 @@ def align_positions(  # noqa: PLR0913 - Each population has its own diagnostic p
     contain only in-tissue barcodes. Raw and custom matrices keep every
     matched row, including those outside tissue. A matching tissue mask
     alone cannot establish that the artifacts came from the same slide.
+    Report a missing position against the position file and an off-tissue
+    filtered barcode against the count source that selected it.
     """
     row_indexer = positions.index.get_indexer(barcodes)
     # A missing barcode gives -1, which iloc would interpret as the last row.
     missing = row_indexer < 0
     if missing.any():
-        raise ReaderErrorContext("visium", "tissue positions", context.detected_version).error(
+        raise position_context.error(
             position_path,
             found=f"count barcodes absent from tissue positions {tuple(barcodes[missing][:5])!r}",
             expected="every count barcode exactly once in the position table",
@@ -189,7 +194,7 @@ def align_positions(  # noqa: PLR0913 - Each population has its own diagnostic p
     if role == "filtered":
         outside = aligned["in_tissue"] == 0
         if outside.any():
-            raise context.error(
+            raise count_context.error(
                 barcode_path,
                 found=f"filtered barcodes outside tissue {aligned.index[outside][:5].tolist()!r} in {position_path}",
                 expected="in_tissue=1 for every filtered count barcode",
@@ -246,10 +251,12 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     full-resolution XY array for the circle centres and the table's
     pixel coordinates. The source barcode links each row to its circle.
     """
-    position_context = ReaderErrorContext("visium", "tissue positions", source.version)
+    version = source.version
+    position_context = ReaderErrorContext("visium", "tissue positions", version)
+    count_context = ReaderErrorContext("visium", "count matrix", version)
+
     positions = read_positions(source.positions, source.position_format, context=position_context)
-    context = ReaderErrorContext("visium", "count matrix", source.version)
-    counts = _read_counts(source.counts, context=context, make_var_names_unique=make_var_names_unique)
+    counts = _read_counts(source.counts, context=count_context, make_var_names_unique=make_var_names_unique)
 
     obs = counts.obs
     aligned = align_positions(
@@ -257,8 +264,9 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
         obs.index,
         role=source.role,
         position_path=source.positions,
+        position_context=position_context,
         barcode_path=counts.barcode_path,
-        context=context,
+        count_context=count_context,
     )
 
     # Assign position values in gathered order without a second index alignment.
@@ -270,8 +278,8 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     pixel_centres = aligned[list(XY_COLUMNS)].to_numpy(dtype=np.float64)
     circles = make_circles(aligned.index, pixel_centres, grid)
 
-    prepare_anndata_dataframe(obs, context=context)
-    prepare_anndata_dataframe(counts.var, context=context)
+    prepare_anndata_dataframe(obs, context=count_context)
+    prepare_anndata_dataframe(counts.var, context=count_context)
     adata = AnnData(counts.X, obs=obs, var=counts.var)
     _set_positions(adata, pixel_centres, grid, path=source.positions, context=position_context)
 
@@ -286,7 +294,7 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     table = parse_linked_table(
         adata,
         TableLinkage(regions=(CIRCLES,), region_key=REGION_KEY, instance_key=INSTANCE_KEY),
-        context=context,
+        context=count_context,
         path=counts.path,
         expected_instance_ids={CIRCLES: circles.index},
     )

@@ -328,10 +328,11 @@ annotations than HDF5. The reader reserves `gene_ids`, `probe_ids` and
 name such as `probe_ids_1` and a warning.
 
 Before feature selection, an HDF5 table read rejects extra datasets with
-those exact reserved names and text tags containing embedded NUL characters.
-This includes tags on omitted controls. Empty strings and trailing fixed-width
-padding are allowed. A transcript-only read skips these tags and reads only
-the feature names and barcodes from the matrix.
+those exact reserved names. It removes trailing fixed-width padding and
+rejects embedded NUL characters in barcodes, feature names, IDs, types and
+extra text tags, including those on omitted controls. Extra text tags can
+contain empty strings. A transcript-only read checks only the feature names
+and barcodes it reads from the matrix.
 
 Selected protein features add `long_name`, `clone` and `codeword_index` from `protein_panel.json`. The panel codeword annotation is nullable uint64, with missing values for nonprotein features; present values are nonnegative integers. If any of those columns already exists in the source, panel enrichment raises rather than overwriting it. Without panel enrichment, those source columns are retained unchanged.
 

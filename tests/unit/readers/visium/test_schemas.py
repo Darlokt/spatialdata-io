@@ -169,11 +169,11 @@ class TestValidateFeatures:
             index=["gene", "gene"],
             dtype=pd.StringDtype(storage="pyarrow"),
         )
-        validate_features(var, path, context=context)
+        validate_features(var, path, context=context, check_nul=False)
 
         var.loc["gene", "probe_ids"] = pd.NA
         with pytest.raises(ReaderFormatError, match="nonempty probe_ids") as caught:
-            validate_features(var, path, context=context)
+            validate_features(var, path, context=context, check_nul=False)
 
         assert caught.value.path == path
         assert caught.value.context is context

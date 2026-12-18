@@ -131,17 +131,20 @@ class TestExpression:
         np.testing.assert_array_equal(expression(table).toarray(), bundle.expected_expression())
         assert_table_roundtrip(result, tmp_path)
 
-    def test_invalid_annotation_precedes_feature_selection(self, tmp_path: Path) -> None:
-        """Full reads check tags on omitted controls. Transcript-only reads need just the axes."""
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
+    @pytest.mark.parametrize(
+        ("field", "kind"), [("id", "Gene Expression"), ("probe_annotation", "Negative Control Probe")]
+    )
+    def test_embedded_nul_in_feature_text(self, tmp_path: Path, field: str, kind: str) -> None:
+        """Check gene IDs and tags even on omitted controls. Transcripts need only names and barcodes."""
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0, fx.Options(metadata=False))
         path = tmp_path / "cell_feature_matrix.h5"
         with h5py.File(path, "r+") as handle:
-            control = bundle.feature_types.index("Negative Control Probe")
-            handle["matrix/features/probe_annotation"][control] = b"X\0Y"
+            handle[f"matrix/features/{field}"][bundle.feature_types.index(kind)] = b"X\0Y"
 
-        with pytest.raises(ReaderFormatError, match=r"probe_annotation.*embedded NUL") as error:
+        with pytest.raises(ReaderFormatError, match=rf"/matrix/features/{field}.*embedded NUL") as error:
             xenium(tmp_path, elements=("table",), table_target=None)
         assert error.value.path == path
+        assert error.value.context.reader == "xenium"
 
         points = xenium(tmp_path, elements=("transcripts",)).points["transcripts"]
         assert points["feature_name"].cat.categories.tolist() == list(bundle.features)

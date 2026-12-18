@@ -21,10 +21,12 @@ The reader closes every source before returning.
   `probe_ids` is absent. Readers reserve `FEATURE_ID_COLUMNS` when repairing
   other tag names.
 
-  Full reads check every additional text tag before feature selection.
-  Trailing NUL padding on fixed-width strings is removed. Empty strings are
-  valid. Embedded NULs raise a format error because H5AD cannot store them.
-  Boolean tags remain boolean and numeric tags are represented as text.
+  Both full and axes-only reads remove trailing NUL padding from fixed-width
+  strings and reject embedded NULs in every text vector they decode. H5AD
+  cannot store these characters. Full reads check identifiers, feature types
+  and extra text tags before feature selection. Readers enforce nonempty
+  identifiers where required. Empty text tags are valid. Boolean tags remain
+  boolean and numeric tags are represented as text.
 - `read_10x_mtx()` takes the three validated members in `MtxFiles`. The layout
   declares gzip compression separately for each path, using the source name
   even when path validation resolves a symlink to a differently named file.

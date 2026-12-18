@@ -2,7 +2,8 @@
 
 Repeat ``--elements`` to require individual images or the linked spot pair.
 Keep artifact paths lexical until the reader resolves them under the input
-directory, including in staged workflow tasks.
+directory, including in staged workflow tasks. Bind compression and geometry
+encoding separately so only reader options reach ``visium()``.
 """
 
 from __future__ import annotations
@@ -23,13 +24,14 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
     from spatialdata_io.readers.visium._layout import Element
 
-    class _VisiumOptions(RasterWriteOptions, ShapesWriteOptions):
-        """Selected Visium sources, raster settings and writer options."""
+    # Keep this closed type under TYPE_CHECKING. The reader accepts only
+    # these keywords, and Python before 3.15 lacks closed=True at runtime.
+    class _VisiumOptions(TypedDict, closed=True):
+        """Reader arguments after Click has normalized repeated options and paths."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
@@ -97,28 +99,14 @@ if TYPE_CHECKING:
 def visium_command(
     input_path: Path,
     output_path: Path,
+    *,
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
     **options: Unpack[_VisiumOptions],
 ) -> None:
     """Read one Visium dataset and write it to a SpatialData store."""
     # Keep top-level CLI help independent of scientific reader imports.
     from spatialdata_io.readers.visium import visium  # noqa: PLC0415, RUF100
 
-    result = visium(
-        input_path,
-        elements=options["elements"],
-        dataset_id=options["dataset_id"],
-        counts_source=options["counts_source"],
-        fullres_image_file=options["fullres_image_file"],
-        make_var_names_unique=options["make_var_names_unique"],
-        data_axes=options["data_axes"],
-        tiff_series=options["tiff_series"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = visium(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

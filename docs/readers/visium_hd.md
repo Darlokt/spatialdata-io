@@ -168,9 +168,13 @@ barcodes. `var_names` gives the feature names in source order. Duplicate names
 are made unique unless `make_var_names_unique=False`. `var` retains `gene_ids`,
 `feature_types` and other available fields such as `genome`.
 
+The count reader removes trailing NUL padding from fixed-width HDF5 strings.
+Embedded NUL characters in barcodes, feature names, gene and probe IDs,
+feature types or extra text tags raise an error before table construction.
+Extra text tags can contain empty strings.
+
 The reader rejects additional HDF5 datasets named `gene_ids`, `probe_ids`
-or `feature_types` and text tags containing embedded NUL characters.
-Empty strings and trailing fixed-width padding are allowed in text tags.
+or `feature_types`.
 Other unusable or conflicting tag names receive a unique spelling and a
 warning. A tag named `Genome` becomes `Genome_1` in cell and raw feature
 matrices. Only the original `genome` field participates in nucleus aggregation.

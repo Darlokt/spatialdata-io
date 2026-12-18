@@ -4,7 +4,11 @@ A spot product always comprises the sparse table and its barcode-indexed
 circles. The matrix determines the population. Image requests are independent
 of counts, and the original can stand alone without a scale document. When
 selected together, products share the same pixel registration and optional
-physical calibration. Dataset identity names frames and metadata only.
+physical calibration. Inspect the original before building previews or
+spots so both can use its native grid and any verified OME spacing.
+
+Counts and positions load eagerly, while image pixels remain lazy.
+Dataset identity names frames and metadata only.
 
 References
 ----------
@@ -37,17 +41,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.readers._utils.image.options import ImageOptions
-    from spatialdata_io.readers._utils.image.raster import ImageFormat
-
-
-def _check_image_dependencies(fullres_kind: ImageFormat | None, options: ImageOptions) -> None:
-    """Check TIFF selection and pyramid requests against the supplied original before I/O."""
-    if fullres_kind != "tiff" and (options.data_axes is not None or options.tiff_series is not None):
-        message = "data_axes and tiff_series require a TIFF-family fullres_image_file."
-        raise ValueError(message)
-    if fullres_kind is None and options.raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()):
-        message = "scale_factors require fullres_image_file; the hires and lowres images stay single-scale."
-        raise ValueError(message)
+    from spatialdata_io.readers.visium._layout import VisiumLayout
 
 
 def visium(  # noqa: PLR0913 - Explicit format choices.
@@ -66,10 +60,10 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
 ) -> SpatialData:
     """Read one classic Visium library from 10x Genomics Space Ranger.
 
-    Pass the Space Ranger output directory containing the count matrix and
-    ``spatial/``. The :doc:`Visium guide </readers/visium>` shows the 1.x
-    and 2.0+ position files and how to calibrate a slide. For binned and
-    segmented outputs see :func:`spatialdata_io.visium_hd`.
+    For the default selection, pass the Space Ranger output directory containing
+    the count matrix and ``spatial/``. The :doc:`Visium guide </readers/visium>`
+    shows the 1.x and 2.0+ position files and how to calibrate a slide.
+    For binned and segmented outputs see :func:`spatialdata_io.visium_hd`.
 
     Parameters
     ----------
@@ -102,7 +96,8 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     make_var_names_unique
         Append numeric suffixes to repeated feature names in ``var_names``.
         All columns retain source order and ``var["gene_ids"]`` keeps the
-        original IDs. Select individual genes after reading.
+        original IDs. Select individual genes after reading. Setting this to
+        ``False`` requires spots, including when using ``elements="all"``.
     data_axes
         Explicit TIFF source axes such as ``"CYX"``. Reassigning spatial
         axes disables physical calibration.
@@ -189,14 +184,16 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         message = "make_var_names_unique must be a boolean."
         raise TypeError(message)
 
-    explicit = selected if isinstance(selected, frozenset) else None
-    if explicit is not None and "spots" not in explicit and (counts_source is not None or not make_var_names_unique):
-        message = "counts_source and feature name options require spots."
-        raise ValueError(message)
-    if explicit is not None and ("fullres_image" in explicit) != (fullres_image_file is not None):
-        message = "Select fullres_image and supply fullres_image_file together."
-        raise ValueError(message)
+    if isinstance(selected, frozenset):
+        if "spots" not in selected and (counts_source is not None or not make_var_names_unique):
+            message = "counts_source and feature name options require spots."
+            raise ValueError(message)
+        if ("fullres_image" in selected) != (fullres_image_file is not None):
+            message = "Select fullres_image and supply fullres_image_file together."
+            raise ValueError(message)
 
+    # The caller's suffix determines which image options apply before I/O.
+    # A staged symlink can point to a file with a different suffix.
     original = fullres_kind = None
     if fullres_image_file is not None:
         fullres_kind = image_format(fullres_image_file, parameter="fullres_image_file")
@@ -205,7 +202,12 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     options = make_image_options(
         data_axes=data_axes, tiff_series=tiff_series, scale_factors=scale_factors, chunks=chunks
     )
-    _check_image_dependencies(fullres_kind, options)
+    if fullres_kind != "tiff" and (options.data_axes is not None or options.tiff_series is not None):
+        message = "data_axes and tiff_series require a TIFF-family fullres_image_file."
+        raise ValueError(message)
+    if fullres_kind is None and options.raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()):
+        message = "scale_factors require fullres_image_file; the hires and lowres images stay single-scale."
+        raise ValueError(message)
 
     layout = discover_layout(
         path,
@@ -215,25 +217,36 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         original=original,
         path_policy=path_policy,
     )
+    return _read_products(layout, options, make_var_names_unique=make_var_names_unique)
 
+
+def _read_products(layout: VisiumLayout, options: ImageOptions, *, make_var_names_unique: bool) -> SpatialData:
+    """Build the selected elements in registration order and publish the library identity.
+
+    An original can stand alone. For any Space Ranger product, share one
+    grid between the previews and the linked spot pair. Only a selected
+    HDF5 matrix can supply the producer release used in diagnostics.
+    """
     # Only discovery can reveal that a valid "all" request has images alone.
     spots = layout.spots if isinstance(layout, SpatialLayout) else None
     if spots is None and not make_var_names_unique:
         message = "Feature name options require spots."
         raise ValueError(message)
-    version = spots.version if spots else None
 
+    version = spots.version if spots else None
     images = {}
-    shapes = {}
-    tables = {}
     reference = spacing = None
     if layout.fullres_image is not None:
         images["fullres_image"], reference, spacing = read_fullres(
             layout.fullres_image, options=options, frame=pixel_frame(layout.dataset_id), version=version
         )
 
+    shapes = {}
+    tables = {}
     if isinstance(layout, SpatialLayout):
-        grid = Grid(layout.dataset_id, read_scale_factors(layout.scale_factors, version=version), spacing)
+        # Even without previews, circles need the radius and both preview transforms.
+        scales = read_scale_factors(layout.scale_factors, version=version)
+        grid = Grid(layout.dataset_id, scales, spacing)
         images.update(read_previews(layout, grid, reference=reference, raster=options.raster))
         if spots is not None:
             shapes[CIRCLES], tables["table"] = build_spots(spots, grid, make_var_names_unique=make_var_names_unique)

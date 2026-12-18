@@ -125,7 +125,12 @@ order. Never densify sparse inputs.
 | Nonnegative integer aggregation | Pass a proven upper bound on partial sums to `table.counts.count_accumulation_dtype()`. It returns float32 through 2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail. Call `finalize_count_arrays()` on related arrays together after aggregation and filtering. |
 | Imported H5AD | Read an owned, in-memory table with `table.h5ad.read_owned_h5ad(path, context=context)`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
 
-For 10x HDF5, validate scientific fields under their original names.
+For 10x HDF5, the full and axes-only decoders remove trailing fixed-width
+padding and reject embedded NULs in the strings they read. Readers still
+check required values, uniqueness and scientific meaning under the original
+field names. MEX fields retain literal text, so check for embedded NULs
+separately where required.
+
 Pass `counts.h5.FEATURE_ID_COLUMNS` and any role-specific names as
 `reserved` to `names.sanitize_column_names()` when repairing extra tags.
 The decoder rejects exact conflicts with the three matrix columns. The

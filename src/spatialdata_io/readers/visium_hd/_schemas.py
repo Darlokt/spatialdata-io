@@ -243,7 +243,11 @@ def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, 
 def validate_features(
     obs: pd.DataFrame, var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, probes: bool
 ) -> None:
-    """Check decoded matrix identity before assigning feature or probe semantics."""
+    """Check decoded matrix identity before assigning feature or probe semantics.
+
+    The HDF5 decoder has checked every text field for embedded NULs.
+    Require nonempty identifiers here and unique probe IDs for raw probes.
+    """
     if not probes and "probe_ids" in var:
         raise context.error(path, found="probe identifiers", expected="feature counts, not a probe matrix")
     for field in ("gene_ids", "feature_types"):
@@ -254,8 +258,8 @@ def validate_features(
         ("gene_ids", pd.Index(var["gene_ids"])),
         ("feature_types", pd.Index(var["feature_types"])),
     ):
-        if values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
-            raise context.error(path, found=f"invalid {field}", expected="nonempty feature identifiers without NUL")
+        if values.hasnans or (values == "").any():
+            raise context.error(path, found=f"invalid {field}", expected="nonempty feature identifiers")
     if probes:
         _validate_probe_annotations(obs, var, path, context=context)
 
