@@ -37,7 +37,7 @@ import numpy as np
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
@@ -46,6 +46,7 @@ from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff, insp
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.visium_hd._cytassist import warp_cytassist
+from spatialdata_io.readers.visium_hd._transforms import registration_source
 
 if TYPE_CHECKING:
     import dask.array as da
@@ -199,10 +200,8 @@ def _cytassist_image(
     raster = read_tiff(selection, context=context)
     pixels, channels = normalize_cyx_image(raster, None, context=context)
 
-    try:
+    with registration_source(path):
         warped, matrix = warp_cytassist(pixels, frame, source.spot_to_image, options, context=registration)
-    except ReaderFormatError as error:
-        raise registration.error(path, found=error.found, expected=error.expected) from error
     parsed = _parse(_Image(warped, channels), matrix, options)
     parsed.attrs["interpolation"] = "bilinear"
     return parsed

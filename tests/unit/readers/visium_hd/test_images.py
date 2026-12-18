@@ -368,6 +368,17 @@ class TestReadImages:
             read_images(layout, frame, scales, source, _options(), version=VERSION)
         assert error.value.context == ReaderErrorContext("visium_hd", "CytAssist image", VERSION)
 
+    def test_cytassist_warp_failure_identifies_the_selected_image(self, tmp_path: Path) -> None:
+        layout, frame, scales, source = _bundle(tmp_path)
+        # The inverse map has a horizon at column 5 inside the camera footprint.
+        transform = np.eye(3)
+        transform[2, 0] = 1 / 5
+        source = replace(source, spot_to_image=transform)
+        with pytest.raises(ReaderFormatError, match="horizon") as caught:
+            read_images(layout, frame, scales, source, _options(), version=VERSION)
+        assert any(str(source.path) in note for note in caught.value.__notes__)
+        assert caught.value.__cause__ is None
+
     def test_microscopy_without_feature_slice(self, tmp_path: Path) -> None:
         layout, frame, scales, _ = _bundle(tmp_path)
         images = read_images(replace(layout, cytassist=None), frame, scales, None, _options(), version=VERSION)

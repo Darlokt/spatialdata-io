@@ -85,7 +85,7 @@ class Header:
     """
 
     path: Path
-    context: ReaderErrorContext
+    metadata_version: str | None
     level: TiffLevelSelection
     acquisition: Acquisition
     file_uuid: str | None
@@ -98,43 +98,50 @@ class Header:
     preprocessor: str | None
     preprocessor_version: str | None
 
+    @property
+    def context(self) -> ReaderErrorContext:
+        """Identify this measurement when reporting a channel failure."""
+        return ReaderErrorContext("macsima", "channel image", self.metadata_version)
+
     def measurement(self) -> tuple[str, ImageType | None]:
         """Resolve the biological marker and type for a selected cycle."""
+        context = self.context
         profile = self.acquisition.profile
-        image_type = normalize_image_type(self.scan, context=self.context, path=self.path)
+        image_type = normalize_image_type(self.scan, context=context, path=self.path)
         if profile == "MICS cycle type":
             marker = self.reagent_name.partition("__")[0]
         else:
-            marker = _value(self.reagent, "Biomarker", self.path, self.context) or _value(
-                self.channel, "Dye", self.path, self.context
+            marker = _value(self.reagent, "Biomarker", self.path, context) or _value(
+                self.channel, "Dye", self.path, context
             )
         if not marker or not marker.strip():
-            raise self.context.error(self.path, found="no marker", expected="a reagent marker or ScanType Dye")
+            raise context.error(self.path, found="no marker", expected="a reagent marker or ScanType Dye")
         return marker, image_type
 
     def table_row(self, marker: str, image_type: ImageType | None) -> ChannelMetadata:
         """Interpret optional optical and exposure fields only for emitted rows."""
+        context = self.context
         if self.acquisition.profile == "MICS cycle type":
             suffix = self.reagent_name.partition("__")[2]
             clone = suffix if suffix.strip() else None
             exposure, unit = "Exposure time", "Exposure time unit"
         else:
-            clone = _value(self.reagent + self.channel, "Clone", self.path, self.context)
+            clone = _value(self.reagent + self.channel, "Clone", self.path, context)
             exposure, unit = "ExposureTime", "ExposureTimeUnit"
 
-        text = _value(self.channel, exposure, self.path, self.context)
+        text = _value(self.channel, exposure, self.path, context)
         return ChannelMetadata(
             marker,
             self.cycle,
             image_type or self.scan,
             self.acquisition.well,
             self.acquisition.roi_id,
-            _value(self.reagent, "Fluorochrome", self.path, self.context),
+            _value(self.reagent, "Fluorochrome", self.path, context),
             clone,
             exposure_ms(
                 text,
-                _value(self.channel, unit, self.path, self.context) if text else None,
-                context=self.context,
+                _value(self.channel, unit, self.path, context) if text else None,
+                context=context,
                 path=self.path,
             ),
         )
@@ -311,8 +318,8 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
     """Bind one local plane to its original acquisition and annotation references.
 
     Use the parsed OME values for the plane and the original XML identifiers
-    to resolve its reagent, instrument and channel annotations. Record the
-    declared metadata version in diagnostics for the selected measurement.
+    to resolve its reagent, instrument and channel annotations. Keep the
+    image metadata version separate from the instrument software version.
     """
     image = root.find("Image")
     if image is None:
@@ -320,7 +327,8 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
     maps = _maps(root, ome, path)
     fields = _fields(image, maps, path, _CONTEXT)
     version = _value(fields, "MetadataVersion", path, _CONTEXT)
-    context = ReaderErrorContext("macsima", "channel image", version.strip() if version else None)
+    metadata_version = version.strip() if version else None
+    context = ReaderErrorContext("macsima", "channel image", metadata_version)
     _local_plane(ome, level, path, context)
 
     profile, kind = _profile(fields, path, context)
@@ -332,7 +340,7 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
 
     return Header(
         path=path,
-        context=context,
+        metadata_version=metadata_version,
         level=level,
         acquisition=_identity(root, ome, profile=profile, roi=roi_id, path=path, context=context),
         file_uuid=ome.uuid,

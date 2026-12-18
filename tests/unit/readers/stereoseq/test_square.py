@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from traceback import format_exception_only
 from typing import TYPE_CHECKING, Literal
 
 import h5py
@@ -265,7 +266,9 @@ class TestReadSquareAggregation:
             group["expression"].attrs.update(attrs)
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
             read_square(inspect_square(ArtifactFile(path), (1,)))
-        assert caught.value.path == path
+        diagnostic = "".join(format_exception_only(caught.value))
+        assert str(path) in diagnostic
+        assert diagnostic.count("gef-2") == 1
 
     def test_float64_output_preserves_completed_sum_and_exon_dtype(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))

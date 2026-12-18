@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from traceback import format_exception_only
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -356,8 +357,10 @@ class TestFitSlideFrame:
             fit_slide_frame(
                 path, GRID_SHAPE, version=VERSION, microscope=h if declared else None, registration_path=feature
             )
-        assert error.value.path == (feature if declared else path)
-        assert error.value.context == ReaderErrorContext("visium_hd", "2 micrometre positions", VERSION)
+        diagnostic = "".join(format_exception_only(error.value))
+        assert VERSION in diagnostic
+        assert str(feature if declared else path) in diagnostic
+        assert str(path if declared else feature) not in diagnostic
 
     def test_one_dimensional_calibration(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
@@ -374,5 +377,6 @@ class TestFitSlideFrame:
         index = table.column_names.index("pxl_row_in_fullres")
         table = table.set_column(index, "pxl_row_in_fullres", table["pxl_col_in_fullres"])
         pq.write_table(table, path)
-        with pytest.raises(ReaderFormatError, match=r"rank|singular"):
+        with pytest.raises(ReaderFormatError, match=r"rank|singular") as caught:
             fit_slide_frame(path, GRID_SHAPE, version=VERSION)
+        assert any(str(path) in note for note in caught.value.__notes__)

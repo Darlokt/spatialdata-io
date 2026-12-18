@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from traceback import format_exception_only
 from typing import TYPE_CHECKING
 
 import h5py
@@ -28,8 +29,21 @@ class TestInspectCells:
             del data["cellBin/cellExp"]
         with pytest.raises(ReaderFormatError, match="cellExp") as caught:
             inspect_cells(path, "cells")
-        assert caught.value.context.detected_version == "gef-2"
-        assert caught.value.path == path
+        diagnostic = "".join(format_exception_only(caught.value))
+        assert "gef-2" in diagnostic
+        assert str(path) in diagnostic
+
+    def test_version_annotation_preserves_attribute_decode_failure(self, tmp_path: Path) -> None:
+        path = ArtifactFile(write_cell_gef(tmp_path / "s.cellbin.gef"))
+        with h5py.File(path, "r+") as data:
+            data.attrs["bin_type"] = b"\xff"
+
+        with pytest.raises(ReaderFormatError, match="bin_type") as caught:
+            inspect_cells(path, "cells")
+
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+        assert caught.value.__cause__.object == b"\xff"
+        assert any("gef-2" in note for note in caught.value.__notes__)
 
 
 class TestInspectSquare:

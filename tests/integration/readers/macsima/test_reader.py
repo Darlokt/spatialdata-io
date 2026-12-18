@@ -88,7 +88,7 @@ def test_nuclear_subset_keeps_all_stains_and_registered_grid(tmp_path: Path) -> 
     root = tmp_path / "run"
     specs = [
         ChannelSpec("DAPI", 3, "DAPI", file_name="a.tif"),
-        ChannelSpec("CD3", 1, "APC", file_name="z.tif"),
+        ChannelSpec("CD3", 1, "APC", file_name="z.tif", extra_annotations={"MetadataVersion": " v2 "}),
         ChannelSpec("DAPI", 1, "DAPI"),
         ChannelSpec("DAPI", 2, "DAPI", scan="B"),
         ChannelSpec("DAPI", 2, "DAPI"),
@@ -100,6 +100,8 @@ def test_nuclear_subset_keeps_all_stains_and_registered_grid(tmp_path: Path) -> 
     primary = macsima(root)
     expected = ["CD3 (1)", "CD3 (2)", "DAPI (1)", "DAPI (2)", "DAPI_background", "DAPI (3)", "DAPI (4)"]
     for current in (result, primary):
+        assert "spatialdata_io_format_version" not in current.attrs
+        assert json_object(current.attrs, "macsima", "regions", "region_001")["format_versions"] == ["v1.1", "v2"]
         image = current.images["fullres_image"]
         assert get_channel_names(image) == expected
         np.testing.assert_array_equal(
@@ -118,6 +120,7 @@ def test_nuclear_subset_keeps_all_stains_and_registered_grid(tmp_path: Path) -> 
     nuclear.loc["DAPI (1)", "marker"] = "changed"
     assert var.loc["DAPI (1)", "marker"] == "DAPI"
     alone = macsima(root, elements=["nuclei_image"])
+    assert alone.attrs["spatialdata_io_format_version"] == "v1.1"
     assert not alone.tables
     assert list(alone.images) == ["nuclei_image"]
     for chosen in (result, alone):
@@ -130,6 +133,8 @@ def test_nuclear_subset_keeps_all_stains_and_registered_grid(tmp_path: Path) -> 
     filtered.write(tmp_path / "filtered.zarr")
     shutil.rmtree(root)
     reopened = read_zarr(tmp_path / "filtered.zarr")
+    assert "spatialdata_io_format_version" not in reopened.attrs
+    assert json_object(reopened.attrs, "macsima", "regions", "region_001")["format_versions"] == ["v1.1", "v2"]
     _landmark(reopened, "nuclei_image")
     np.testing.assert_array_equal(full_resolution(reopened.images["nuclei_image"]).data.compute(), pixels[2][None])
 
@@ -242,8 +247,10 @@ def test_image_only_defers_pixels_and_ignores_exposure(tmp_path: Path) -> None:
     assert not image.tables
     assert list(image.images) == ["fullres_image"]
     path.unlink()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError) as caught:
         full_resolution(image.images["fullres_image"]).data.compute()
+    assert caught.value.filename == str(path)
+    assert any("macsima" in note and "v1.1" in note for note in caught.value.__notes__)
 
 
 def test_independent_regions_and_releases(tmp_path: Path) -> None:
@@ -260,7 +267,10 @@ def test_independent_regions_and_releases(tmp_path: Path) -> None:
     for frame in result.coordinate_systems:
         _landmark(result, f"{frame}_fullres_image", frame)
     assert "spatialdata_io_format_version" not in result.attrs
-    assert json_object(result.attrs, "macsima", "regions", "region_002")["software_versions"] == ["v8.2"]
+    assert json_object(result.attrs, "macsima", "regions", "region_001")["format_versions"] == []
+    second = json_object(result.attrs, "macsima", "regions", "region_002")
+    assert second["software_versions"] == ["v8.2"]
+    assert second["format_versions"] == ["v4"]
     with pytest.raises(ReaderFormatError, match="profile"):
         macsima(tmp_path)
 

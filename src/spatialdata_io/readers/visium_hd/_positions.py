@@ -62,6 +62,7 @@ from spatialdata_io.readers.visium_hd._transforms import (
     fit_homography,
     native_map,
     orient_frame,
+    registration_source,
 )
 
 if TYPE_CHECKING:
@@ -307,9 +308,8 @@ def _check_registration(  # noqa: PLR0913, RUF100 - Explicit native registration
             differences = apply_projective(matrix, grid, context=registration) - pixels
             error_px = np.max(np.hypot(differences[:, 0], differences[:, 1]), initial=0.0)
     except ReaderFormatError as error:
-        raise registration.error(
-            positions, found=f"{description} map has {error.found}", expected=error.expected
-        ) from error
+        error.add_note(f"Checking the {description} map against {positions}")
+        raise
     if not error_px <= MAX_PROJECTIVE_ERROR_PX:
         raise registration.error(
             positions,
@@ -341,6 +341,9 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     if min(shape) <= 1:
         raise registration.error(positions, found=f"grid {shape}", expected="a two-dimensional calibration grid")
 
+    if microscope is None or registration_path is None:
+        registration_path = positions
+
     with _open(positions, version=version) as source:
         _check_grid_size(source, positions, shape, version=version)
         selected = (
@@ -361,11 +364,6 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
                     registration_path=registration_path,
                     registration=registration,
                 )
-        except ReaderFormatError as error:
-            # Keep the feature-slice path for failures in a declared transform.
-            if error.path is not None:
-                raise
-            raise error.context.error(positions, found=error.found, expected=error.expected) from error
         except (np.linalg.LinAlgError, FloatingPointError) as error:
             raise registration.error(positions, found=str(error), expected="a finite full-rank registration") from error
 
@@ -380,7 +378,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     microscope: NDArray[np.float64] | None,
     *,
     size_um: int,
-    registration_path: ArtifactFile | None,
+    registration_path: ArtifactFile,
     registration: ReaderErrorContext,
 ) -> SlideFrame:
     """Reduce all source sites, then verify the fitted map in a projected pass.
@@ -426,21 +424,22 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
         count = total
 
     homography = microscope
-    if homography is None:
-        homography = fit_homography(np.concatenate(sample_source), np.concatenate(sample_target), context=registration)
-    path = registration_path if microscope is not None and registration_path is not None else positions
+    with registration_source(registration_path):
+        if homography is None:
+            homography = fit_homography(
+                np.concatenate(sample_source), np.concatenate(sample_target), context=registration
+            )
+        # Grid indices denote centres. The continuous slide extends half a pitch beyond them.
+        corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64) - 0.5
+        check_footprint(homography, corners, context=registration)
 
-    # Grid indices denote centres. The continuous slide extends half a pitch beyond them.
-    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64) - 0.5
-    check_footprint(homography, corners, context=registration, path=path)
     linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
     if not np.isfinite(linear).all() or np.linalg.matrix_rank(linear) < linear.shape[0]:
         raise registration.error(positions, found="singular affine fit", expected="a finite full-rank registration")
     origin = mean[2:] - linear @ mean[:2]
     rigid, affine = orient_frame(linear, origin)
 
-    maximum = 0.0
-    squared_sum = 0.0
+    maximum = squared_sum = 0.0
 
     for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=_COORDINATE_COLUMNS):
         grid, pixels = _grid(batch), _pixels(batch)
@@ -454,5 +453,6 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
 
     if not np.isfinite(squared_sum):
         raise registration.error(positions, found="nonfinite residual", expected="finite affine residuals")
-    native = native_map(homography, size_um // SPOT_PITCH_UM, registration)
+    with registration_source(registration_path):
+        native = native_map(homography, size_um // SPOT_PITCH_UM, registration)
     return SlideFrame(native, rigid, affine, maximum, float(np.sqrt(squared_sum / count)))

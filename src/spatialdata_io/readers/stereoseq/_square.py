@@ -155,7 +155,7 @@ def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> Squ
     if exon_counts is not None:
         matrices += (_aggregate_counts(exon_counts, observation_indices, indptr, len(coordinates), path),)
     completed = finalize_count_arrays(
-        matrices, context=ReaderErrorContext("stereoseq", f"square bin{stored.size} counts", source.version), path=path
+        matrices, context=ReaderErrorContext("stereoseq", f"square bin{stored.size} counts"), path=path
     )
 
     obs = pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))]))

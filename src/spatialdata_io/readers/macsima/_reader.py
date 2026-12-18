@@ -144,7 +144,7 @@ def _provenance(
         by_product[region.key(product)] = {"channels": channels}
 
     sources = [region.channels[i].source for i in emitted]
-    formats = {s.context.detected_version for s in sources}
+    formats = {s.metadata_version for s in sources}
     versions.update(formats)
     record: dict[str, JsonValue] = {
         "folder": region.name,

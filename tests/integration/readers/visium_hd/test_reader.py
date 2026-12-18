@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import shutil
+from traceback import format_exception_only
 from typing import TYPE_CHECKING, Literal
 
 import h5py
@@ -828,8 +829,10 @@ class TestRegistration:
 
         with pytest.raises(ReaderFormatError, match="declared microscope") as error:
             visium_hd(tmp_path, bin_sizes=(8,))
-        assert error.value.context == ReaderErrorContext("visium_hd", "2 micrometre positions", "3.1.2")
-        assert error.value.path == tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet"
+        diagnostic = "".join(format_exception_only(error.value))
+        assert "3.1.2" in diagnostic
+        assert str(tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet") in diagnostic
+        assert error.value.__cause__ is None
 
     def test_selected_bin_calibration_rejected_before_fitting(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, segmented=False)

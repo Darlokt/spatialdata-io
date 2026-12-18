@@ -38,12 +38,17 @@ References
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
@@ -68,12 +73,21 @@ class SlideFrame:
     rms_residual_um: float
 
 
+@contextmanager
+def registration_source(path: ArtifactFile) -> Generator[None]:
+    """Name the source of a registration failure in a path-independent transform."""
+    try:
+        yield
+    except ReaderFormatError as error:
+        error.add_note(f"While registering {path}")
+        raise
+
+
 def check_footprint(
     matrix: NDArray[np.float64],
     corners: NDArray[np.float64],
     *,
     context: ReaderErrorContext,
-    path: ArtifactFile | None = None,
 ) -> None:
     """Reject horizons between sampled sites, including the outer half-pitch.
 
@@ -84,7 +98,6 @@ def check_footprint(
         values = corners @ matrix[2, :2] + matrix[2, 2]
     if not np.isfinite(values).all() or values.min() <= 0 <= values.max():
         raise context.error(
-            path,
             found="projective horizon intersects the image or slide",
             expected="a finite continuous registration over the entire footprint",
         )

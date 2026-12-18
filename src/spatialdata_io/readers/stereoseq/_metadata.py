@@ -89,11 +89,9 @@ def open_gef(source: ArtifactFile | SquareSource | CellSource) -> Generator[tupl
         add_reader_context(error, context=ReaderErrorContext("stereoseq", "GEF", version), path=path)
         raise
     except ReaderFormatError as error:
-        if version is None or error.context.detected_version is not None:
-            raise
-        raise ReaderErrorContext("stereoseq", error.context.artifact, version).error(
-            path, found=error.found, expected=error.expected
-        ) from error
+        if version is not None:
+            error.add_note(f"GEF schema version {version}")
+        raise
 
 
 def _identity(
