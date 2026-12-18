@@ -282,6 +282,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Visium](docs/readers/visium.md), [Visium HD](docs/readers/visium_hd.md)
+  and [Xenium](docs/readers/xenium.md) now reject extra HDF5 tags named
+  `probe_ids`. Name repair keeps other tags distinct from matrix identifiers,
+  HD probe names and flags, and the genome used for nucleus aggregation.
+- Full 10x HDF5 reads now reject embedded NULs in additional text annotations
+  before feature selection, avoiding a later H5AD write failure. Trailing
+  fixed-width padding and empty annotation strings remain valid.
+
 - Curio and Stereo-seq now reject H5AD name changes that detach a categorical
   color palette or give it to another annotation. H5AD decoding errors include
   the reader and file path while preserving the original exception.

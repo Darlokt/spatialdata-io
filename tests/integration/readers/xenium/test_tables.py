@@ -20,6 +20,7 @@ from spatialdata.models import get_table_keys
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium import _transcripts, xenium
 from tests._assertions import json_object
+from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import annotations_frame, expression
 
@@ -108,6 +109,42 @@ class TestExpression:
         assert table.var["genome"].tolist() == ["Unknown"] * len(selected)
         assert table.var["probe_annotation"].tolist() == [f"panel-{i}" for i in selected]
         np.testing.assert_array_equal(table.var["is_target"], np.asarray(selected) % 2 == 0)
+
+    @pytest.mark.parametrize("panel", [False, True])
+    def test_probe_like_tag_follows_selected_features(self, tmp_path: Path, *, panel: bool) -> None:
+        """Retain the flag in matrix order with and without panel enrichment."""
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0, fx.Options(metadata=panel))
+        flags = np.arange(len(bundle.features)) % 2 == 0
+        with h5py.File(tmp_path / "cell_feature_matrix.h5", "r+") as handle:
+            handle["matrix/features/probe ids"] = flags
+
+        with pytest.warns(UserWarning, match="'probe ids' -> 'probe_ids_1'") as caught:
+            result = xenium(tmp_path, elements=("table", "cell_circles"), table_target="cell_circles")
+        assert len(caught) == 1
+        table = result.tables["table"]
+        selected = [i for i, kind in enumerate(bundle.feature_types) if kind in fx.DEFAULT_TYPES]
+        assert table.var_names.tolist() == [bundle.features[i] for i in selected]
+        assert "probe_ids" not in table.var
+        np.testing.assert_array_equal(table.var["probe_ids_1"].to_numpy(), flags[selected], strict=True)
+        assert ("gene_coverage_current" in table.var) is panel
+        assert ("codeword_index" in table.var) is panel
+        np.testing.assert_array_equal(expression(table).toarray(), bundle.expected_expression())
+        assert_table_roundtrip(result, tmp_path)
+
+    def test_invalid_annotation_precedes_feature_selection(self, tmp_path: Path) -> None:
+        """Full reads check tags on omitted controls. Transcript-only reads need just the axes."""
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
+        path = tmp_path / "cell_feature_matrix.h5"
+        with h5py.File(path, "r+") as handle:
+            control = bundle.feature_types.index("Negative Control Probe")
+            handle["matrix/features/probe_annotation"][control] = b"X\0Y"
+
+        with pytest.raises(ReaderFormatError, match=r"probe_annotation.*embedded NUL") as error:
+            xenium(tmp_path, elements=("table",), table_target=None)
+        assert error.value.path == path
+
+        points = xenium(tmp_path, elements=("transcripts",)).points["transcripts"]
+        assert points["feature_name"].cat.categories.tolist() == list(bundle.features)
 
     def test_protein_metadata(self, tmp_path: Path) -> None:
         result = xenium(fx.write_xenium_bundle(tmp_path, fx.XOA_4_0).root)

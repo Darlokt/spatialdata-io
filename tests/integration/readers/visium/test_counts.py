@@ -16,6 +16,7 @@ from spatialdata.models import get_table_keys
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium import visium
 from tests._assertions import json_object
+from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.visium._fixtures import (
     _MEX_MEMBERS,
     _write_h5,
@@ -97,8 +98,12 @@ class TestCountEncodings:
                 matrix["features/gene_id"] = np.asarray([b"a", b"b", b"c"])
                 matrix["features/genome"] = np.asarray([b"human"] * 3)
                 matrix["features/gene ids"] = np.asarray([b"tag1", b"tag2", b"tag3"])
+                matrix["features/Probe_IDs"] = [b"a", b"b", b"c"]
+                matrix["features/probe_ids_1"] = [b"x", b"y", b"z"]
                 matrix["filtered_barcodes"] = np.asarray([True, False, True])
-        with pytest.warns(UserWarning, match="gene ids") if kind == "probe" else nullcontext():
+
+        repairs = "'Probe_IDs' -> 'Probe_IDs_2', 'gene ids' -> 'gene_ids_1'"
+        with pytest.warns(UserWarning, match=repairs) if kind == "probe" else nullcontext():
             result = visium(tmp_path, counts_source=path, elements=("spots",))
         result.write(tmp_path / "spots.zarr")
         table = SpatialData.read(tmp_path / "spots.zarr").tables["table"]
@@ -113,8 +118,29 @@ class TestCountEncodings:
             assert table.var["gene_ids"].tolist() == ["a", "b", "c"]
             assert table.var["genome"].tolist() == ["human"] * 3
             assert table.var["gene_ids_1"].tolist() == ["tag1", "tag2", "tag3"]
+            assert table.var["Probe_IDs_2"].tolist() == ["a", "b", "c"]
+            assert table.var["probe_ids_1"].tolist() == ["x", "y", "z"]
         else:
             assert list(table.var) == ["gene_ids"]
+
+    @pytest.mark.parametrize("boolean", [False, True], ids=["padded-text", "boolean"])
+    def test_extra_tags_stay_annotations(self, tmp_path: Path, *, boolean: bool) -> None:
+        """A repaired tag must preserve ordinary values without creating a probe axis."""
+        write_spots(tmp_path)
+        with h5py.File(tmp_path / "filtered_feature_bc_matrix.h5", "r+") as handle:
+            values = [True, False, True] if boolean else np.array(["β".encode(), b"", b"longer"])
+            handle["matrix/features/probe ids"] = values
+
+        with pytest.warns(UserWarning, match="'probe ids' -> 'probe_ids_1'") as caught:
+            result = visium(tmp_path, elements=("spots",))
+        assert len(caught) == 1
+        table = result.tables["table"]
+        assert list(table.var) == ["gene_ids", "feature_types", "probe_ids_1"]
+        assert table.var["probe_ids_1"].tolist() == ([True, False, True] if boolean else ["β", "", "longer"])
+        if boolean:
+            assert table.var["probe_ids_1"].dtype == np.bool_
+
+        assert_table_roundtrip(result, tmp_path)
 
     @pytest.mark.parametrize(("field", "value"), [("id", b""), ("name", b"A\x00B")])
     def test_invalid_feature_identifier(self, tmp_path: Path, field: str, value: bytes) -> None:

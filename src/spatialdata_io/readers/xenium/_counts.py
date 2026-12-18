@@ -2,8 +2,9 @@
 
 The full axes also define transcript membership, regardless of which expression
 columns or table rows the caller keeps. A transcript-only request reads the
-two axes without materializing the expression matrix. For MEX archives the
-temporary extraction ends before either result leaves this module.
+two axes without reading expression or additional feature tags. Full HDF5
+reads check tags before feature selection. For MEX archives the temporary
+extraction ends before either result leaves this module.
 
 Only HDF5 carries the divisor needed to convert protein measurements to mean
 stain intensity. Gene and protein panel annotations follow matrix feature
@@ -32,7 +33,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.counts.h5 import read_10x_h5, read_10x_h5_axes
+from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5, read_10x_h5_axes
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.names import sanitize_column_names
@@ -58,7 +59,7 @@ _PROTEIN_METRIC = "MEAN_PER_CELL_STAIN"
 # var columns the reader relies on or adds by name.
 _PANEL_COLUMNS = ("long_name", "clone", "codeword_index")
 _GENE_COVERAGE_COLUMNS = ("gene_coverage_base", "gene_coverage_current")
-_VAR_COLUMNS = ("gene_ids", "feature_types", *_PANEL_COLUMNS)
+_VAR_COLUMNS = (*FEATURE_ID_COLUMNS, *_PANEL_COLUMNS)
 _MTX_MEMBERS = frozenset({"barcodes.tsv.gz", "features.tsv.gz", "matrix.mtx.gz"})
 
 
@@ -302,7 +303,8 @@ def read_counts(
 
     if gene_panel is not None and (not gene_panel.coverage or not (selected_types == _GENE_EXPRESSION).any()):
         gene_panel = None
-    # Additional HDF5 feature datasets become var columns under their stored names.
+    # Keep extra tags distinct from matrix identifiers and panel annotations,
+    # even when an identifier such as probe_ids is absent from this matrix.
     var.columns = sanitize_column_names(
         list(var.columns),
         source="xenium: the cell-feature matrix features",

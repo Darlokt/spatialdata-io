@@ -168,6 +168,13 @@ barcodes. `var_names` gives the feature names in source order. Duplicate names
 are made unique unless `make_var_names_unique=False`. `var` retains `gene_ids`,
 `feature_types` and other available fields such as `genome`.
 
+The reader rejects additional HDF5 datasets named `gene_ids`, `probe_ids`
+or `feature_types` and text tags containing embedded NUL characters.
+Empty strings and trailing fixed-width padding are allowed in text tags.
+Other unusable or conflicting tag names receive a unique spelling and a
+warning. A tag named `Genome` becomes `Genome_1` in cell and raw feature
+matrices. Only the original `genome` field participates in nucleus aggregation.
+
 Cell and nucleus polygon indexes and their linked table `instance_id` columns
 use uint32 IDs from 1 through 999999999. These equal the positive nine-digit
 ID in the canonical `cellid_<id:09d>-1` barcodes. Linked shapes follow the matrix order. Standalone nuclei retain GeoJSON order.
@@ -497,6 +504,11 @@ barcode in the matrix, including barcodes outside tissue. Its shapes or labels
 cover those same barcodes. Probe IDs are unique and index `var`. The table
 preserves `probe_ids`, `probe_name`, `gene_ids`, `gene_name`, `genome`,
 `probe_region` and the vendor's boolean `filtered_probes` annotations.
+The reader takes probe IDs from `matrix/features/id`, target gene IDs from
+`matrix/features/gene_id` and probe names from `matrix/features/name`.
+An extra `probe_name` dataset raises an error. Tags such as `Probe_Name` and
+`Filtered_Probes` receive suffixes so the original names and flags stay intact.
+
 `obs["filtered_barcodes"]` preserves the matrix's boolean barcode flags, while
 `in_tissue` comes from the positions file. Counts retain probes and barcodes
 with either flag value. Nucleus reconstruction still uses the raw 2 µm

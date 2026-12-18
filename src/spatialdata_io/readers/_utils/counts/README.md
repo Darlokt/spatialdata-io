@@ -13,6 +13,18 @@ The reader closes every source before returning.
   buffers directly. Duplicate entries, misaligned annotations and pointers that
   leave counts unreferenced are malformed. Required datasets must be stored
   inside the file. The decoder skips nested metadata groups.
+
+  In a modern matrix, `features/id` supplies `gene_ids` unless `features/gene_id`
+  is present. In that case `gene_id` supplies the target genes and `id` supplies
+  `probe_ids`. Only `features/feature_type` supplies `feature_types`. Extra
+  datasets with any of these three output names are rejected even when
+  `probe_ids` is absent. Readers reserve `FEATURE_ID_COLUMNS` when repairing
+  other tag names.
+
+  Full reads check every additional text tag before feature selection.
+  Trailing NUL padding on fixed-width strings is removed. Empty strings are
+  valid. Embedded NULs raise a format error because H5AD cannot store them.
+  Boolean tags remain boolean and numeric tags are represented as text.
 - `read_10x_mtx()` takes the three validated members in `MtxFiles`. The layout
   declares gzip compression separately for each path, using the source name
   even when path validation resolves a symlink to a differently named file.
@@ -28,7 +40,8 @@ The reader closes every source before returning.
   buffers are bounded by the source block size. The returned sparse array is eager.
 
 `read_10x_h5_axes()` and `read_10x_mtx_fields()` give Xenium transcript-only
-reads the feature vocabulary and barcodes without decoding expression.
+reads the feature vocabulary and barcodes without decoding expression or
+additional feature annotations.
 
 Import the HDF5 decoder and axes projection from `counts.h5`. Import the MEX
 decoder, field projection and its file descriptors from `counts.mtx`. Readers

@@ -4,7 +4,9 @@ A filtered feature matrix describes tissue-associated bins. Raw features
 may include background. Raw probes use probe IDs as the feature axis and
 retain both filtering flags. The matrix role follows the selected artifact.
 A raw native matrix can supply both a bin table and nucleus aggregation.
-Keep its components together until all consumers have read them.
+Keep its components together until all consumers have read them. Preserve
+the original genome column on both sides of the aggregation comparison,
+even when another tag differs only in case.
 
 References
 ----------
@@ -22,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
-from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers.visium_hd._schemas import NUCLEUS_FEATURE_COLUMNS, validate_features
@@ -45,7 +47,11 @@ class Counts:
 
 
 def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Literal["cell"] = "cell") -> Counts:
-    """Read nonempty counts with unique barcodes, indexing raw probes by their stable IDs."""
+    """Read nonempty counts with unique barcodes, indexing raw probes by their stable IDs.
+
+    Check source names and flags before repairing extra tags. Only nucleus
+    aggregation requires a genome, but its inputs can also be returned as tables.
+    """
     probe_counts = role == "raw_probe"
     context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
     counts, obs, var = read_10x_h5(path, context=context)
@@ -60,11 +66,15 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
         raise context.error(path, found="duplicate barcodes", expected="unique barcodes")
 
     validate_features(obs, var, path, context=context, probes=probe_counts)
+    reserved: tuple[str, ...] = FEATURE_ID_COLUMNS
     if probe_counts:
         var["probe_name"] = var.index
         var.index = pd.Index(var["probe_ids"].array)
+        reserved += ("probe_name", "filtered_probes")
+    elif role in {"cell", "raw"}:
+        reserved += ("genome",)
 
-    var.columns = sanitize_column_names(list(var.columns), source="visium_hd: feature annotations")
+    var.columns = sanitize_column_names(list(var.columns), source="visium_hd: feature annotations", reserved=reserved)
     return Counts(path, counts, obs, var)
 
 

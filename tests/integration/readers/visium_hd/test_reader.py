@@ -30,8 +30,10 @@ from spatialdata_io.readers.visium_hd import _metadata, _reader
 from tests._assertions import json_object, numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
+from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.visium_hd._fixtures import (
     CELL_IDS,
+    GENOMES,
     HOMOGRAPHY,
     MICRONS_PER_PIXEL,
     _write_png,
@@ -460,19 +462,67 @@ class TestNucleusCounts:
         assert_array_equal(cell_expression.toarray(), bundle.cells[[1, 0]])
 
     @pytest.mark.parametrize(
-        "artifact",
-        ["binned_outputs/square_002um/raw_feature_bc_matrix.h5", "segmented_outputs/filtered_feature_cell_matrix.h5"],
+        ("artifact", "key"),
+        [
+            ("binned_outputs/square_002um/raw_feature_bc_matrix.h5", "square_002um_table"),
+            ("segmented_outputs/filtered_feature_cell_matrix.h5", "cell_table"),
+        ],
     )
-    def test_nucleus_feature_columns_name_the_incomplete_source(self, tmp_path: Path, artifact: str) -> None:
+    def test_nucleus_feature_columns_name_the_incomplete_source(self, tmp_path: Path, artifact: str, key: str) -> None:
         write_bundle(tmp_path, sizes=(2,))
         path = tmp_path / artifact
         with h5py.File(path, "r+") as handle:
             del handle["matrix/features/genome"]
+            handle["matrix/features/Genome"] = np.asarray(GENOMES, dtype="S")
+            handle["matrix/features/probe ids"] = [True, False, True]
 
-        with pytest.raises(ReaderFormatError, match="genome") as caught:
+        # Both inputs remain usable on their own. Only aggregation needs a genome.
+        repairs = "'Genome' -> 'Genome_1', 'probe ids' -> 'probe_ids_1'"
+        with pytest.warns(UserWarning, match=repairs):
+            result = visium_hd(tmp_path, elements=("bins", "cell_table"), bin_counts="raw")
+        var = result.tables[key].var
+        assert list(var) == ["gene_ids", "feature_types", "Genome_1", "probe_ids_1"]
+        assert var["probe_ids_1"].tolist() == [True, False, True]
+
+        with (
+            pytest.warns(UserWarning, match=repairs),
+            pytest.raises(ReaderFormatError, match=r"missing feature columns.*genome") as caught,
+        ):
             visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
 
         assert caught.value.path == path
+
+    def test_nucleus_aggregation_compares_only_the_source_genome(self, tmp_path: Path) -> None:
+        """Changing an extra tag must neither block a match nor hide a genuine mismatch."""
+        bundle = write_bundle(tmp_path, sizes=(2,))
+        cells = tmp_path / "segmented_outputs/filtered_feature_cell_matrix.h5"
+        raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
+        with h5py.File(cells, "r+") as handle:
+            handle["matrix/features/Genome"] = [b"cell"] * 3
+        with h5py.File(raw, "r+") as handle:
+            handle["matrix/features/Genome"] = [b"bin"] * 3
+
+        with pytest.warns(UserWarning, match="'Genome' -> 'Genome_1'") as caught:
+            result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_counts="raw")
+        assert len(caught) == 2
+        for key, tag in (("cell_table", "cell"), ("square_002um_table", "bin")):
+            var = result.tables[key].var
+            assert var["genome"].tolist() == list(GENOMES)
+            assert var["Genome_1"].tolist() == [tag] * 3
+        counts = result.tables["nucleus_table"].X
+        assert isinstance(counts, csr_array)
+        assert_array_equal(counts.toarray(), bundle.nuclei[[1, 0]])
+        assert_table_roundtrip(result, tmp_path)
+
+        with h5py.File(raw, "r+") as handle:
+            handle["matrix/features/Genome"][:] = [b"cell"] * 3
+            handle["matrix/features/genome"][0] = b"wrong"
+        with (
+            pytest.warns(UserWarning, match="'Genome' -> 'Genome_1'"),
+            pytest.raises(ReaderFormatError, match="different feature IDs/order") as error,
+        ):
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
+        assert error.value.path == raw
 
     @pytest.mark.parametrize("field", ["id", "genome", "feature_type"])
     def test_feature_mismatch_before_geometry_drops(self, tmp_path: Path, field: str) -> None:

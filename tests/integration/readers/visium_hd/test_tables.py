@@ -16,6 +16,7 @@ from xarray import DataArray
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from tests._assertions import json_object, numeric_array
+from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.visium_hd._fixtures import (
     PROBE_COUNTS,
     PROBE_IDS,
@@ -162,6 +163,21 @@ class TestCountMatrices:
 
 
 class TestProbeCounts:
+    @pytest.mark.parametrize("values", [[b"p", b"q"], [True, False]], ids=["text", "boolean"])
+    def test_extra_tag_cannot_supply_probe_ids(self, tmp_path: Path, values: list[bytes] | list[bool]) -> None:
+        """Two distinct values would pass a uniqueness check even for boolean tags."""
+        write_bundle(tmp_path, version="3.0.0", sizes=(2,), segmented=False)
+        path = write_probe_counts(tmp_path, n_probes=2)
+        with h5py.File(path, "r+") as handle:
+            del handle["matrix/features/gene_id"]
+            handle["matrix/features/probe_ids"] = values
+
+        with pytest.raises(ReaderFormatError, match="'probe_ids' conflicts") as error:
+            visium_hd(tmp_path, elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
+
+        assert error.value.path == path
+        assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
+
     def test_native_probe_points(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
         write_probe_counts(bundle.root)
@@ -233,6 +249,31 @@ class TestProbeCounts:
             expected_grid = np.zeros((17, 17), dtype=np.uint32)
             expected_grid.flat[list(PROBE_ROWS)] = [1, 2, 3]
             assert_array_equal(labels.data.compute(), expected_grid)
+
+    def test_probe_annotations_survive_earlier_case_variants(self, tmp_path: Path) -> None:
+        """Earlier tags in HDF5 iteration order cannot displace the probe names or flags."""
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        path = write_probe_counts(tmp_path)
+        with h5py.File(path, "r+") as handle:
+            handle["matrix/features/Probe_Name"] = [b"a", b"b", b"c"]
+            handle["matrix/features/Filtered_Probes"] = [False, True, False]
+
+        repairs = "'Filtered_Probes' -> 'Filtered_Probes_1', 'Probe_Name' -> 'Probe_Name_1'"
+        with pytest.warns(UserWarning, match=repairs) as caught:
+            result = visium_hd(tmp_path, elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
+        assert len(caught) == 1
+        table = result.tables["square_002um_table"]
+        assert table.var_names.tolist() == table.var["probe_ids"].tolist() == list(PROBE_IDS)
+        assert table.var["gene_ids"].tolist() == ["gene-a", "gene-a", "gene-b"]
+        assert table.var["probe_name"].tolist() == list(PROBE_NAMES)
+        assert table.var["Probe_Name_1"].tolist() == ["a", "b", "c"]
+        assert table.var["filtered_probes"].tolist() == [True, False, True]
+        assert table.var["Filtered_Probes_1"].tolist() == [False, True, False]
+        assert table.obs["filtered_barcodes"].tolist() == [False, True, True]
+        assert isinstance(table.X, csr_array)
+        assert_array_equal(table.X.toarray(), PROBE_COUNTS)
+
+        assert_table_roundtrip(result, tmp_path)
 
     def test_raw_probe_name_annotation_collision(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, version="3.0.0", sizes=(2,), segmented=False)

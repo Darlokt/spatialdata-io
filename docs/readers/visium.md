@@ -83,9 +83,13 @@ the slide in metadata and coordinate systems.
 | `obsm["spatial_pixels"]`, `obsm["spatial"]` | Float64 XY spot centres in full-resolution pixels and, when calibrated, micrometres. The position declaration is in `uns["spatialdata_io_positions"]`. |
 | `uns["spatial"][dataset_id]` | `scalefactors` and library `metadata`, including HDF5 chemistry and software version when present. |
 
-Additional HDF5 feature tags are retained in `var`. Invalid or conflicting
-column names are repaired with a warning. For example, `gene ids` becomes
-`gene_ids_1` when `gene_ids` already holds the feature identifiers.
+Additional HDF5 feature tags are retained in `var`. The reader reserves
+`gene_ids`, `probe_ids` and `feature_types` for the matrix fields. An extra
+dataset with one of those exact names raises `ReaderFormatError`. Other
+unusable names get a warning and a unique spelling. For example, `probe ids`
+becomes `probe_ids_1` even on a gene matrix with no probe identifiers.
+Text tags can contain empty strings and trailing fixed-width padding.
+Embedded NUL characters raise an error because H5AD cannot store them.
 
 Integer counts retain their source precision through conversion. Duplicate
 HDF5 entries for one barcode and feature fail. Matrix Market inputs require

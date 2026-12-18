@@ -1,4 +1,9 @@
-"""Read the stored CSC buffers and aligned annotations of standalone 10x HDF5 matrices."""
+"""Read the stored CSC buffers and aligned annotations of standalone 10x HDF5 matrices.
+
+Full reads own the sparse buffers and validate additional feature tags before
+reader-specific selection and column naming. An axes-only read opens just the
+feature names and barcodes. Both paths close the source before returning.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
+# Reserve all three names even on matrices without separate probe IDs.
+FEATURE_ID_COLUMNS = ("gene_ids", "probe_ids", "feature_types")
 _TEXT_BATCH_SIZE = 262_144
 
 
@@ -58,8 +65,12 @@ def _vector(item: h5py.Group | h5py.Dataset, *, length: int | None = None) -> h5
     return item
 
 
-def _text(dataset: h5py.Dataset) -> ExtensionArray:
-    """Decode one HDF5 string vector into owned Arrow-backed strings in bounded batches."""
+def _text(dataset: h5py.Dataset, *, extra_tag: bool = False) -> ExtensionArray:
+    """Decode an owned Arrow-backed string vector in bounded batches.
+
+    Extra tags may be empty but must survive H5AD storage. Readers validate
+    identifiers separately, with diagnostics specific to each matrix axis.
+    """
     if h5py.check_string_dtype(dataset.dtype) is None:
         message = f"{dataset.name} must contain HDF5 strings"
         raise ValueError(message)
@@ -71,6 +82,15 @@ def _text(dataset: h5py.Dataset) -> ExtensionArray:
         strings = pa.array(dataset[start : start + _TEXT_BATCH_SIZE], type=pa.large_string())
         if dataset.dtype.kind == "S":
             strings = pc.call_function("utf8_rtrim", [strings], options=pc.TrimOptions("\0"))
+
+        # Only trailing padding is disposable. H5AD variable-length strings
+        # cannot represent a NUL inside the decoded text.
+        if extra_tag:
+            matches = pc.call_function("match_substring", [strings], options=pc.MatchSubstringOptions("\0"))
+            if pc.call_function("any", [matches]).as_py():
+                message = f"{dataset.name} contains an embedded NUL in a feature annotation"
+                raise ValueError(message)
+
         chunks.append(strings)
 
     return pd.array(pa.chunked_array(chunks, type=pa.large_string()), dtype=pd.StringDtype(storage="pyarrow"))
@@ -129,7 +149,8 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
 
     Legacy files store gene IDs separately from names. In a modern probe
     matrix, ``id`` identifies the probe and ``gene_id`` its target. Preserve
-    both columns so probes for the same gene remain distinguishable.
+    both columns so probes for the same gene remain distinguishable. An
+    additional dataset cannot supply or override either identity.
     """
     if not modern:
         return pd.DataFrame(
@@ -154,13 +175,13 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
         item = _local_item(features, name)
         if not isinstance(item, h5py.Dataset):
             continue
-        if name in fields:
+        if name in FEATURE_ID_COLUMNS:
             message = f"feature annotation {name!r} conflicts with a 10x identifier column"
             raise ValueError(message)
 
         dataset = _vector(item, length=length)
         if h5py.check_string_dtype(dataset.dtype) is not None:
-            fields[name] = _text(dataset)
+            fields[name] = _text(dataset, extra_tag=True)
         elif dataset.dtype.kind in "biuf":
             values = dataset[:]
             fields[name] = values if values.dtype.kind == "b" else values.astype(str)

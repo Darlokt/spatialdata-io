@@ -128,7 +128,6 @@ class TestRead10xH5:
             ("shape", [[4, 4]], "one-dimensional"),
             ("shape", [4], "integer feature and barcode counts"),
             ("filtered_barcodes", [0, 2, 1, 0], "boolean flags"),
-            ("features/gene_ids", [0, 1, 2, 3], "conflicts"),
         ],
     )
     def test_malformed_matrix_datasets(
@@ -144,6 +143,36 @@ class TestRead10xH5:
         with pytest.raises(ReaderFormatError, match=expected) as caught:
             read_10x_h5(path, context=CONTEXT)
         assert caught.value.path == path
+
+    @pytest.mark.parametrize(
+        ("name", "values", "problem"),
+        [
+            ("gene_ids", np.arange(4), "conflicts"),
+            ("feature_types", np.asarray(FEATURE_TYPES, dtype="S"), "conflicts"),
+            ("probe_ids", np.asarray(FEATURE_IDS, dtype="S"), "conflicts"),
+            ("probe_ids", np.array([True, False, True, False]), "conflicts"),
+            ("probe ids", np.array([b"X\0Y", b"", b"A", b"B"]), "embedded NUL"),
+            ("description", np.array([b"X\0Y", b"", b"A", b"B"]), "embedded NUL"),
+        ],
+    )
+    def test_invalid_extra_annotation(self, tmp_path: Path, name: str, values: np.ndarray, problem: str) -> None:
+        """Only full reads consume extra tags, even when a tag resembles a probe identifier."""
+        path = ArtifactFile(tmp_path / "matrix.h5")
+        _write_h5_v3(path)
+        with h5py.File(path, "r+") as handle:
+            handle[f"matrix/features/{name}"] = values
+
+        with pytest.raises(ReaderFormatError, match=problem) as caught:
+            read_10x_h5(path, context=CONTEXT)
+        assert name in caught.value.found
+        assert caught.value.path == path
+        assert caught.value.context == CONTEXT
+        assert isinstance(caught.value.__cause__, ValueError)
+        assert path.resolve() not in _open_hdf5_sources()
+
+        names, barcodes = read_10x_h5_axes(path, context=CONTEXT)
+        assert tuple(names) == FEATURE_NAMES
+        assert tuple(barcodes) == BARCODES
 
     @pytest.mark.parametrize("storage", ["external_link", "soft_link", "external_data", "virtual"])
     def test_only_reads_standalone_datasets(self, tmp_path: Path, storage: str) -> None:

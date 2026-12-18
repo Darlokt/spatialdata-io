@@ -20,10 +20,11 @@ strict quoting, so a malformed quote after the first record (which discovery
 parses strictly) may be read as a different value.
 
 The shared 10x readers preserve every feature type in source order.
-Additional HDF5 tags use the shared column naming rules. Probe matrices
-carry separate probe and gene IDs. Repeated
-barcode/feature coordinates raise for HDF5 and add for Matrix Market. Integer
-counts use float32 through 2**24 and float64 through 2**53.
+Probe matrices carry separate probe and gene IDs. Validate the original
+identifiers before repairing additional HDF5 tag names so that a tag such
+as ``probe ids`` stays an annotation on a gene matrix. Repeated barcode/feature
+coordinates raise for HDF5 and add for Matrix Market. Integer counts use
+float32 through 2**24 and float64 through 2**53.
 
 References
 ----------
@@ -45,7 +46,7 @@ from anndata import AnnData
 from anndata.utils import make_index_unique
 
 from spatialdata_io._positions import PositionDescriptions, set_position_metadata
-from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5
 from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
@@ -205,17 +206,20 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     if isinstance(matrix, H5Counts):
         path = feature_path = matrix.path
         counts, obs, var = read_10x_h5(path, context=context)
-        # HDF5 feature tags share the column namespace with gene and probe IDs.
-        var.columns = sanitize_column_names(list(var.columns), source="visium: HDF5 feature annotations")
         metadata = matrix.metadata.table_metadata()
     else:
         path, feature_path = matrix.matrix.file, matrix.features.file
         counts, obs, var = read_10x_mtx(matrix, context=context)
 
     validate_axis(var.index, "feature names", path=feature_path, context=context)
-    for field in ("gene_ids", "probe_ids", "feature_types"):
+    for field in FEATURE_ID_COLUMNS:
         if field in var:
             validate_axis(pd.Index(var[field]), field, path=feature_path, context=context)
+
+    if isinstance(matrix, H5Counts):
+        var.columns = sanitize_column_names(
+            list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
+        )
     if make_var_names_unique:
         var.index = make_index_unique(var.index)
 

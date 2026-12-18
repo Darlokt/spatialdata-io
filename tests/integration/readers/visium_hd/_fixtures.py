@@ -83,10 +83,10 @@ def write_counts(path: Path, values: NDArray[np.int32], barcodes: list[str], ver
             features.create_dataset(name, data=np.asarray(content, dtype="S32"))
 
 
-def write_probe_counts(root: Path) -> Path:
-    """Write the probe-based assay's native HDF5 layout with a subset of grid barcodes."""
+def write_probe_counts(root: Path, *, n_probes: int = 3) -> Path:
+    """Write the first n probes for a subset of native grid barcodes, retaining both filtering flags."""
     path = root / "binned_outputs/square_002um/raw_probe_bc_matrix.h5"
-    write_counts(path, PROBE_COUNTS, [barcode(2, *divmod(row, 17)) for row in PROBE_ROWS], None)
+    write_counts(path, PROBE_COUNTS[:, :n_probes], [barcode(2, *divmod(row, 17)) for row in PROBE_ROWS], None)
     with h5py.File(path, "r+") as handle:
         del handle["matrix/features"]
         features = handle.create_group("matrix/features")
@@ -99,8 +99,8 @@ def write_probe_counts(root: Path) -> Path:
             ("feature_type", ("Gene Expression",) * 3),
             ("probe_region", ("spliced", "unspliced", "none")),
         ):
-            features.create_dataset(name, data=np.asarray(content, dtype="S256"))
-        features.create_dataset("filtered_probes", data=[True, False, True])
+            features.create_dataset(name, data=np.asarray(content[:n_probes], dtype="S256"))
+        features.create_dataset("filtered_probes", data=[True, False, True][:n_probes])
         features.create_dataset("target_sets/capture", data=np.array([0, 1], dtype=np.uint32))
         handle.create_dataset("matrix/filtered_barcodes", data=[False, True, True])
     return path
