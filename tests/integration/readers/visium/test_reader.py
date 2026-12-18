@@ -825,12 +825,17 @@ def test_all_available_products(tmp_path: Path) -> None:
 
 
 def test_all_preview_only(tmp_path: Path) -> None:
-    write_spots(tmp_path)
-    (tmp_path / "filtered_feature_bc_matrix.h5").unlink()
+    """Discovery can return a preview alone, making feature options inapplicable."""
+    _write_spatial(tmp_path, version="v2")
     (tmp_path / "spatial/tissue_hires_image.png").unlink()
+
     result = visium(tmp_path, elements="all")
     assert list(result.images) == ["lowres_image"]
     assert not result.tables
+
+    with pytest.raises(ValueError, match="Feature name options require spots"):
+        visium(tmp_path, elements="all", make_var_names_unique=False)
+
     with pytest.raises(FileNotFoundError, match="missing"):
         visium(tmp_path, elements="all", fullres_image_file="missing.tif")
 
