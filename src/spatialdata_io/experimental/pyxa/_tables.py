@@ -110,10 +110,10 @@ def label_ranks(metadata_ids: pd.Index) -> NDArray[np.uint32]:
     return metadata_ids.sort_values().get_indexer(metadata_ids).astype(np.uint32) + np.uint32(1)
 
 
-def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index) -> NDArray[np.intp] | None:
-    """Return metadata row positions in count order, or ``None`` if already aligned."""
+def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index) -> slice | NDArray[np.intp]:
+    """Select metadata rows in count order, using a full slice for matching axes."""
     if metadata_ids.equals(cell_ids):
-        return None
+        return slice(None)
     order = metadata_ids.get_indexer(cell_ids)
     if len(metadata_ids) != len(cell_ids) or (order < 0).any():
         message = "Expected the same cell IDs in both artifacts. Found different count and metadata cell populations."
@@ -124,10 +124,10 @@ def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index) -> NDArray[np.intp] 
 
 def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the independent centroid target.
     expression: sparse.csr_array,
-    features: tuple[str, ...],
+    features: pd.Index,
     source_metadata: pd.DataFrame,
     *,
-    order: NDArray[np.intp] | None,
+    order: slice | NDArray[np.intp],
     studio: tuple[pd.Categorical, NDArray[np.float64]] | None,
     ranks: NDArray[np.uint32] | None,
 ) -> tuple[AnnData, dd.DataFrame]:
@@ -144,28 +144,22 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
         xyz, annotation=pd.DataFrame(index=metadata_ids), sort=False, transformations={"global": Identity()}
     )
 
-    observations = source_metadata.drop(columns=list(MICRON_COLUMNS[:2]))
-    xy = xyz[:, :2]
-    if order is not None:
-        observations = observations.iloc[order]
-        xy = xy[order]
-
+    observations = source_metadata.drop(columns=list(MICRON_COLUMNS[:2])).iloc[order]
     cell_ids = observations.index
     observations[CELL_ID] = pd.Series(cell_ids, index=cell_ids, dtype=STRING_DTYPE)
     observations["region"] = constant_categorical(CENTROIDS, len(cell_ids))
     if ranks is not None:
-        observations["label_id"] = ranks if order is None else ranks[order]
-    obsm = {"spatial": xy}
+        observations["label_id"] = ranks[order]
+    obsm = {"spatial": xyz[order, :2]}
     if studio is not None:
         observations["Cluster"], obsm["X_umap"] = studio
 
     table = AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(observations),
-        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(features))),
+        var=prepare_anndata_dataframe(pd.DataFrame(index=features)),
+        obsm=obsm,
     )
-    for name, coordinates in obsm.items():
-        table.obsm[name] = coordinates
 
     description: FixedFrame = {
         "axes": ["x", "y"],

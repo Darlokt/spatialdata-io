@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from spatialdata.models import Image3DModel
 
-from spatialdata_io.experimental.pyxa._metadata import MOSAIC_CONTEXT
+from spatialdata_io.experimental.pyxa._layout import MOSAIC_CONTEXT
 from spatialdata_io.readers._utils.image.zarr import read_zarr
 
 if TYPE_CHECKING:

@@ -62,7 +62,11 @@ class TestPyxa:
         assert all("segmentation_geometries" not in note for note in caught.value.__notes__)
 
     def test_minimal_export(self, tmp_path: Path) -> None:
-        data = pyxa(write_export(tmp_path, complete=False))
+        root = write_export(tmp_path, complete=False)
+        metadata = root / "cell_metadata_v1.csv"
+        header, ten, seven, two = metadata.read_text().splitlines()
+        metadata.write_text(f"{header}\n{seven}\n{two}\n{ten}\n")
+        data = pyxa(root)
         assert list(data.points) == ["cell_centroids"]
         assert list(data.tables) == ["table"]
         assert not data.images
@@ -74,12 +78,17 @@ class TestPyxa:
         assert table.X.dtype == np.float32
         assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
         assert get_table_keys(table) == ("cell_centroids", "region", "cell_id")
+        np.testing.assert_array_equal(table.obsm["spatial"], [[1, 1], [1, 2], [3, 1]])
+        assert data.points["cell_centroids"].compute().index.tolist() == table.obs_names.tolist()
         np.testing.assert_array_equal(table.X.indptr, [0, 2, 2, 3])
         np.testing.assert_array_equal(table.X.indices, [0, 2, 1])
         np.testing.assert_array_equal(table.X.data, [2, 1, 1])
 
     def test_registered_query_and_round_trip(self, tmp_path: Path) -> None:
         root = write_export(tmp_path / "source")
+        # Expression and the transcript vocabulary share the panel, including unobserved features.
+        counts = root / "cell_by_gene_v1.csv"
+        counts.write_text("GeneB,cell_id,Blank1,GeneA,unused\n2,cell_007,0,1,0\n0,cell_2,0,0,0\n0,cell_10,1,0,0\n")
         executed = []
         with Callback(pretask=lambda key, *_: executed.append(key)):
             data = pyxa(
@@ -96,7 +105,9 @@ class TestPyxa:
             assert obj.attrs["spatialdata_io_format_version"] == "v1"
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
-            assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA"]
+            assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA", "unused"]
+            assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)
+            np.testing.assert_array_equal(table.X.indices, [0, 2, 1])
             assert table.obs["Cluster"].cat.categories.tolist() == ["007", "7"]
             assert isinstance(table.obs, pd.DataFrame)
             assert pd.isna(table.obs.loc["cell_2", "Cluster"])
@@ -112,6 +123,7 @@ class TestPyxa:
             assert len(multipart.geoms) == 2
             assert len(multipart.geoms[0].interiors) == 1
             points = obj.points["transcripts"].compute()
+            assert points["Gene"].cat.categories.tolist() == table.var_names.tolist()
             assert points["assigned"].tolist() == [True, True, True, True, False]
             assert points["cell_id"].tolist() == ["cell_007", "cell_007", "cell_007", "cell_10", "Region_-1"]
             image = obj.images["mosaic_image"]
@@ -178,10 +190,14 @@ class TestPyxa:
         frame = data.points["transcripts"].compute()
         assert frame["Gene"].cat.categories.tolist() == ["GeneB", "Blank1", "GeneA", "unused"]
         assert frame["cell_id"].tolist() == ["007", "007", "007", "NA", "Region_-1"]
-        for rows, reason in [("NA\n008\n", "different count"), ("", "no cell metadata")]:
-            metadata.write_text("cell_id\n" + rows)
-            with pytest.raises(ReaderFormatError, match=reason):
-                pyxa(root, elements=["transcripts"])
+        metadata.write_text("cell_id\nNA\n008\n")
+        with pytest.raises(ReaderFormatError, match="different count") as caught:
+            pyxa(root, elements=["transcripts"])
+        for path in (counts, metadata):
+            assert sum(str(path) in note for note in caught.value.__notes__) == 1
+        metadata.write_text("cell_id\n")
+        with pytest.raises(ReaderFormatError, match="no cell metadata"):
+            pyxa(root, elements=["transcripts"])
 
     def test_reserved_transcript_vocabulary(self, tmp_path: Path) -> None:
         root = write_export(tmp_path)
@@ -236,6 +252,8 @@ def test_all_segmentation_without_mosaic(tmp_path: Path) -> None:
 
 def test_all_image_only(tmp_path: Path) -> None:
     write_mosaic(tmp_path / "mosaic_3d.ome.zarr")
+    with pytest.raises(ValueError, match="label_level"):
+        pyxa(tmp_path, elements="all", label_level=0)
     result = pyxa(tmp_path, elements="all")
     assert [key for _, key, _ in result.gen_elements()] == ["mosaic_image"]
 
@@ -253,3 +271,33 @@ def test_docstring_pyxa(tmp_path: Path, run_docstring: RunDocstring) -> None:
     write_export(tmp_path / "region")
     with pytest.warns(UserWarning, match="missing mosaic units"):
         run_docstring(pyxa)
+
+
+def test_all_requires_products_for_explicit_options(tmp_path: Path) -> None:
+    root = write_export(tmp_path, complete=False)
+    with pytest.raises(ValueError, match="mosaic"):
+        pyxa(root, elements="all", image_level=0)
+    with pytest.raises(ValueError, match="mosaic"):
+        pyxa(root, elements="all", chunks=2)
+    with pytest.raises(ValueError, match="mosaic"):
+        pyxa(root, elements="all", scale_factors=())
+    with pytest.raises(ValueError, match="segmentation"):
+        pyxa(root, elements="all", invalid_geometries="drop")
+    with pytest.raises(FileNotFoundError) as caught:
+        pyxa(root, elements="all", analysis=True)
+    assert caught.value.filename == str(root / "pyxa_studio_v1.csv")
+
+
+def test_all_requires_count_panel_for_present_transcripts(tmp_path: Path) -> None:
+    root = write_export(tmp_path)
+    counts = root / "cell_by_gene_v1.csv"
+    counts.unlink()
+    with pytest.raises(FileNotFoundError) as caught:
+        pyxa(root, elements="all")
+    assert caught.value.filename == str(counts)
+
+
+def test_all_metadata_alone_has_no_product(tmp_path: Path) -> None:
+    (tmp_path / "cell_metadata_v1.csv").touch()
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        pyxa(tmp_path, elements="all")

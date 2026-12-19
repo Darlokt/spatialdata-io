@@ -68,7 +68,7 @@ class TestReadCells:
         assert matrix is not None
         table, centroids = build_cells(
             matrix,
-            ("GeneB", "Blank1", "GeneA"),
+            pd.Index(["GeneB", "Blank1", "GeneA"]),
             frame,
             order=align_cells(frame.index, ids),
             studio=None,

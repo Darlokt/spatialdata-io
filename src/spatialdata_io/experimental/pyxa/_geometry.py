@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
+    from spatialdata_io.experimental.pyxa._layout import SegmentationSource
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -71,7 +72,6 @@ _PARQUET_BUFFER_BYTES = 256 * 1024
 _PLANE_DIMENSIONS = 2
 _INVALID_ID_EXAMPLES = 10
 _MAX_GEO_METADATA_BYTES = 1 << 20
-_ANNOTATIONS = ("cell_id", "ZIndex", "Border", "FOV", "ROI")
 # GeoParquet 1.x guarantees forward compatibility for recognized encodings.
 _GEOPARQUET_VERSION = re.compile(r"1\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
@@ -209,6 +209,7 @@ def _plane_frame(
     frame = pa.Table.from_batches(annotations).to_pandas(types_mapper=pd.ArrowDtype, ignore_metadata=True)
     if not retained.all():
         frame = frame.loc[retained]
+        geometry = geometry[retained]
 
     if calibration.z is not None:
         with np.errstate(over="ignore"):
@@ -218,7 +219,7 @@ def _plane_frame(
             raise ReaderFormatError(message)
         frame["Z_um"] = pd.Series(z_um, index=frame.index, dtype=pd.ArrowDtype(pa.float64()))
 
-    return gpd.GeoDataFrame(frame, geometry=geometry if len(frame) == len(geometry) else geometry[retained])
+    return gpd.GeoDataFrame(frame, geometry=geometry)
 
 
 @dataclass(slots=True)
@@ -233,18 +234,18 @@ class _Planes:
     codes: NDArray[np.intp]
     slabs: NDArray[np.int64]
     geometry: NDArray[np.object_] | None
-    annotations: list[pa.RecordBatch]
+    annotations: list[pa.RecordBatch] | None
     offset: int = 0
 
-    def append(self, batch: BoundaryBatch, *, planes: bool) -> None:
+    def append(self, batch: BoundaryBatch) -> None:
         """Preserve source ordinals across row groups and Arrow batches."""
         stop = self.offset + len(batch.codes)
         self.codes[self.offset : stop] = batch.codes
         self.slabs[self.offset : stop] = batch.planes
         if self.geometry is not None:
             self.geometry[self.offset : stop] = batch.geometry
-        if planes:
-            self.annotations.append(batch.record.select(_ANNOTATIONS))
+        if self.annotations is not None:
+            self.annotations.append(batch.record.drop_columns(["geometry"]))
         self.offset = stop
 
 
@@ -273,7 +274,7 @@ def _memory_shapes(
 
     transforms = calibration.xy_transformations()
     shapes = {}
-    if data.annotations:
+    if data.annotations is not None:
         frame = _plane_frame(data.annotations, data.geometry, retained, calibration)
         shapes["cell_boundaries"] = ShapesModel.parse(frame, transformations=transforms)
     if footprints:
@@ -284,13 +285,11 @@ def _memory_shapes(
     return shapes
 
 
-def read_segmentation(  # noqa: PLR0913 - three independent products share one projected source scan.
-    path: ArtifactFile,
+def read_segmentation(
+    source: SegmentationSource,
     *,
     cell_ids: pd.Index,
     calibration: SegmentationCalibration,
-    planes: bool,
-    footprints: bool,
     policy: InvalidGeometryPolicy,
     label_tiles: LabelTileBuilder | None = None,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_]]:
@@ -309,15 +308,15 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
     excluded = np.zeros(len(cell_ids), dtype=bool)
 
     with ExitStack() as scratch:
-        with open_boundary_batches(path, include_annotations=planes) as (rows, records):
-            if footprints and not planes and _footprints.needs_staging(rows, path):
+        with open_boundary_batches(source.path, include_annotations=source.planes) as (rows, records):
+            if source.footprints and not source.planes and _footprints.needs_staging(rows, source.path):
                 data = scratch.enter_context(_footprints.stage_planes())
             else:
                 data = _Planes(
                     np.empty(rows, dtype=np.intp),
                     np.empty(rows, dtype=np.int64),
-                    np.empty(rows, dtype=object) if planes or footprints else None,
-                    [],
+                    np.empty(rows, dtype=object) if source.planes or source.footprints else None,
+                    [] if source.planes else None,
                 )
 
             for record in records:
@@ -335,14 +334,14 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
                     label_tiles.add(batch.codes, batch.planes, batch.geometry, record.column("geometry"), excluded)
 
                 if isinstance(data, _Planes):
-                    data.append(batch, planes=planes)
+                    data.append(batch)
                 else:
                     _footprints.stage_batch(data, batch.codes, batch.planes, batch.wkb)
 
         if policy == "raise":
             raise_invalid_geometries(excluded, cell_ids)
         if isinstance(data, _Planes):
-            return _memory_shapes(data, cell_ids, excluded, calibration, footprints=footprints), excluded
+            return _memory_shapes(data, cell_ids, excluded, calibration, footprints=source.footprints), excluded
 
         duplicate = _footprints.index_planes(data)
         if duplicate is not None:

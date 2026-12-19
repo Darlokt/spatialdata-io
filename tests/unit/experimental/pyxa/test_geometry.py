@@ -14,6 +14,7 @@ from numpy.testing import assert_array_equal
 from spatialdata.transformations import Identity, Scale, get_transformation
 
 from spatialdata_io.experimental.pyxa._geometry import read_segmentation
+from spatialdata_io.experimental.pyxa._layout import SegmentationSource
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.experimental.pyxa._fixtures import write_planes
@@ -21,12 +22,26 @@ from tests.integration.experimental.pyxa._fixtures import write_planes
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import geopandas as gpd
     from pytest_mock import MockerFixture
+
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 _CALIBRATED = SegmentationCalibration(0.25, 0.5, 2.0)
 _BOWTIE = shapely.Polygon([(0, 0), (1, 1), (0, 1), (1, 0), (0, 0)])
 _VALID = shapely.box(3, 0, 4, 1)
+
+
+def _read_plane(path: ArtifactFile) -> gpd.GeoDataFrame:
+    """Read the single-cell outline used to exercise GeoParquet declarations."""
+    shapes, _ = read_segmentation(
+        SegmentationSource(path, planes=True, footprints=False),
+        cell_ids=pd.Index(["a"]),
+        calibration=_CALIBRATED,
+        policy="keep",
+    )
+    return shapes["cell_boundaries"]
 
 
 class TestReadBoundaries:
@@ -38,11 +53,9 @@ class TestReadBoundaries:
         multi = shapely.MultiPolygon([ring, shapely.box(6, 0, 7, 1)])
         path = write_planes(tmp_path / "geometry.parquet", [("007", -2, multi), ("7", -2, _VALID), ("007", 0, _VALID)])
         result, _ = read_segmentation(
-            path,
+            SegmentationSource(path, planes=True, footprints=True),
             cell_ids=pd.Index(["7", "007", "unrepresented"], name="cell_id"),
             calibration=_CALIBRATED,
-            planes=True,
-            footprints=True,
             policy="keep",
         )
         planes = result["cell_boundaries"]
@@ -64,11 +77,9 @@ class TestReadBoundaries:
     def test_degenerate_calibration_leaves_native_coordinates(self, tmp_path: Path) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
         result, _ = read_segmentation(
-            path,
+            SegmentationSource(path, planes=True, footprints=False),
             cell_ids=pd.Index(["a"]),
             calibration=SegmentationCalibration(0.25, None, None),
-            planes=True,
-            footprints=False,
             policy="raise",
         )
         planes = result["cell_boundaries"]
@@ -79,11 +90,11 @@ class TestReadBoundaries:
     def test_drop_removes_every_plane_for_invalid_cell(self, tmp_path: Path) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("b", 0, _VALID), ("a", 1, _BOWTIE)])
         kwargs = {"cell_ids": pd.Index(["a", "b"]), "calibration": _CALIBRATED}
-        kept, _ = read_segmentation(path, **kwargs, planes=True, footprints=False, policy="keep")
+        kept, _ = read_segmentation(SegmentationSource(path, planes=True, footprints=False), **kwargs, policy="keep")
         assert shapely.to_wkb(kept["cell_boundaries"].geometry.iloc[2]) == shapely.to_wkb(_BOWTIE)
         with pytest.raises(ReaderFormatError, match=r"invalid geometries .*'a'"):
-            read_segmentation(path, **kwargs, planes=True, footprints=False, policy="raise")
-        dropped, _ = read_segmentation(path, **kwargs, planes=True, footprints=True, policy="drop")
+            read_segmentation(SegmentationSource(path, planes=True, footprints=False), **kwargs, policy="raise")
+        dropped, _ = read_segmentation(SegmentationSource(path, planes=True, footprints=True), **kwargs, policy="drop")
         assert dropped["cell_boundaries"].index.tolist() == [1]
         assert dropped["cell_boundaries"]["cell_id"].tolist() == ["b"]
         assert dropped["cell_footprints"].index.tolist() == ["b"]
@@ -92,11 +103,9 @@ class TestReadBoundaries:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _BOWTIE)])
         with pytest.raises(ReaderFormatError, match="no retained source planes"):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=True),
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
-                planes=True,
-                footprints=True,
                 policy="drop",
             )
 
@@ -105,11 +114,9 @@ class TestReadBoundaries:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("b", 0, _VALID), ("a", 0, _VALID)])
         with pytest.raises(ReaderFormatError, match=r"duplicate .*\('a', 0\)"):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=False),
                 cell_ids=pd.Index(["a", "b"]),
                 calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
                 policy="keep",
             )
 
@@ -118,11 +125,9 @@ class TestReadBoundaries:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("007", 1, _VALID)])
         with pytest.raises(ReaderFormatError, match="unknown segmentation cell ID '007'"):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=False),
                 cell_ids=pd.Index(["a", "7"]),
                 calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
                 policy="keep",
             )
 
@@ -142,11 +147,9 @@ class TestReadBoundaries:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, geometry)])
         with pytest.raises(ReaderFormatError, match=error):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=True),
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
-                planes=True,
-                footprints=True,
                 policy="drop",
             )
 
@@ -161,14 +164,7 @@ class TestReadBoundaries:
         data = pq.read_table(path)
         pq.write_table(data.replace_schema_metadata({b"geo": metadata} if metadata is not None else None), path)
         with pytest.raises(ReaderFormatError, match=error):
-            read_segmentation(
-                path,
-                cell_ids=pd.Index(["a"]),
-                calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
-                policy="keep",
-            )
+            _read_plane(path)
 
     @pytest.mark.parametrize(("version", "accepted"), [("1.1.0", True), ("2.0.0", False), ("1.x", False)])
     def test_geoparquet_version_family(self, tmp_path: Path, version: str, *, accepted: bool) -> None:
@@ -178,25 +174,11 @@ class TestReadBoundaries:
         geo["version"] = version
         pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
         if accepted:
-            result, _ = read_segmentation(
-                path,
-                cell_ids=pd.Index(["a"]),
-                calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
-                policy="keep",
-            )
-            assert result["cell_boundaries"].geometry.iloc[0].equals_exact(_VALID, 0)
+            planes = _read_plane(path)
+            assert planes.geometry.iloc[0].equals_exact(_VALID, 0)
         else:
             with pytest.raises(ReaderFormatError, match="GeoParquet"):
-                read_segmentation(
-                    path,
-                    cell_ids=pd.Index(["a"]),
-                    calibration=_CALIBRATED,
-                    planes=True,
-                    footprints=False,
-                    policy="keep",
-                )
+                _read_plane(path)
 
     @pytest.mark.parametrize("edges", ["planar", "spherical"])
     def test_explicit_geoparquet_edges(self, tmp_path: Path, edges: str) -> None:
@@ -207,34 +189,18 @@ class TestReadBoundaries:
         pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
         if edges == "spherical":
             with pytest.raises(ReaderFormatError, match=r"planar edges.*edges 'spherical'"):
-                read_segmentation(
-                    path,
-                    cell_ids=pd.Index(["a"]),
-                    calibration=_CALIBRATED,
-                    planes=True,
-                    footprints=False,
-                    policy="keep",
-                )
+                _read_plane(path)
         else:
-            shapes, _ = read_segmentation(
-                path,
-                cell_ids=pd.Index(["a"]),
-                calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
-                policy="keep",
-            )
-            assert shapes["cell_boundaries"].geometry.iloc[0].equals(_VALID)
+            planes = _read_plane(path)
+            assert planes.geometry.iloc[0].equals(_VALID)
 
     def test_plane_calibration_overflow_has_context(self, tmp_path: Path) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 10, _VALID)])
         with pytest.raises(ReaderFormatError, match="overflowed Z plane centres"):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=False),
                 cell_ids=pd.Index(["a"]),
                 calibration=SegmentationCalibration(1.0, 1.0, 1e308),
-                planes=True,
-                footprints=False,
                 policy="keep",
             )
 
@@ -246,11 +212,9 @@ class TestReadBoundaries:
         ids = pd.Index(["Region_10", "Region_2"])
         with pytest.raises(ReaderFormatError, match="malformed WKB"):
             read_segmentation(
-                path,
+                SegmentationSource(path, planes=True, footprints=False),
                 cell_ids=ids,
                 calibration=_CALIBRATED,
-                planes=True,
-                footprints=False,
                 policy="keep",
             )
 
@@ -258,6 +222,9 @@ class TestReadBoundaries:
 
         write_planes(path, [("Region_2", -1, _VALID)])
         shapes, _ = read_segmentation(
-            path, cell_ids=ids, calibration=_CALIBRATED, planes=True, footprints=False, policy="keep"
+            SegmentationSource(path, planes=True, footprints=False),
+            cell_ids=ids,
+            calibration=_CALIBRATED,
+            policy="keep",
         )
         assert shapes["cell_boundaries"]["cell_id"].tolist() == ["Region_2"]

@@ -19,6 +19,7 @@ from xarray import DataArray
 
 from spatialdata_io.experimental.pyxa import _geometry, _labels
 from spatialdata_io.experimental.pyxa._labels import _Tile, label_candidates, make_labels
+from spatialdata_io.experimental.pyxa._layout import SegmentationSource
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
@@ -43,11 +44,9 @@ def _label_array(path: ArtifactFile, grid: MosaicGrid, *, policy: InvalidGeometr
     """Read only the native label volume and verify its single-element contract."""
     builder = label_candidates(grid, _CALIBRATION.zyx_scale(), np.array([1, 2, 3], dtype=np.uint32))
     shapes, excluded = _geometry.read_segmentation(
-        path,
+        SegmentationSource(path, planes=False, footprints=False),
         cell_ids=_CELL_IDS,
         calibration=_CALIBRATION,
-        planes=False,
-        footprints=False,
         policy=policy,
         label_tiles=builder,
     )

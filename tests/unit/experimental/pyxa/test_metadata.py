@@ -139,6 +139,7 @@ class TestInspectMosaic:
             ("multi_transform", "additional multiscale"),
             ("escaping_key", "relative array key"),
             ("axis", "t,c,z,y,x"),
+            ("missing_axis", "t,c,z,y,x"),
             ("no_image", "missing level"),
             ("wrong_profile", "NGFF 0.5"),
             ("multi_record", "one multiscale record"),
@@ -161,6 +162,8 @@ class TestInspectMosaic:
             level["path"] = "../foreign"
         elif selection == "axis":
             ms["axes"][3]["name"] = "x"
+        elif selection == "missing_axis":
+            ms["axes"].pop()
         elif selection == "no_image":
             ms["datasets"] = []
         elif selection == "multi_record":

@@ -22,20 +22,28 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
+import pandas as pd
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
+from spatialdata_io.experimental.pyxa import _tables
 from spatialdata_io.experimental.pyxa._counts import read_counts
 from spatialdata_io.experimental.pyxa._geometry import read_segmentation
 from spatialdata_io.experimental.pyxa._images import read_image
 from spatialdata_io.experimental.pyxa._labels import label_candidates, make_labels
-from spatialdata_io.experimental.pyxa._layout import SEGMENTATION, Element, FullCounts, RnaRegion, discover_layout
-from spatialdata_io.experimental.pyxa._metadata import MOSAIC_CONTEXT, MosaicGrids, inspect_mosaic
-from spatialdata_io.experimental.pyxa._tables import align_cells, build_cells, label_ranks, read_metadata, read_studio
+from spatialdata_io.experimental.pyxa._layout import (
+    MOSAIC_CONTEXT,
+    SEGMENTATION,
+    Element,
+    FullCounts,
+    RnaRegion,
+    discover_layout,
+)
+from spatialdata_io.experimental.pyxa._metadata import MosaicGrids, inspect_mosaic
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.experimental.pyxa._transforms import calibrate
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -44,46 +52,43 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     import dask.dataframe as dd
-    import geopandas as gpd
+    import numpy as np
     from anndata import AnnData
-    from xarray import DataArray, DataTree
+    from numpy.typing import NDArray
 
     from spatialdata_io.experimental.pyxa._layout import ImageOnly
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
 
 
-def _check_available(
-    layout: ImageOnly | RnaRegion, *, require_image: bool, require_labels: bool, require_geometry: bool
-) -> None:
-    """Reject explicit levels or policies without a matching product."""
-    if layout.mosaic is None and require_image:
-        msg = "pyxa: explicit image level or raster options require a mosaic."
-        raise ValueError(msg)
-    if require_labels and (layout.mosaic is None or layout.mosaic.label_level is None):
-        msg = "pyxa: label_level requires segmentation and a mosaic grid."
-        raise ValueError(msg)
-    if require_geometry and (not isinstance(layout, RnaRegion) or layout.geometry is None):
-        msg = "pyxa: invalid_geometries requires a segmentation product."
-        raise ValueError(msg)
-
-
 def _validate_options(
-    selected: frozenset[Element], *, analysis: bool, invalid_geometries: InvalidGeometryPolicy
-) -> InvalidGeometryPolicy:
-    """Check scientific options before looking for RNA files."""
-    policy = validate_invalid_geometry_policy(invalid_geometries)
+    selection: frozenset[Element] | Literal["all"],
+    *,
+    analysis: bool,
+    mosaic_source: str | Path | None,
+    image_level: int | None,
+    label_level: int | None,
+) -> None:
+    """Check caller types and native level numbers before inspecting the export."""
     if not isinstance(analysis, bool):
         msg = "pyxa: analysis must be a boolean."
         raise TypeError(msg)
-    if analysis and "cells" not in selected:
+    if analysis and selection != "all" and "cells" not in selection:
         msg = "pyxa: analysis requires cells."
         raise ValueError(msg)
-    if policy != "keep" and not selected & SEGMENTATION:
-        msg = "pyxa: invalid_geometries requires a segmentation product."
-        raise ValueError(msg)
+    if mosaic_source is not None and not isinstance(mosaic_source, str | Path):
+        msg = "pyxa: mosaic_source must be a filesystem path."
+        raise TypeError(msg)
 
-    return policy
+    for name, level in (("image_level", image_level), ("label_level", label_level)):
+        if level is None:
+            continue
+        if isinstance(level, bool) or not isinstance(level, int):
+            msg = f"pyxa: {name} must be an integer."
+            raise TypeError(msg)
+        if level < 0:
+            msg = f"pyxa: {name} must be nonnegative."
+            raise ValueError(msg)
 
 
 def pyxa(  # noqa: PLR0913 - explicit choices select independent source products.
@@ -248,36 +253,40 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     >>> list(cells.tables), list(cells.points)
     (['table'], ['cell_centroids'])
     """
-    selection = select_elements(elements, get_args(Element))
-    if selection is None:
-        selected = frozenset[Element](("cells",))
-    elif selection == "all":
-        selected = frozenset[Element](get_args(Element))
-    else:
-        selected = selection
-
-    policy = _validate_options(selected, analysis=analysis, invalid_geometries=invalid_geometries)
-
-    require_image = image_level is not None
-    require_labels = label_level is not None
-    image_level = _level(image_level, "image_level", "mosaic_image", selected)
-    label_level = _level(label_level, "label_level", "cell_labels", selected)
+    selection = select_elements(elements, get_args(Element)) or frozenset[Element]({"cells"})
+    policy = validate_invalid_geometry_policy(invalid_geometries)
+    _validate_options(
+        selection, analysis=analysis, mosaic_source=mosaic_source, image_level=image_level, label_level=label_level
+    )
     raster = make_raster_options(scale_factors, chunks, allow_volume=True)
-    if mosaic_source is not None and not isinstance(mosaic_source, str | Path):
-        msg = "pyxa: mosaic_source must be a filesystem path."
-        raise TypeError(msg)
-    if (
-        image_level is None
-        and label_level is None
-        and (mosaic_source is not None or chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS)
-    ):
-        msg = "pyxa: mosaic_source, chunks and explicit scale_factors require mosaic_image or cell_labels."
-        raise ValueError(msg)
+
+    def check_products(*, image: bool, labels: bool, segmentation: bool) -> None:
+        """Check explicit choices before I/O, or the available products after discovery."""
+        if image_level is not None and not image:
+            msg = "pyxa: image_level requires mosaic_image."
+            raise ValueError(msg)
+        if label_level is not None and not labels:
+            msg = "pyxa: label_level requires cell_labels with segmentation and a mosaic grid."
+            raise ValueError(msg)
+        if policy != "keep" and not segmentation:
+            msg = "pyxa: invalid_geometries requires a segmentation product."
+            raise ValueError(msg)
+        if not (image or labels) and (
+            mosaic_source is not None or chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS
+        ):
+            msg = "pyxa: mosaic_source, chunks and explicit scale_factors require mosaic_image or cell_labels."
+            raise ValueError(msg)
+
+    if selection != "all":
+        check_products(
+            image="mosaic_image" in selection,
+            labels="cell_labels" in selection,
+            segmentation=bool(selection & SEGMENTATION),
+        )
 
     layout = discover_layout(
         path,
-        elements=selected,
-        discover_all=selection == "all",
+        elements=selection,
         analysis=analysis,
         mosaic_source=mosaic_source,
         image_level=image_level,
@@ -285,121 +294,95 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         path_policy=path_policy,
     )
     if selection == "all":
-        _check_available(
-            layout,
-            require_image=require_image or chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS,
-            require_labels=require_labels,
-            require_geometry=policy != "keep",
+        check_products(
+            image=layout.mosaic is not None,
+            labels=layout.mosaic is not None and layout.mosaic.label_level is not None,
+            segmentation=isinstance(layout, RnaRegion) and layout.geometry is not None,
         )
+    return _read_products(layout, policy=policy, raster=raster)
+
+
+def _read_products(
+    layout: ImageOnly | RnaRegion, *, policy: InvalidGeometryPolicy, raster: RasterOptions
+) -> SpatialData:
+    """Validate raster extents first and share one metadata population across all RNA products."""
     grids = inspect_mosaic(layout.mosaic) if layout.mosaic is not None else MosaicGrids(None, None)
     images = {"mosaic_image": read_image(grids.image, raster=raster)} if grids.image is not None else {}
+    grid = grids.labels
+    factors = None if grid is None else raster.pyramid_scale_factors(grid.shape, element="cell_labels")
 
+    shapes = None
+    labels = {}
+    version = tables = points = None
     if isinstance(layout, RnaRegion):
-        result = _read_region(layout, selected, grids, images, policy=policy, raster=raster)
         version = layout.format_version
-    else:
-        result = SpatialData(images=images)
-        version = None
+        metadata_source = SourceIdentity("pyxa", "cell metadata", version)
+        with reading(metadata_source, layout.metadata.path):
+            metadata = _tables.read_metadata(layout.metadata)
+            ranks = _tables.label_ranks(metadata.index) if grid is not None else None
 
+        tables, points = _read_expression(layout, metadata, ranks)
+
+        if (geometry := layout.geometry) is not None:
+            with reading(metadata_source, layout.metadata.path):
+                calibration = calibrate(metadata)
+            builder = None
+            if grid is not None and ranks is not None and layout.mosaic is not None:
+                with reading(metadata_source, layout.metadata.path):
+                    scale = calibration.zyx_scale()
+                with reading(MOSAIC_CONTEXT, layout.mosaic.path):
+                    builder = label_candidates(grid, scale, ranks)
+
+            with reading(SourceIdentity("pyxa", "segmentation geometries", version), geometry.path):
+                shapes, excluded = read_segmentation(
+                    geometry, cell_ids=metadata.index, calibration=calibration, policy=policy, label_tiles=builder
+                )
+            if builder is not None and grid is not None:
+                labels["cell_labels"] = make_labels(
+                    builder, excluded, grid, scale_factors=factors, chunks=raster.label_chunks(volume=True)
+                )
+
+    result = SpatialData(tables=tables, points=points, shapes=shapes, images=images, labels=labels)
     if grids.assumed_um_axes:
         result.attrs["pyxa"] = {"assumed_micrometre_axes": list(grids.assumed_um_axes)}
-
     set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
     return result
 
 
-def _level(value: int | None, name: str, product: Element, selected: frozenset[Element]) -> int | None:
-    """Resolve the native level only for a selected raster."""
-    if value is None:
-        return 0 if product in selected else None
-    if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"pyxa: {name} must be an integer."
-        raise TypeError(msg)
-    if value < 0 or product not in selected:
-        msg = f"pyxa: {name} must be nonnegative and requires {product}."
-        raise ValueError(msg)
-    return value
-
-
-def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and product options.
-    layout: RnaRegion,
-    selected: frozenset[Element],
-    grids: MosaicGrids,
-    images: dict[str, DataArray | DataTree],
-    *,
-    policy: InvalidGeometryPolicy,
-    raster: RasterOptions,
-) -> SpatialData:
-    """Keep the complete cell population for centroid links, event owners and label ranks.
-
-    Counts and metadata may differ in order. Resolve cell identity before
-    building any shape, then use the same metadata row positions for
-    segmentation and label ranks. Only segmentation products consume
-    the geometry exclusions. The table still links to every centroid.
-    """
+def _read_expression(
+    layout: RnaRegion, metadata: pd.DataFrame, ranks: NDArray[np.uint32] | None
+) -> tuple[dict[str, AnnData], dict[str, dd.DataFrame]]:
+    """Check both count axes even when only transcripts need the population and panel."""
     points: dict[str, dd.DataFrame] = {}
     tables: dict[str, AnnData] = {}
-    shapes: dict[str, gpd.GeoDataFrame] = {}
-    labels: dict[str, DataArray | DataTree] = {}
-
-    grid = grids.labels
-    factors = None if grid is None else raster.pyramid_scale_factors(grid.shape, element="cell_labels")
+    source = layout.expression
+    if source is None:
+        return tables, points
 
     version = layout.format_version
-    metadata_source = SourceIdentity("pyxa", "cell metadata", version)
-    with reading(metadata_source, layout.metadata.path):
-        metadata = read_metadata(layout.metadata)
+    count_source = SourceIdentity("pyxa", "count matrix", version)
+    with reading(count_source, source.counts.path):
+        expression, ids = read_counts(source.counts, expression=isinstance(source, FullCounts))
+        features = pd.Index(source.counts.schema.names[1:])
+        with reading(SourceIdentity("pyxa", "cell metadata", version), layout.metadata.path):
+            order = _tables.align_cells(metadata.index, ids)
+
     studio = None
-    expression = None
-    order = None
-    features: tuple[str, ...] = ()
-    source = layout.expression
-    if source is not None:
-        features = tuple(source.counts.schema.names[1:])
-        with reading(SourceIdentity("pyxa", "count matrix", version), source.counts.path):
-            expression, ids = read_counts(source.counts, expression=isinstance(source, FullCounts))
-        with reading(metadata_source, layout.metadata.path):
-            order = align_cells(metadata.index, ids)
-        if isinstance(source, FullCounts) and source.studio is not None:
-            with reading(SourceIdentity("pyxa", "Studio annotations", version), source.studio.path):
-                studio = read_studio(source.studio, ids)
-        if source.transcripts is not None:
+    if isinstance(source, FullCounts) and source.studio is not None:
+        with reading(SourceIdentity("pyxa", "Studio annotations", version), source.studio.path):
+            studio = _tables.read_studio(source.studio, ids)
+    if source.transcripts is not None:
+        try:
             points["transcripts"] = read_transcripts(
-                source.transcripts, counts=source.counts, cell_ids=metadata.index, version=version
+                source.transcripts, features=features, cell_ids=metadata.index, version=version
             )
-
-    ranks = None
-    if layout.geometry is not None:
-        with reading(metadata_source, layout.metadata.path):
-            calibration = calibrate(metadata)
-        builder = None
-        if grid is not None and layout.mosaic is not None:
-            with reading(metadata_source, layout.metadata.path):
-                ranks = label_ranks(metadata.index)
-                scale = calibration.zyx_scale()
-            with reading(MOSAIC_CONTEXT, layout.mosaic.path):
-                builder = label_candidates(grid, scale, ranks)
-
-        with reading(SourceIdentity("pyxa", "segmentation geometries", version), layout.geometry):
-            shapes, excluded = read_segmentation(
-                layout.geometry,
-                cell_ids=metadata.index,
-                calibration=calibration,
-                planes="cell_boundaries" in selected,
-                footprints="cell_footprints" in selected,
-                policy=policy,
-                label_tiles=builder,
-            )
-
-        if builder is not None and grid is not None:
-            labels["cell_labels"] = make_labels(
-                builder, excluded, grid, scale_factors=factors, chunks=raster.label_chunks(volume=True)
-            )
-
+        except ReaderFormatError as error:
+            # Only the panel can fail eagerly. Transcript records are checked in their own tasks.
+            add_source_note(error, count_source, source.counts.path)
+            raise
     if expression is not None:
         with reading(SourceIdentity("pyxa", "cell table", version), layout.metadata.path):
-            tables["table"], points["cell_centroids"] = build_cells(
+            tables["table"], points[_tables.CENTROIDS] = _tables.build_cells(
                 expression, features, metadata, order=order, studio=studio, ranks=ranks
             )
-
-    return SpatialData(tables=tables, points=points, shapes=shapes, images=images, labels=labels)
+    return tables, points

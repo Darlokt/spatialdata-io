@@ -33,8 +33,9 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile
 import numpy as np
 from zarr.core.metadata import ArrayV3Metadata
 
+from spatialdata_io.experimental.pyxa._layout import MOSAIC_CONTEXT
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading, warn_user
 from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
 
     from spatialdata_io.experimental.pyxa._layout import MosaicSource
 
-MOSAIC_CONTEXT = SourceIdentity("pyxa", "mosaic")
 _ARRAY_AXES = "tczyx"
 _ZARR_FORMAT = 3
 _MAX_JSON = 1024 * 1024
@@ -322,14 +322,7 @@ def _array_source(selected: MosaicSource, key: str, header: dict[str, object]) -
         message = f"Expected a valid regular Zarr v3 array. Found {key}: {error}."
         raise ReaderFormatError(message) from error
 
-    return ZarrArraySource(
-        selected.store,
-        key,
-        _ZARR_FORMAT,
-        array.shape,
-        chunks,
-        dtype,
-    )
+    return ZarrArraySource(selected.store, key, _ZARR_FORMAT, array.shape, chunks, dtype)
 
 
 def _grid(array: ZarrArraySource, level: _Level, channels: tuple[str, ...]) -> MosaicGrid:

@@ -21,11 +21,12 @@ https://huggingface.co/datasets/Stellaromics/demo
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
+from dask.dataframe.utils import make_meta
 from spatialdata.transformations import Identity
 
 from spatialdata_io.experimental.pyxa._schemas import (
@@ -80,27 +81,13 @@ def _normalize_partition(
     return frame
 
 
-def read_transcripts(
-    source: TabularSource, *, counts: TabularSource, cell_ids: pd.Index, version: str | None
-) -> dd.DataFrame:
+def read_transcripts(source: TabularSource, *, features: pd.Index, cell_ids: pd.Index, version: str) -> dd.DataFrame:
     """Return one lazy point per source record, with known feature categories."""
     identity = SourceIdentity("pyxa", "transcripts", version)
     frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, identity=identity)
-    vocabulary = pd.Index(counts.schema.names[1:])
 
-    meta = source.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
-    meta = meta.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
-    meta["Gene"] = pd.Categorical([], categories=vocabulary)
-    meta["assigned"] = pd.Series(dtype=pd.ArrowDtype(pa.bool_()))
-
-    normalized = frame.map_partitions(
-        _normalize_partition, features=vocabulary, cell_ids=cell_ids, path=source.path, identity=identity, meta=meta
+    normalize = partial(_normalize_partition, features=features, cell_ids=cell_ids, path=source.path, identity=identity)
+    normalized = frame.map_partitions(normalize, meta=normalize(make_meta(frame)))
+    return parse_transcript_points(
+        normalized, axes=_AXES, feature_key="Gene", instance_key=CELL_ID, transformations={"global": Identity()}
     )
-    with reading(SourceIdentity("pyxa", "count matrix", version), counts.path):
-        return parse_transcript_points(
-            normalized,
-            axes=_AXES,
-            feature_key="Gene",
-            instance_key=CELL_ID,
-            transformations={"global": Identity()},
-        )

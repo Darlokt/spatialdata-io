@@ -171,7 +171,7 @@ class TestPyxaLabels:
         metadata = json.loads(header.read_text())
         metadata["shape"] = [1, 1, 1, 5, 7]
         header.write_text(json.dumps(metadata))
-        read_metadata = mocker.patch("spatialdata_io.experimental.pyxa._reader.read_metadata")
+        read_metadata = mocker.patch("spatialdata_io.experimental.pyxa._tables.read_metadata")
         name = "cell_labels" if label_only else "mosaic_image"
         with pytest.raises(ValueError, match=name):
             pyxa(root, elements=("cells", name), scale_factors=[2])

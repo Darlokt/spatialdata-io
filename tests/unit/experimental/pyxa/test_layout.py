@@ -24,7 +24,7 @@ def _rna(root: Path, *elements: Element, analysis: bool = False) -> RnaRegion:
         analysis=analysis,
         mosaic_source=None,
         image_level=None,
-        label_level=0 if "cell_labels" in elements else None,
+        label_level=None,
         path_policy="strict",
     )
     assert isinstance(layout, RnaRegion)
@@ -37,7 +37,7 @@ def _image(root: Path, override: str | Path | None = None, *, relaxed: bool = Fa
         elements=frozenset({"mosaic_image"}),
         analysis=False,
         mosaic_source=override,
-        image_level=0,
+        image_level=None,
         label_level=None,
         path_policy="relaxed" if relaxed else "strict",
     )
@@ -188,7 +188,10 @@ class TestDiscoverLayout:
         layout = _rna(root, "cell_labels")
         assert layout.mosaic is not None
         assert layout.mosaic.path == root / "mosaic_3d.ome.zarr.zip"
-        assert layout.geometry == root / "segmentation_geometries_v1.parquet"
+        assert layout.mosaic.image_level is None
+        assert layout.mosaic.label_level == 0
+        assert layout.geometry is not None
+        assert layout.geometry.path == root / "segmentation_geometries_v1.parquet"
 
     def test_external_instrument_parent_uses_logical_names(self, tmp_path: Path) -> None:
         source = write_export(tmp_path / "blobs", split=True)
@@ -198,3 +201,23 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="outside"):
             _image(root)
         assert _image(root, relaxed=True).mosaic.path == (source / "Region/mosaic/mosaic_3d.ome.zarr").resolve()
+
+    def test_instrument_rna_pins_mosaic_even_with_a_flat_store(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path, split=True)
+        (root / "mosaic_3d.ome.zarr").mkdir()
+        nested = root / "Region/mosaic/mosaic_3d.ome.zarr"
+        selected = _rna(root, "cells", "mosaic_image")
+        assert selected.mosaic is not None
+        assert selected.mosaic.path == nested
+        assert selected.mosaic.image_level == 0
+        assert selected.mosaic.label_level is None
+        nested.rename(nested.with_name("unselected"))
+        with pytest.raises(FileNotFoundError) as caught:
+            _rna(root, "cells", "mosaic_image")
+        assert caught.value.filename == str(nested)
+
+    def test_image_selection_skips_broken_rna_layout(self, tmp_path: Path) -> None:
+        (tmp_path / "ag_output").write_bytes(b"not a directory")
+        mosaic = tmp_path / "mosaic_3d.ome.zarr"
+        mosaic.mkdir()
+        assert _image(tmp_path).mosaic.path == mosaic
