@@ -34,7 +34,7 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -43,12 +43,12 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers.atera._archive import array, open_group, reading_arrays
 from spatialdata_io.readers.atera._geometry import BoundarySource, box_overlap, read_boundaries
 from spatialdata_io.readers.atera._gridded import read_gridded_cells
-from spatialdata_io.readers.atera._layout import BOUNDARIES, Segmentation
+from spatialdata_io.readers.atera._layout import BOUNDARIES
 from spatialdata_io.readers.atera._schemas import cell_boxes, pack_ids
 from spatialdata_io.readers.atera._tables import match_cells
 
@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._counts import Counts
-    from spatialdata_io.readers.atera._layout import Box, CellIndex, Element, GriddedCellSelection
+    from spatialdata_io.readers.atera._layout import Box, CellSource
 
 _TRANSFORM_SHAPE = (4, 4)
 _MASK_RANK = 2
@@ -76,11 +76,13 @@ class Cells:
 
     ``cell_ids`` retains archive order for linkage. ``selected_ids`` is the
     subset whose source cell boxes overlap an optional expression query.
+    The positions map each matrix row to the full segmentation axis,
+    before either the expression or the boundary window is applied.
     """
 
-    labels: dict[str, DataArray | DataTree]
-    shapes: dict[str, GeoDataFrame]
-    cell_ids: pd.Index | None
+    labels: dict[str, DataArray | DataTree] = field(default_factory=dict)
+    shapes: dict[str, GeoDataFrame] = field(default_factory=dict)
+    cell_ids: pd.Index | None = None
     selected_ids: pd.Index | None = None
     positions: NDArray[np.intp] | None = None
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None
@@ -161,14 +163,29 @@ def _mask_spacing(group: Group, pixel_size: float | None) -> tuple[float, float]
     return mask_spacing(matrix, pixel_size=pixel_size)
 
 
-def _mask_source(group: Group, artifact: ArtifactFile, key: str) -> ZarrArraySource:
-    """Capture the validated YX mask header for lazy reads after the ZIP closes."""
-    node = array(group, key)
-    dtype = np.dtype(node.dtype)
-    if node.ndim != _MASK_RANK or min(node.shape) <= 0 or dtype != np.uint32:
-        message = f"Expected a nonempty YX uint32 label array at {key}. Found shape {node.shape} and dtype {dtype}."
-        raise ReaderFormatError(message)
-    return ZarrArraySource(artifact, key, 2, node.shape, node.chunks, dtype)
+def _mask_sources(
+    group: Group, source: CellSource
+) -> tuple[dict[str, ZarrArraySource], tuple[ArtifactFile, tuple[int, ...]] | None]:
+    """Capture lazy mask headers and their shared YX grid for the focus image check."""
+    masks: dict[str, ZarrArraySource] = {}
+    grid = None
+    for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0")):
+        if name not in source.layers or (source.discover_all and key not in group):
+            continue
+        node = array(group, key)
+        dtype = np.dtype(node.dtype)
+        if node.ndim != _MASK_RANK or min(node.shape) <= 0 or dtype != np.uint32:
+            message = f"Expected a nonempty YX uint32 label array at {key}. Found shape {node.shape} and dtype {dtype}."
+            raise ReaderFormatError(message)
+        if grid is not None and node.shape != grid[1]:
+            message = (
+                f"Expected cell and nucleus masks on the same YX grid. Found mask shapes {grid[1]} and {node.shape}."
+            )
+            raise ReaderFormatError(message)
+
+        grid = (source.path, node.shape)
+        masks[name] = ZarrArraySource(source.path, key, 2, node.shape, node.chunks, dtype)
+    return masks, grid
 
 
 def _labels(
@@ -190,14 +207,13 @@ def _labels(
     return labels
 
 
-def read_cells(  # noqa: PLR0913 - Independent native selections and optional primary population.
-    source: CellIndex,
-    elements: frozenset[Element],
+def read_cells(
+    source: CellSource | None,
     *,
+    pixel_size: float | None,
     raster: RasterOptions,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     counts: Counts | None = None,
-    grid: GriddedCellSelection | None = None,
 ) -> Cells:
     """Read selected identities, boxes and outlines and register lazy masks.
 
@@ -205,74 +221,63 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
     filtering. A table window alone requires no mask calibration. Lazy
     masks retain their source path and array selection after the ZIP closes.
     """
+    if source is None:
+        return Cells()
+
     artifact = source.path
     shapes: dict[str, GeoDataFrame] = {}
+    query = counts.source.query if counts is not None else None
     with open_group(artifact) as (group, version):
         context = SourceIdentity("atera", "cells archive", version)
-        discover_all = isinstance(source, Segmentation) and source.discover_all
-        boundaries = not elements.isdisjoint(BOUNDARIES)
-        if discover_all and grid is None and "polygon_set_names" not in group.attrs and "polygon_sets" not in group:
-            boundaries = False
+        layers, grid = source.layers, source.grid
+
         with reading_arrays(context, artifact):
             count = _number_cells(group)
-            need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
-            ids = _read_ids(group, count) if need_ids else None
+            boundaries = not layers.isdisjoint(BOUNDARIES)
+            if source.discover_all and grid is None:
+                # Either declaration signals a polygon product. An incomplete
+                # pair must reach the decoder so it can report the missing part.
+                boundaries = "polygon_set_names" in group.attrs or "polygon_sets" in group
+            ids = _read_ids(group, count) if boundaries or source.shared_ids else None
+
+        # A mismatch belongs to both sources, outside the cells-only error scope.
         positions = match_cells(counts, ids, artifact) if counts is not None and ids is not None else None
 
         selected = boxes = None
-        if ids is not None:
-            window = counts.query.bbox if counts is not None else None
-            with reading_arrays(context, artifact):
-                selected, boxes = _read_boxes(group, ids, window, retain=grid is not None)
-        if not isinstance(source, Segmentation):
-            return Cells({}, {}, ids, selected, positions)
-
         with reading_arrays(context, artifact):
-            spacing = _mask_spacing(group, source.pixel_size)
-            masks = {
-                name: _mask_source(group, artifact, key)
-                for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0"))
-                if name in elements and (not discover_all or key in group)
-            }
-        grids = {mask.shape for mask in masks.values()}
-        if len(grids) > 1:
-            message = f"Expected cell and nucleus masks on the same YX grid. Found mask shapes {sorted(grids)}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, artifact)
-            raise failure
+            if ids is not None:
+                window = query.bbox if query is not None else None
+                selected, boxes = _read_boxes(group, ids, window, retain=grid is not None)
+            if not layers:
+                return Cells(cell_ids=ids, selected_ids=selected, positions=positions)
+
+            spacing = _mask_spacing(group, pixel_size)
+            masks, mask_grid = _mask_sources(group, source)
 
         if boundaries and ids is not None:
             polygons = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=spacing)
-            if grid is not None and boxes is not None:
-                shapes["cell_boundaries"] = read_gridded_cells(
-                    group, polygons, cell_ids=ids, boxes=boxes, selection=grid, policy=invalid_geometries
-                )
-            elif "cell_boundaries" in elements and (not discover_all or "cell" in polygons.names):
-                shapes["cell_boundaries"] = read_boundaries(
-                    group, polygons, kind="cell", cell_ids=ids, policy=invalid_geometries
-                )
-            if "nucleus_boundaries" in elements and (not discover_all or "nucleus" in polygons.names):
-                shapes["nucleus_boundaries"] = read_boundaries(
-                    group, polygons, kind="nucleus", cell_ids=ids, policy=invalid_geometries
-                )
+            for kind in ("cell", "nucleus"):
+                name = f"{kind}_boundaries"
+                if kind == "cell" and grid is not None and boxes is not None:
+                    shapes[name] = read_gridded_cells(
+                        group, polygons, cell_ids=ids, boxes=boxes, selection=grid, policy=invalid_geometries
+                    )
+                elif name in layers and (not source.discover_all or kind in polygons.names):
+                    shapes[name] = read_boundaries(group, polygons, kind=kind, cell_ids=ids, policy=invalid_geometries)
 
-        if (
-            counts is not None
-            and (target := counts.query.target) is not None
-            and target not in masks
-            and target not in shapes
-        ):
-            message = f"Expected the selected table target. Found missing {target}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, artifact)
-            raise failure
+        target = query.target if query is not None else None
+        if target is not None and target not in masks and target not in shapes:
+            with reading(context, artifact):
+                message = f"Expected the selected table target. Found missing {target}."
+                raise ReaderFormatError(message)
+
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
     return Cells(
-        labels,
-        shapes,
-        ids,
-        selected,
-        positions,
-        (artifact, grids.pop()) if grids else None,
-        spacing if source.pixel_size is None else None,
+        labels=labels,
+        shapes=shapes,
+        cell_ids=ids,
+        selected_ids=selected,
+        positions=positions,
+        mask_grid=mask_grid,
+        recovered_spacing=spacing if pixel_size is None else None,
     )

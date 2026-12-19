@@ -24,8 +24,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _read(source: Morphology, *, version: str) -> DataArray:
-    result, _ = read_morphology(source, version=version, raster=make_raster_options())
+def _read(source: Morphology, *, version: str, pixel_size: float = 0.25) -> DataArray:
+    result, _ = read_morphology(source, version=version, pixel_size=pixel_size, raster=make_raster_options())
     assert isinstance(result, DataArray)
     return result
 
@@ -35,7 +35,7 @@ class TestReadMorphology:
     def test_selected_physical_channel_and_level(self, tmp_path: Path, *, stained: bool) -> None:
         write_images(tmp_path, stained=stained)
         channels = CHANNELS if stained else ("DAPI", "18S")
-        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1, 0.25)
+        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1)
         tasks: list[object] = []
         with Callback(pretask=lambda *args: tasks.append(args)):
             image = _read(source, version="1.2")
@@ -51,7 +51,7 @@ class TestReadMorphology:
 
     def test_volume_level_keeps_z(self, tmp_path: Path) -> None:
         write_images(tmp_path)
-        source = Volume(ArtifactFile(tmp_path / VOLUME_ENTRY), 1, 0.25, 3.0)
+        source = Volume(ArtifactFile(tmp_path / VOLUME_ENTRY), 1, 3.0)
         volume = _read(source, version="1.2")
         assert volume.dims == ("c", "z", "y", "x")
         np.testing.assert_array_equal(volume.data[0, :, 3, 5].compute(), [30, 31, 32])
@@ -63,11 +63,11 @@ class TestReadMorphology:
 
     def test_wrong_grid_and_channel_contracts(self, tmp_path: Path) -> None:
         write_images(tmp_path)
-        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 0, 0.25)
+        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 0)
         with pytest.raises(ValueError, match="requested level"):
             _read(replace(source, level=10), version="1.2")
         with pytest.raises(ReaderFormatError, match="pixel size"):
-            _read(replace(source, pixel_size=0.20), version="1.2")
+            _read(source, pixel_size=0.20, version="1.2")
         plain = ArtifactFile(tmp_path / "plain.tif")
         tifffile.imwrite(plain, np.zeros((8, 8), np.uint16))
         with pytest.raises(ReaderFormatError, match="OME morphology series"):
@@ -76,7 +76,7 @@ class TestReadMorphology:
     def test_new_stains_and_order_come_from_ome(self, tmp_path: Path) -> None:
         names = ("Green", "Hoechst", "Far red")
         write_images(tmp_path, channel_names=names)
-        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1, 0.25)
+        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1)
         image = _read(source, version="73.11")
         assert image.c.values.tolist() == list(names)
         np.testing.assert_array_equal(image.data[:, 1, 2].compute(), [100, 101, 102])
@@ -90,7 +90,7 @@ class TestReadMorphology:
             photometric="minisblack",
             metadata={"axes": "CZYX", "Channel": {"Name": ["Red", "Violet"]}},
         )
-        volume = _read(Volume(path, 0, 0.25, 3.0), version="20.4")
+        volume = _read(Volume(path, 0, 3.0), version="20.4")
         assert volume.dims == ("c", "z", "y", "x")
         assert volume.c.values.tolist() == ["Red", "Violet"]
         np.testing.assert_array_equal(volume.data[:, :, 1, 2].compute(), values)
@@ -104,18 +104,18 @@ class TestReadMorphology:
         assert previous in original
         path.write_bytes(original.replace(previous, revised))
         with pytest.raises(ReaderFormatError, match="uint16 OME levels"):
-            _read(Morphology(path, 0, 0.25), version="20.4")
+            _read(Morphology(path, 0), version="20.4")
 
     def test_volume_as_focus_fails(self, tmp_path: Path) -> None:
         write_images(tmp_path)
         with pytest.raises(ReaderFormatError, match="plane counts"):
-            _read(Morphology(ArtifactFile(tmp_path / VOLUME_ENTRY), 0, 0.25), version="7.5")
+            _read(Morphology(ArtifactFile(tmp_path / VOLUME_ENTRY), 0), version="7.5")
 
     def test_native_levels_allow_different_integer_reductions_and_odd_edges(self, tmp_path: Path) -> None:
         write_images(tmp_path, focus_levels=((11, 11), (5, 5)))
         path = ArtifactFile(tmp_path / IMAGE_ENTRY)
         for level, length, spacing, values in ((1, 11, 0.75, [100, 101, 102, 103]), (2, 5, 1.5, [200, 201, 202, 203])):
-            image = _read(Morphology(path, level, 0.25), version="3.21")
+            image = _read(Morphology(path, level), version="3.21")
             assert image.shape == (4, length, length)
             frame = get_transformation(image)
             assert isinstance(frame, BaseTransformation)
@@ -127,12 +127,12 @@ class TestReadMorphology:
     @pytest.mark.parametrize("grid", [(1, 1), (12, 12)])
     def test_native_level_requires_unique_integer_xy_reduction(self, tmp_path: Path, grid: tuple[int, int]) -> None:
         write_images(tmp_path, focus_levels=(grid,))
-        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1, 0.25)
+        source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 1)
         with pytest.raises(ReaderFormatError, match="one unambiguous integer XY reduction"):
             _read(source, version="1.2")
 
     def test_generated_volume_factors_must_fit_z(self, tmp_path: Path) -> None:
         write_images(tmp_path)
-        volume = Volume(ArtifactFile(tmp_path / VOLUME_ENTRY), 0, 0.25, 3.0)
+        volume = Volume(ArtifactFile(tmp_path / VOLUME_ENTRY), 0, 3.0)
         with pytest.raises(ValueError, match="spatial extent"):
-            read_morphology(volume, version="1.2", raster=make_raster_options((2, 2)))
+            read_morphology(volume, version="1.2", pixel_size=0.25, raster=make_raster_options((2, 2)))

@@ -39,8 +39,6 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
 
 def cell_boxes(group: zarr.Group, count: int) -> zarr.Array[ArrayMetadata]:
     """Resolve the packed float32 cell bounding boxes in physical XY order."""
@@ -120,13 +118,12 @@ def anndata_encoding(node: zarr.Array[ArrayMetadata] | zarr.Group) -> tuple[obje
 class FrameSource:
     """Declared order and index for one frame borrowed from an open matrix ZIP."""
 
-    artifact: ArtifactFile
     group: zarr.Group
     identifier: str
     columns: tuple[str, ...]
 
 
-def frame_source(root: zarr.Group, artifact: ArtifactFile, name: str, required: tuple[str, ...]) -> FrameSource:
+def frame_source(root: zarr.Group, name: str, required: tuple[str, ...]) -> FrameSource:
     """Validate the annotation frame header and retain its declared column order."""
     group = group_at(root, name)
     header = group.attrs.get("column-order")
@@ -145,7 +142,7 @@ def frame_source(root: zarr.Group, artifact: ArtifactFile, name: str, required: 
     if not set(required).issubset(columns) or len(set(columns)) != len(columns):
         message = f"Expected distinct columns including {required!r}. Found missing or repeated {name} columns."
         raise ReaderFormatError(message)
-    return FrameSource(artifact, group, required[0], columns)
+    return FrameSource(group, required[0], columns)
 
 
 def validate_strings(values: pd.Index, name: str, *, unique: bool = True) -> None:

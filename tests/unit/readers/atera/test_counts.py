@@ -20,8 +20,10 @@ from tests.integration.readers.atera._fixtures import COUNTS, rewrite_member, wr
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Literal
 
     from numpy.typing import NDArray
+    from pytest_mock import MockerFixture
 
 _SHAPE = (3, 4)
 
@@ -51,7 +53,7 @@ class TestReadMatrixSource:
         rewrite_member(csr, member, json.dumps(source_attrs | attrs))
         artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
-            read_matrix_source(root, artifact, shape, axis="cell")
+            read_matrix_source(root, shape, axis="cell")
 
     @pytest.mark.parametrize(
         ("name", "values", "message"),
@@ -72,11 +74,11 @@ class TestReadMatrixSource:
         )
         artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
-            read_matrix_source(root, artifact, _SHAPE, axis="cell")
+            read_matrix_source(root, _SHAPE, axis="cell")
 
 
 class TestReadExpression:
-    @pytest.mark.parametrize("columns", [(0, 1, 2, 3), (0, 2)])
+    @pytest.mark.parametrize("columns", [None, (0, 2)])
     @pytest.mark.parametrize(
         ("name", "values", "message"),
         [
@@ -85,19 +87,19 @@ class TestReadExpression:
         ],
     )
     def test_rejects_invalid_values_before_projection(
-        self, tmp_path: Path, name: str, values: NDArray[np.generic], message: str, columns: tuple[int, ...]
+        self, tmp_path: Path, name: str, values: NDArray[np.generic], message: str, columns: tuple[int, ...] | None
     ) -> None:
         csr, _ = write_matrices(
             tmp_path, include_csc=False, csr_overrides={name: values}, include_optional_annotations=False
         )
         artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
-            source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
+            source = read_matrix_source(root, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match=message):
-                read_expression(source, np.asarray(columns, dtype=np.intp))
+                read_expression(source, None if columns is None else np.asarray(columns, dtype=np.intp))
 
-    @pytest.mark.parametrize("columns", [(0, 1, 2, 3), (0, 2)])
-    def test_rejects_equal_sum_unselected_duplicate(self, tmp_path: Path, columns: tuple[int, ...]) -> None:
+    @pytest.mark.parametrize("columns", [None, (0, 2)])
+    def test_rejects_equal_sum_unselected_duplicate(self, tmp_path: Path, columns: tuple[int, ...] | None) -> None:
         # Two contributions of 1 and 2 at row 0 / column 1 sum to its original 3.
         csr, _ = write_matrices(
             tmp_path,
@@ -111,13 +113,13 @@ class TestReadExpression:
         )
         artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
-            source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
+            source = read_matrix_source(root, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match="duplicate X coordinates"):
-                read_expression(source, np.asarray(columns, dtype=np.intp))
+                read_expression(source, None if columns is None else np.asarray(columns, dtype=np.intp))
 
-    @pytest.mark.parametrize("columns", [(0, 1, 2, 3), (0, 2)])
+    @pytest.mark.parametrize("columns", [None, (0, 2)])
     def test_sorts_each_slice_and_preserves_wide_nonnegative_counts(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: tuple[int, ...]
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: tuple[int, ...] | None
     ) -> None:
         max_count = np.iinfo(np.uint32).max
         csr, _ = write_matrices(
@@ -130,26 +132,29 @@ class TestReadExpression:
             },
         )
         monkeypatch.setattr(_counts, "_NNZ_BATCH", 3)
-        monkeypatch.setattr(_counts, "_ROW_BATCH", 2)
+        monkeypatch.setattr(_counts, "_SLICE_BATCH", 2)
         artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
-            source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
-            counts = read_expression(source, np.asarray(columns, dtype=np.intp))
+            source = read_matrix_source(root, _SHAPE, axis="cell")
+            counts = read_expression(source, None if columns is None else np.asarray(columns, dtype=np.intp))
         expected = np.asarray(COUNTS, np.uint32)
         expected[0, 0] = max_count
         assert isinstance(counts, csr_array)
         assert counts.has_canonical_format
         assert counts.dtype == np.dtype(np.uint32)
-        np.testing.assert_array_equal(counts.toarray(), expected[:, columns])
+        np.testing.assert_array_equal(counts.toarray(), expected if columns is None else expected[:, columns])
 
     @pytest.mark.parametrize("columns", [None, (0, 3)])
-    def test_scattered_rows_preserve_explicit_zeros(self, tmp_path: Path, columns: tuple[int, ...] | None) -> None:
+    def test_scattered_rows_preserve_explicit_zeros(
+        self, tmp_path: Path, columns: tuple[int, ...] | None, mocker: MockerFixture
+    ) -> None:
         path, _ = write_matrices(
             tmp_path, include_csc=False, csr_overrides={"data": np.array([11, 3, 1, 5, 13, 0, 19, 7], np.int32)}
         )
         artifact = require_file(path)
         with open_group(artifact, version=matrix_version) as (root, _):
-            source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
+            source = read_matrix_source(root, _SHAPE, axis="cell")
+            reads = mocker.spy(ZipFile, "open")
             result = read_expression(
                 source,
                 None if columns is None else np.array(columns, dtype=np.intp),
@@ -158,6 +163,11 @@ class TestReadExpression:
         assert isinstance(result, csr_array)
         np.testing.assert_array_equal(result.data, [11, 3, 1, 0, 19, 7] if columns is None else [11, 1, 0, 7])
         np.testing.assert_array_equal(result.indptr, [0, 3, 6] if columns is None else [0, 2, 4])
+        if columns is None:
+            # Whole rows already have exact output lengths from indptr. Each
+            # selected index chunk fits in this batch and needs just one read.
+            chunks = [call.args[1] for call in reads.call_args_list if call.args[1].startswith("X/indices/")]
+            assert sorted(chunks) == ["X/indices/0", "X/indices/1", "X/indices/2"]
 
     def test_sparse_read_with_a_wide_logical_axis(self, tmp_path: Path) -> None:
         path, _ = write_matrices(tmp_path, include_csc=False, include_optional_annotations=False)
@@ -171,10 +181,36 @@ class TestReadExpression:
         rewrite_member(path, "X/.zattrs", json.dumps(x_attrs))
         artifact = require_file(path)
         with open_group(artifact, version=matrix_version) as (root, _):
-            matrix = read_matrix_source(root, artifact, (3, width), axis="cell")
+            matrix = read_matrix_source(root, (3, width), axis="cell")
             result = read_expression(matrix, None)
         assert isinstance(result, csr_array)
         assert result.shape == (3, width)
         assert result.indices.dtype == np.int64
         assert result.nnz == 8
         np.testing.assert_array_equal(result.data, [11, 3, 1, 5, 13, 17, 19, 7])
+
+    @pytest.mark.parametrize("axis", ["cell", "feature"])
+    def test_selected_compressed_spans_keep_empty_slices_and_skip_unselected_entries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, axis: Literal["cell", "feature"]
+    ) -> None:
+        # A negative value in the omitted slice would fail if read. The last selected slice is empty.
+        buffers = {
+            "indptr": np.array([0, 2, 3, 3] if axis == "cell" else [0, 2, 3, 3, 3], np.int64),
+            "indices": np.array([2, 0, 1], np.int64),
+            "data": np.array([7, 0, -1], np.int32),
+        }
+        csr, csc = write_matrices(tmp_path, csr_overrides=buffers, csc_overrides=buffers)
+        assert csc is not None
+        artifact = require_file(csr if axis == "cell" else csc)
+        monkeypatch.setattr(_counts, "_NNZ_BATCH", 1)
+        selected = np.array([0, 2], dtype=np.intp)
+        with open_group(artifact, version=matrix_version) as (root, _):
+            source = read_matrix_source(root, _SHAPE, axis=axis)
+            result = (
+                read_expression(source, None, rows=selected) if axis == "cell" else read_expression(source, selected)
+            )
+        assert result.has_canonical_format
+        assert result.shape == ((2, 4) if axis == "cell" else (3, 2))
+        np.testing.assert_array_equal(result.data, [0, 7])
+        np.testing.assert_array_equal(result.indices, [0, 2] if axis == "cell" else [0, 0])
+        np.testing.assert_array_equal(result.indptr, [0, 2, 2] if axis == "cell" else [0, 1, 1, 2])

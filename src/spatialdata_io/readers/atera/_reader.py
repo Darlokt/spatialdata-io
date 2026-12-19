@@ -26,7 +26,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
@@ -50,9 +50,6 @@ from spatialdata_io.readers.atera._transcripts import read_transcripts
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers.atera._cells import Cells
-    from spatialdata_io.readers.atera._layout import AteraLayout
 
 _BBOX_SIZE = 4
 
@@ -183,19 +180,15 @@ def _table_query(  # noqa: PLR0913
         raise ValueError(message)
 
     return TableQuery(
-        target, _cell_ids(table_cell_ids), _bbox(table_bbox, "table_bbox"), types, _names(feature_ids, "feature_ids")
+        target=target,
+        cell_ids=_cell_ids(table_cell_ids),
+        bbox=_bbox(table_bbox, "table_bbox"),
+        feature_types=types,
+        feature_ids=_names(feature_ids, "feature_ids"),
     )
 
 
-def _raster_options(  # noqa: PLR0913
-    selected: frozenset[Element],
-    *,
-    focus: int,
-    volume: int,
-    he_alignment: str,
-    scale_factors: Sequence[int] | Literal["auto"],
-    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
-) -> RasterOptions:
+def _check_image_selection(selected: frozenset[Element], *, focus: int, volume: int, he_alignment: str) -> None:
     """Check that each raster refinement has an applicable output."""
     if not isinstance(he_alignment, str):
         message = "he_alignment must be a string."
@@ -208,35 +201,16 @@ def _raster_options(  # noqa: PLR0913
         if level and name not in selected:
             message = f"{name}_level requires {name}."
             raise ValueError(message)
-    raster = make_raster_options(scale_factors, chunks, allow_volume=True)
-    if selected.isdisjoint(RASTERS) and (chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS):
-        message = "chunks and scale_factors require a selected image or mask."
-        raise ValueError(message)
-    return raster
 
 
-def _products(elements: Sequence[Element] | Literal["all"] | None) -> frozenset[Element]:
-    """Allow queries for all candidate roles until the manifest resolves their availability."""
-    selection = select_elements(elements, get_args(Element))
-    if selection == "all":
-        return frozenset(get_args(Element))
-    return DEFAULT_ELEMENTS if selection is None else selection
-
-
-def _check_available(layout: AteraLayout, cells: Cells | None, *, require_shapes: bool, require_raster: bool) -> None:
-    """Enforce active geometry and raster options on the resolved archive contents."""
-    if require_shapes and (cells is None or not cells.shapes):
+def _check_spatial_options(*, shapes: bool, raster: bool, require_shapes: bool, require_raster: bool) -> None:
+    """Check explicit selections before I/O and discovered products once their layers are known."""
+    if require_shapes and not shapes:
         message = "invalid_geometries requires a boundary element."
         raise ValueError(message)
-    if not (layout.morphology or layout.volume or layout.aligned or (cells and cells.labels)):
-        if require_raster:
-            message = "chunks and scale_factors require a selected image or mask."
-            raise ValueError(message)
-        if layout.counts is None and layout.transcripts is None and not (cells and cells.shapes):
-            message = "Expected a supported ROI product. Found no available elements."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, SourceIdentity("atera", "elements", layout.version), layout.root.path)
-            raise failure
+    if require_raster and not raster:
+        message = "chunks and scale_factors require a selected image or mask."
+        raise ValueError(message)
 
 
 def atera(  # noqa: PLR0913
@@ -427,7 +401,11 @@ def atera(  # noqa: PLR0913
     >>> molecules.points["transcripts"].head(1)["feature_name"].tolist()
     ['TOX3']
     """
-    selected = _products(elements)
+    choices = get_args(Element)
+    selection = select_elements(elements, choices) or DEFAULT_ELEMENTS
+
+    # In discovery mode the manifest and archive headers determine availability.
+    selected: frozenset[Element] = frozenset(choices) if selection == "all" else selection
     table = _table_query(
         selected,
         target=table_target,
@@ -439,28 +417,26 @@ def atera(  # noqa: PLR0913
 
     grid = _cell_boundary_grid(cell_boundary_level, cell_boundary_bbox, include="cell_boundaries" in selected)
     policy = validate_invalid_geometry_policy(invalid_geometries)
-    if policy != "keep" and selected.isdisjoint(BOUNDARIES):
-        message = "invalid_geometries requires a boundary element."
-        raise ValueError(message)
-
     features = _names(transcript_feature_names, "transcript_feature_names")
-    if features is not None and "transcripts" not in selected:
-        message = "transcript_feature_names requires transcripts."
-        raise ValueError(message)
-
-    raster = _raster_options(
-        selected,
-        focus=morphology_focus_level,
-        volume=morphology_3d_level,
-        he_alignment=he_alignment,
-        scale_factors=scale_factors,
-        chunks=chunks,
+    _check_image_selection(
+        selected, focus=morphology_focus_level, volume=morphology_3d_level, he_alignment=he_alignment
     )
+    raster = make_raster_options(scale_factors, chunks, allow_volume=True)
+    require_raster = chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS
+    if selection != "all":
+        _check_spatial_options(
+            shapes=not selected.isdisjoint(BOUNDARIES),
+            raster=not selected.isdisjoint(RASTERS),
+            require_shapes=policy != "keep",
+            require_raster=require_raster,
+        )
+        if features is not None and "transcripts" not in selected:
+            message = "transcript_feature_names requires transcripts."
+            raise ValueError(message)
 
     layout = discover_layout(
         path,
-        selected,
-        discover_all=elements == "all",
+        selection,
         table=table,
         grid=grid,
         he_alignment=he_alignment,
@@ -469,38 +445,31 @@ def atera(  # noqa: PLR0913
         path_policy=path_policy,
     )
 
-    if features is not None and layout.transcripts is None:
+    if selection == "all" and features is not None and layout.transcripts is None:
         message = "transcript_feature_names requires transcripts."
         raise ValueError(message)
 
     primary = open_counts(layout.counts) if layout.counts is not None else nullcontext()
     with primary as counts:
-        cells = None
-        if layout.cells is not None:
-            cells = read_cells(
-                layout.cells,
-                layout.elements,
-                raster=raster,
-                invalid_geometries=policy,
-                counts=counts,
-                grid=grid,
-            )
-
-        if elements == "all":
-            _check_available(
-                layout,
-                cells,
+        cells = read_cells(
+            layout.cells, pixel_size=layout.pixel_size, raster=raster, invalid_geometries=policy, counts=counts
+        )
+        if selection == "all":
+            has_raster = bool(layout.morphology or layout.volume or layout.aligned or cells.labels)
+            _check_spatial_options(
+                shapes=bool(cells.shapes),
+                raster=has_raster,
                 require_shapes=policy != "keep",
-                require_raster=chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS,
+                require_raster=require_raster,
             )
+            if not (has_raster or cells.shapes or counts or layout.transcripts):
+                with reading(SourceIdentity("atera", "elements", layout.version), layout.root.path):
+                    message = "Expected a supported ROI product. Found no available elements."
+                    raise ReaderFormatError(message)
 
         # Transcript assignments refer to the full population, even for a projected table.
-        tables = {}
-        if counts is not None:
-            tables["table"] = read_table(counts, cells)
-            population = counts.cells
-        else:
-            population = cells.cell_ids if cells is not None else None
+        population = counts.cells if counts is not None else cells.cell_ids
+        tables = {"table": read_table(counts, cells)} if counts is not None else {}
 
     images, image_attrs = build_images(layout, cells, raster)
 
@@ -508,13 +477,7 @@ def atera(  # noqa: PLR0913
     if layout.transcripts is not None:
         points["transcripts"] = read_transcripts(layout.transcripts, features=features, cell_ids=population)
 
-    result = SpatialData(
-        images=images,
-        labels=cells.labels if cells is not None else None,
-        shapes=cells.shapes if cells is not None else None,
-        points=points,
-        tables=tables,
-    )
+    result = SpatialData(images=images, labels=cells.labels, shapes=cells.shapes, points=points, tables=tables)
 
     if image_attrs:
         result.attrs["atera"] = image_attrs

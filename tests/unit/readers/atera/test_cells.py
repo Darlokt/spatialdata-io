@@ -18,7 +18,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._cells import Cells, read_cells
-from spatialdata_io.readers.atera._layout import CellIndex, Element, Segmentation
+from spatialdata_io.readers.atera._layout import SEGMENTATION, CellSource, Element
 from tests.integration.readers.atera import _fixtures as fx
 
 if TYPE_CHECKING:
@@ -36,9 +36,8 @@ def _read(
     scale_factors: tuple[int, ...] = (),
     chunks: tuple[int, int, int] = (1, 1024, 1024),
 ) -> Cells:
-    artifact = ArtifactFile(path)
-    source = CellIndex(artifact) if elements == ("table",) else Segmentation(artifact, pixel_size)
-    return read_cells(source, frozenset(elements), raster=make_raster_options(scale_factors, chunks))
+    source = CellSource(ArtifactFile(path), frozenset(elements) & SEGMENTATION, shared_ids="table" in elements)
+    return read_cells(source, pixel_size=pixel_size, raster=make_raster_options(scale_factors, chunks))
 
 
 class TestReadCells:

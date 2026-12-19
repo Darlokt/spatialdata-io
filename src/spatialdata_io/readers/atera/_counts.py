@@ -13,12 +13,12 @@ and control-type projections without a row query use the optional column
 index. The primary ZIP stays open while the reader reconciles cells and
 gathers selected annotations.
 
-A full CSR read fills the result in bounded batches. For projections, count
-retained entries before allocating the final buffers. Use slices for dense
-runs and gather scattered entries in one request per batch. Check every
-selected CSR row for duplicate coordinates before filtering its columns. The owned
-canonical CSR array keeps native integer values and source axis order after
-both stores close.
+The pointers give the exact output size for whole CSR rows or CSC columns.
+Read these in one pass, using slices for dense runs and gathering scattered
+entries in one request per batch. Filtering columns within CSR rows requires
+a separate pass to count retained entries. Check every selected row for
+duplicate coordinates before filtering its columns. The returned canonical
+CSR array keeps native integer values and source order after both stores close.
 
 References
 ----------
@@ -73,18 +73,17 @@ if TYPE_CHECKING:
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.atera._layout import CountSource, TableQuery
+    from spatialdata_io.readers.atera._layout import CountSource
 
 type _Index = np.int32 | np.int64
 _NNZ_BATCH = 1_048_576
-_ROW_BATCH = 65_536
+_SLICE_BATCH = 65_536
 
 
 @dataclass(frozen=True, slots=True)
 class MatrixSource:
     """The validated buffers scoped to an open matrix archive."""
 
-    artifact: ArtifactFile
     shape: tuple[int, int]
     data: zarr.Array[ArrayMetadata]
     indices: zarr.Array[ArrayMetadata]
@@ -103,9 +102,7 @@ class MatrixSource:
         return self.shape[1] if self.axis == "cell" else self.shape[0]
 
 
-def read_matrix_source(
-    root: zarr.Group, artifact: ArtifactFile, shape: tuple[int, int], *, axis: Literal["cell", "feature"]
-) -> MatrixSource:
+def read_matrix_source(root: zarr.Group, shape: tuple[int, int], *, axis: Literal["cell", "feature"]) -> MatrixSource:
     """Check matrix encoding, exact shape, integer metadata and pointer bounds.
 
     The shape always follows cell and feature order. A CSC archive
@@ -161,7 +158,7 @@ def read_matrix_source(
             f"Found X/indptr span would contain duplicate coordinates."
         )
         raise ReaderFormatError(message)
-    return MatrixSource(artifact, shape, data, indices, pointers.astype(np.int64, copy=False), axis)
+    return MatrixSource(shape, data, indices, pointers.astype(np.int64, copy=False), axis)
 
 
 def _matches_matrix_properties(properties: object, axis: Literal["cell", "feature"], shape: tuple[int, int]) -> bool:
@@ -203,12 +200,12 @@ def _check_unique(matrix: csr_array | csc_array) -> None:
         raise ReaderFormatError(message)
 
 
-def _row_batches(pointers: NDArray[np.int64]) -> Iterator[tuple[int, int]]:
-    """Yield complete CSR row spans within the row and entry limits, allowing one oversized row."""
+def _batches(pointers: NDArray[np.int64]) -> Iterator[tuple[int, int]]:
+    """Batch whole CSR rows or CSC columns, allowing one oversized slice."""
     start = 0
     while start < len(pointers) - 1:
         limit = int(np.searchsorted(pointers, int(pointers[start]) + _NNZ_BATCH, side="right")) - 1
-        stop = min(start + _ROW_BATCH, max(start + 1, limit))
+        stop = min(start + _SLICE_BATCH, max(start + 1, limit))
         yield start, stop
         start = stop
 
@@ -229,41 +226,32 @@ def _check_batch_indices(indices: NDArray[np.integer], pointers: NDArray[np.int6
                 raise ReaderFormatError(message)
 
 
-def _read_csr(source: MatrixSource) -> csr_array:
-    """Fill the full CSR buffers in bounded reads and check that all coordinates are unique."""
-    nnz = int(source.pointers[-1])
-    dtype = _index_dtype(source.shape, nnz)
-    indices = np.empty(nnz, dtype=dtype)
-    values = np.empty(nnz, dtype=source.dtype)
-    for start in range(0, nnz, _NNZ_BATCH):
-        stop = min(start + _NNZ_BATCH, nnz)
-        indices[start:stop] = _indices(source, slice(start, stop))
-        values[start:stop] = _counts(source, slice(start, stop))
-
-    result = csr_array((values, indices, source.pointers.astype(dtype, copy=False)), shape=source.shape, copy=False)
-    _check_unique(result)
-    return result
+def _selected_pointers(pointers: NDArray[np.int64], selected: NDArray[np.intp] | None) -> NDArray[np.int64]:
+    """Pack the lengths of selected CSR rows or CSC columns in source order."""
+    if selected is None:
+        return pointers
+    return np.concatenate(([0], np.cumsum(pointers[selected + 1] - pointers[selected])))
 
 
-def _row_entries(
-    pointers: NDArray[np.int64], rows: NDArray[np.intp] | None, start: int, stop: int
+def _entries(
+    pointers: NDArray[np.int64], selected: NDArray[np.intp] | None, start: int, stop: int
 ) -> slice | NDArray[np.int64]:
-    """Return a slice for contiguous CSR rows or the stored entry indices for scattered rows."""
-    if rows is None:
+    """Locate the stored entries for a batch of compressed slices."""
+    if selected is None:
         return slice(int(pointers[start]), int(pointers[stop]))
-    batch = rows[start:stop]
+    batch = selected[start:stop]
     if batch[-1] - batch[0] == len(batch) - 1:
         return slice(int(pointers[batch[0]]), int(pointers[batch[-1] + 1]))
     starts = pointers[batch]
     sizes = pointers[batch + 1] - starts
-    # Within each packed row the distance to the native entry index is constant.
+    # Within each packed slice the distance to the native entry index is constant.
     offsets = starts - (np.cumsum(sizes) - sizes)
     entries = np.repeat(offsets, sizes)
     entries += np.arange(len(entries), dtype=np.int64)
     return entries
 
 
-def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: NDArray[np.intp] | None) -> csr_array:
+def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray[np.intp] | None) -> csr_array:
     """Project selected rows and features through the native CSR in two bounded passes.
 
     Row and column positions refer to the original axes. Validate all
@@ -271,27 +259,19 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: 
     feature projection cannot hide duplicate source coordinates. Return
     an owned, sorted CSR array in the selected axis order.
     """
-    pointers = source.pointers
-    if rows is not None:
-        pointers = np.concatenate(([0], np.cumsum(pointers[rows + 1] - pointers[rows])))
-
-    column_map = None
-    if selected is not None:
-        column_map = np.full(source.shape[1], -1, dtype=np.intp)
-        column_map[selected] = np.arange(len(selected), dtype=np.intp)
-    shape = (source.shape[0] if rows is None else len(rows), source.shape[1] if selected is None else len(selected))
+    pointers = _selected_pointers(source.pointers, rows)
+    column_map = np.full(source.shape[1], -1, dtype=np.intp)
+    column_map[selected] = np.arange(len(selected), dtype=np.intp)
+    shape = (len(pointers) - 1, len(selected))
 
     # Count retained entries per row before allocating exact-size output buffers.
     output_pointers = np.empty(shape[0] + 1, dtype=np.int64)
     output_pointers[0] = 0
-    for start, stop in _row_batches(pointers):
-        entries = _row_entries(source.pointers, rows, start, stop)
+    for start, stop in _batches(pointers):
+        entries = _entries(source.pointers, rows, start, stop)
         indices = _indices(source, entries)
         local_pointers = pointers[start : stop + 1] - pointers[start]
         _check_batch_indices(indices, local_pointers)
-        if column_map is None:
-            output_pointers[start + 1 : stop + 1] = output_pointers[start] + local_pointers[1:]
-            continue
         kept = np.empty(len(indices) + 1, dtype=np.int64)
         kept[0] = 0
         np.cumsum(column_map[indices] >= 0, out=kept[1:])
@@ -301,14 +281,10 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: 
     dtype = _index_dtype(shape, nnz)
     values = np.empty(nnz, dtype=source.dtype)
     indices = np.empty(nnz, dtype=dtype)
-    for start, stop in _row_batches(pointers):
-        entries = _row_entries(source.pointers, rows, start, stop)
+    for start, stop in _batches(pointers):
+        entries = _entries(source.pointers, rows, start, stop)
         destination = slice(int(output_pointers[start]), int(output_pointers[stop]))
         native = np.asarray(source.indices.oindex[entries])
-        if column_map is None:
-            indices[destination] = native
-            values[destination] = _counts(source, entries)
-            continue
         columns = column_map[native]
         keep = columns >= 0
         indices[destination] = columns[keep]
@@ -319,50 +295,57 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: 
     return result
 
 
-def _project_csc(source: MatrixSource, selected: NDArray[np.intp] | None) -> csr_array:
-    """Read contiguous runs of selected feature columns and convert the result to CSR."""
-    if selected is None:
-        source_starts, source_stops = source.pointers[:-1], source.pointers[1:]
-    else:
-        source_starts, source_stops = source.pointers[selected], source.pointers[selected + 1]
+def _compressed_batches(
+    source: MatrixSource, selected: NDArray[np.intp] | None, pointers: NDArray[np.int64]
+) -> Iterator[tuple[slice, slice | NDArray[np.int64]]]:
+    """Pair each destination span with its native entries, splitting even a single very long column."""
+    spans = ((0, len(pointers) - 1),) if selected is None else _batches(pointers)
+    for start, stop in spans:
+        entries = _entries(source.pointers, selected, start, stop)
+        target = int(pointers[start])
+        if isinstance(entries, slice):
+            for first in range(entries.start, entries.stop, _NNZ_BATCH):
+                last = min(first + _NNZ_BATCH, entries.stop)
+                yield slice(target, target + last - first), slice(first, last)
+                target += last - first
+        else:
+            yield slice(target, int(pointers[stop])), entries
 
-    pointers = np.empty(len(source_starts) + 1, dtype=np.int64)
-    pointers[0] = 0
-    np.cumsum(source_stops - source_starts, out=pointers[1:])
+
+def _read_compressed(source: MatrixSource, selected: NDArray[np.intp] | None) -> csr_array | csc_array:
+    """Read complete CSR rows or CSC columns directly into their final compressed buffers."""
+    pointers = _selected_pointers(source.pointers, selected)
+    major = len(pointers) - 1
+    shape = (major, source.minor_size) if source.axis == "cell" else (source.minor_size, major)
     nnz = int(pointers[-1])
-    shape = (source.shape[0], len(source_starts))
     dtype = _index_dtype(shape, nnz)
     values = np.empty(nnz, dtype=source.dtype)
     indices = np.empty(nnz, dtype=dtype)
+    for destination, entries in _compressed_batches(source, selected, pointers):
+        indices[destination] = _indices(source, entries)
+        values[destination] = _counts(source, entries)
 
-    # Coalesce column spans when their stored entries touch, including across empty columns.
-    starts = np.concatenate(([0], np.flatnonzero(source_starts[1:] != source_stops[:-1]) + 1))
-    stops = np.concatenate((starts[1:], [len(source_starts)]))
-    for first_col, last_col in zip(starts, stops, strict=True):
-        begin, end = int(source_starts[first_col]), int(source_stops[last_col - 1])
-        for start in range(begin, end, _NNZ_BATCH):
-            stop = min(start + _NNZ_BATCH, end)
-            target = int(pointers[first_col]) + start - begin
-            destination = slice(target, target + stop - start)
-            indices[destination] = _indices(source, slice(start, stop))
-            values[destination] = _counts(source, slice(start, stop))
-
-    result = csc_array((values, indices, pointers.astype(dtype, copy=False)), shape=shape, copy=False)
+    constructor = csr_array if source.axis == "cell" else csc_array
+    result = constructor((values, indices, pointers.astype(dtype, copy=False)), shape=shape, copy=False)
     _check_unique(result)
-    return result.tocsr()
+    return result
 
 
 def read_expression(
     source: MatrixSource, selected: NDArray[np.intp] | None, *, rows: NDArray[np.intp] | None = None
 ) -> csr_array:
-    """Read counts in source feature order as finite, owned canonical CSR."""
+    """Read counts in source order as an owned canonical CSR array.
+
+    An unrestricted axis is represented by None. Even without an explicit
+    row query, omitted outlines may restrict a boundary-linked table after
+    discovery selected the CSC archive.
+    """
     if source.axis == "feature":
-        result = _project_csc(source, selected)
-    elif rows is None and (selected is None or len(selected) == source.shape[1]):
-        result = _read_csr(source)
-    else:
-        result = _project_csr(source, selected, rows)
-    return as_csr_array(result)
+        result = as_csr_array(_read_compressed(source, selected))
+        return result if rows is None else result[rows, :]
+    if selected is None:
+        return as_csr_array(_read_compressed(source, rows))
+    return as_csr_array(_project_csr(source, selected, rows))
 
 
 @contextmanager
@@ -436,9 +419,9 @@ class Axis:
     required: pd.DataFrame
 
 
-def _axis(root: zarr.Group, artifact: ArtifactFile, name: str, required: tuple[str, ...]) -> Axis:
+def _axis(root: zarr.Group, name: str, required: tuple[str, ...]) -> Axis:
     """Read the identity and required columns once, keeping the remaining slots on disk."""
-    source = frame_source(root, artifact, name, required)
+    source = frame_source(root, name, required)
     index = pd.Index(read_column(source, source.identifier))
     validate_strings(index, source.identifier)
     values = {column: read_column(source, column, size=len(index)) for column in required[1:]}
@@ -456,8 +439,7 @@ class Counts:
     cells: pd.Index
     columns: NDArray[np.intp] | None
     csr: MatrixSource
-    csc: ArtifactFile | None
-    query: TableQuery
+    source: CountSource
 
 
 def _select_features(
@@ -491,26 +473,26 @@ def open_counts(source: CountSource) -> Generator[Counts]:
     query = source.query
     with _open_matrix(source.csr) as (root, context):
         with reading_arrays(context, source.csr):
-            obs = _axis(root, source.csr, "obs", TABLE_OBS_REQUIRED)
-            var = _axis(root, source.csr, "var", TABLE_VAR_REQUIRED)
+            obs = _axis(root, "obs", TABLE_OBS_REQUIRED)
+            var = _axis(root, "var", TABLE_VAR_REQUIRED)
             cells = cell_index(obs.required["cell_id"])
             for name in ("feature_name", "feature_type"):
                 validate_strings(pd.Index(var.required[name]), name, unique=False)
             columns = _select_features(var.required, feature_types=query.feature_types, feature_ids=query.feature_ids)
-            csr = read_matrix_source(root, source.csr, (len(cells), len(var.required)), axis="cell")
-        yield Counts(root, context, obs, var, cells, columns, csr, source.csc, query)
+            csr = read_matrix_source(root, (len(cells), len(var.required)), axis="cell")
+        yield Counts(root, context, obs, var, cells, columns, csr, source)
 
 
 def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
     """Read selected counts, requiring the optional CSC to match the primary axes and dtype."""
-    artifact = counts.csc
+    artifact = counts.source.csc
     if artifact is None:
-        with reading_arrays(counts.context, counts.csr.artifact):
+        with reading_arrays(counts.context, counts.source.csr):
             return read_expression(counts.csr, counts.columns, rows=rows)
 
     with _open_matrix(artifact) as (root, context), reading_arrays(context, artifact):
-        obs = _axis(root, artifact, "obs", TABLE_OBS_REQUIRED)
-        var = _axis(root, artifact, "var", ("feature_id",))
+        obs = _axis(root, "obs", TABLE_OBS_REQUIRED)
+        var = _axis(root, "var", ("feature_id",))
         for name, actual, expected in (
             ("barcode", obs.required.index, counts.obs.required.index),
             ("cell_id", cell_index(obs.required["cell_id"]), counts.cells),
@@ -518,14 +500,12 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
         ):
             if not actual.equals(expected):
                 message = (
-                    f"Expected identical IDs and order to {counts.csr.artifact}. "
-                    f"Found CSC {name} axis differs from CSR."
+                    f"Expected identical IDs and order to {counts.source.csr}. Found CSC {name} axis differs from CSR."
                 )
                 raise ReaderFormatError(message)
 
-        source = read_matrix_source(root, artifact, counts.csr.shape, axis="feature")
+        source = read_matrix_source(root, counts.csr.shape, axis="feature")
         if source.dtype != counts.csr.dtype:
             message = f"Expected the CSR count dtype {counts.csr.dtype}. Found CSC count dtype {source.dtype}."
             raise ReaderFormatError(message)
-        result = read_expression(source, counts.columns)
-        return result if rows is None else result[rows, :]
+        return read_expression(source, counts.columns, rows=rows)

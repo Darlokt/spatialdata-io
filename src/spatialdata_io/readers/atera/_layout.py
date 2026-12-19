@@ -58,8 +58,9 @@ Element = Literal[
 type TableTarget = Literal["cell_labels", "cell_boundaries"]
 type Box = tuple[float, float, float, float]
 DEFAULT_ELEMENTS: frozenset[Element] = frozenset(("morphology_focus", "cell_labels"))
-BOUNDARIES = frozenset(("cell_boundaries", "nucleus_boundaries"))
-MASKS = frozenset(("cell_labels", "nucleus_labels"))
+BOUNDARIES: frozenset[Element] = frozenset(("cell_boundaries", "nucleus_boundaries"))
+MASKS: frozenset[Element] = frozenset(("cell_labels", "nucleus_labels"))
+SEGMENTATION = MASKS | BOUNDARIES
 RASTERS = MASKS | {"morphology_focus", "morphology_3d", "he_image", "if_image"}
 
 
@@ -104,11 +105,10 @@ _ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
 
 @dataclass(frozen=True, slots=True)
 class Morphology:
-    """One selected native OME series and its manifest calibration."""
+    """One selected native OME series and its stored XY level."""
 
     path: ArtifactFile
     level: int
-    pixel_size: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,17 +119,20 @@ class Volume(Morphology):
 
 
 @dataclass(frozen=True, slots=True)
-class CellIndex:
-    """Identity and physical boxes only, independent of raster calibration."""
+class CellSource:
+    """One cells archive and the outputs that need it.
+
+    A table box alone needs the identity axis and physical boxes. Only
+    masks and outlines depend on grid calibration. In discovery mode,
+    the archive determines which of those layers are present. When a
+    table or transcripts share the segmentation, they need its complete
+    cell ID axis even if the only requested layer is a mask.
+    """
 
     path: ArtifactFile
-
-
-@dataclass(frozen=True, slots=True)
-class Segmentation(CellIndex):
-    """Cells archive and the independent manifest calibration for its mask grid."""
-
-    pixel_size: float | None
+    layers: frozenset[Element]
+    shared_ids: bool
+    grid: GriddedCellSelection | None = None
     discover_all: bool = False
 
 
@@ -143,14 +146,6 @@ class CountSource:
 
 
 @dataclass(frozen=True, slots=True)
-class RegisteredStain:
-    """Post-run image with the source of its registration and the fixed DAPI pitch."""
-
-    image: AlignedImage
-    pixel_size: float | None
-
-
-@dataclass(frozen=True, slots=True)
 class AteraLayout:
     """Manifest versions and selected artifact, calibration and query details for one ROI."""
 
@@ -158,12 +153,12 @@ class AteraLayout:
     version: str
     analysis_version: str | None
     counts: CountSource | None
-    cells: CellIndex | None
+    cells: CellSource | None
     transcripts: ArtifactFile | None
     morphology: Morphology | None
     volume: Volume | None
-    aligned: tuple[AlignedImage | RegisteredStain, ...]
-    elements: frozenset[Element]
+    aligned: tuple[AlignedImage, ...]
+    pixel_size: float | None
 
 
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
@@ -221,15 +216,15 @@ def _registration(
 
 
 def _post_run_images(
-    root: DatasetRoot, manifest: Manifest, selected: frozenset[Element], mode: HeAlignment, *, optional: bool
-) -> tuple[AlignedImage | RegisteredStain, ...]:
+    root: DatasetRoot, version: str, selected: frozenset[Element], mode: HeAlignment, *, optional: bool
+) -> tuple[AlignedImage, ...]:
     """Pair only requested stains in the logical ROI directory."""
     if selected.isdisjoint(("he_image", "if_image")):
         return ()
-    context = SourceIdentity("atera", "post-Atera images", manifest.version)
+    context = SourceIdentity("atera", "post-Atera images", version)
     with reading(context, root.path):
         entries = list_directory(root.path)
-    images: list[AlignedImage | RegisteredStain] = []
+    images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
         if f"{kind}_image" not in selected:
             continue
@@ -243,8 +238,7 @@ def _post_run_images(
             path = matches[0]
             file = root.file(path)
         alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
-        image = AlignedImage(file, kind, alignment)
-        images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
+        images.append(AlignedImage(file, kind, alignment))
     return tuple(images)
 
 
@@ -261,7 +255,7 @@ def _available(
     if manifest.declares("explorer_files", "transcripts_zarr_filepath"):
         products.add("transcripts")
     if manifest.declares("explorer_files", "cells_zarr_filepath") or grid is not None:
-        products.update(("cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries"))
+        products.update(SEGMENTATION)
 
     if manifest.declares("explorer_files", "cell_feature_zarr_filepath"):
         products.add("table")
@@ -278,10 +272,9 @@ def _available(
 
 def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifact.
     path: str | Path,
-    selected: frozenset[Element],
+    selected: frozenset[Element] | Literal["all"],
     *,
     table: TableQuery | None = None,
-    discover_all: bool = False,
     grid: GriddedCellSelection | None = None,
     he_alignment: HeAlignment = "auto",
     focus_level: int = 0,
@@ -308,6 +301,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
             raise failure from error
         raise
     manifest = read_manifest(file)
+    discover_all = selected == "all"
     if discover_all:
         selected, table = _available(manifest, table, grid, focus_level, volume_level)
 
@@ -316,46 +310,52 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
         if table.use_csc(grid) and (ref := manifest.csc_reference()) is not None:
-            with reading(ref[1]):
-                csc = root.optional_file(ref[0])
+            reference, identity = ref
+            with reading(identity):
+                csc = root.optional_file(reference)
         counts = CountSource(csr, csc, table)
 
-    cells: CellIndex | None = None
-    if not selected.isdisjoint(MASKS | BOUNDARIES):
-        cells = Segmentation(
-            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.pixel_size(), discover_all
+    layers = selected & SEGMENTATION
+    cells = None
+    if layers or (table is not None and table.bbox is not None):
+        archive = _require_file(root, manifest, "explorer_files", "cells_zarr_filepath")
+        cells = CellSource(
+            archive,
+            layers,
+            shared_ids=table is not None or "transcripts" in selected,
+            grid=grid,
+            discover_all=discover_all,
         )
-    elif table is not None and table.bbox is not None:
-        cells = CellIndex(_require_file(root, manifest, "explorer_files", "cells_zarr_filepath"))
 
     focus = None
     if "morphology_focus" in selected:
-        focus = Morphology(
-            _require_file(root, manifest, "images", "morphology_2d_filepath"),
-            focus_level,
-            manifest.pixel_size(),
-        )
+        focus = Morphology(_require_file(root, manifest, "images", "morphology_2d_filepath"), focus_level)
 
     volume = None
     if "morphology_3d" in selected:
         volume = Volume(
             _require_file(root, manifest, "images", "morphology_3d_filepath"),
             volume_level,
-            manifest.pixel_size(),
             manifest.spacing("z_step_size"),
         )
 
+    transcripts = None
+    if "transcripts" in selected:
+        transcripts = _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath")
+    aligned = _post_run_images(root, manifest.version, selected, he_alignment, optional=discover_all)
+
+    # All registrations use the same full-resolution XY pitch. Box-only queries
+    # already have physical coordinates, and unregistered stains stay in pixels.
+    needs_pitch = layers or focus or volume or any(image.alignment is not None for image in aligned)
     return AteraLayout(
-        root,
-        manifest.version,
-        manifest.analysis_version,
-        counts,
-        cells,
-        _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath")
-        if "transcripts" in selected
-        else None,
-        focus,
-        volume,
-        _post_run_images(root, manifest, selected, he_alignment, optional=discover_all),
-        selected,
+        root=root,
+        version=manifest.version,
+        analysis_version=manifest.analysis_version,
+        counts=counts,
+        cells=cells,
+        transcripts=transcripts,
+        morphology=focus,
+        volume=volume,
+        aligned=aligned,
+        pixel_size=manifest.pixel_size() if needs_pitch else None,
     )

@@ -62,7 +62,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._cells import Cells
     from spatialdata_io.readers.atera._counts import Axis, Counts
-    from spatialdata_io.readers.atera._schemas import FrameSource
 
 _EMBEDDING_DIMENSIONS = 2
 
@@ -78,7 +77,7 @@ def match_cells(counts: Counts, cell_ids: pd.Index, path: ArtifactFile) -> NDArr
             f"Found missing in segmentation {missing!r}, extra {extra!r}."
         )
         failure = ReaderFormatError(message)
-        add_source_note(failure, counts.context, counts.csr.artifact)
+        add_source_note(failure, counts.context, counts.source.csr)
         raise failure
     return positions
 
@@ -88,10 +87,6 @@ def _frame(axis: Axis, selected: NDArray[np.intp] | None) -> tuple[pd.DataFrame,
     source = axis.source
     full = axis.required
     chosen = full if selected is None else full.iloc[selected]
-    data = {
-        name: chosen[name].array if name in full else read_column(source, name, size=len(full), selected=selected)
-        for name in source.columns
-    }
     if source.identifier == "barcode":
         conflicts = [name for name in TABLE_OBS_RESERVED if contains_element_name(source.columns, name)]
         if conflicts:
@@ -100,37 +95,36 @@ def _frame(axis: Axis, selected: NDArray[np.intp] | None) -> tuple[pd.DataFrame,
 
     reserved = (*TABLE_OBS_REQUIRED, *TABLE_CENTROIDS) if source.identifier == "barcode" else TABLE_VAR_REQUIRED
     names = sanitize_column_names(source.columns, source=f"atera: {source.group.path} annotations", reserved=reserved)
-    columns = dict(zip(names, data.values(), strict=True))
-    colors = _colors(source, data, names)
+    columns = {}
+    colors: dict[str, list[str]] = {}
+    for original, name in zip(source.columns, names, strict=True):
+        values = (
+            chosen[original].array
+            if original in full
+            else read_column(source, original, size=len(full), selected=selected)
+        )
+        columns[name] = values
+        if isinstance(values, pd.Categorical):
+            palette = _palette(group_at(source.group, original), len(values.categories))
+            if palette is not None:
+                colors[f"{name}_colors"] = palette
+
     return pd.DataFrame(columns, index=chosen.index), colors
 
 
-def _colors(
-    source: FrameSource,
-    data: dict[str, NDArray[np.generic] | pd.Categorical | pd.api.extensions.ExtensionArray],
-    names: list[str],
-) -> dict[str, list[str]]:
-    """Decode packed RGBA palettes for categorical annotations that declare colors."""
-    colors: dict[str, list[str]] = {}
-    for original, name in zip(source.columns, names, strict=True):
-        values = data[original]
-        if not isinstance(values, pd.Categorical):
-            continue
-        group = group_at(source.group, original)
-        if "color" in group:
-            color = array(group, "color")
-            if (
-                anndata_encoding(color) != ARRAY_ENCODING
-                or color.dtype.newbyteorder("=") not in {np.dtype(np.int32), np.dtype(np.uint32)}
-                or color.shape != (len(values.categories),)
-            ):
-                message = (
-                    f"Expected one packed 32-bit RGBA value per category. Found invalid color array for {group.path}."
-                )
-                raise ReaderFormatError(message)
-            packed = np.asarray(color[:], dtype=np.uint32)
-            colors[f"{name}_colors"] = [f"#{value:08x}" for value in packed]
-    return colors
+def _palette(group: zarr.Group, size: int) -> list[str] | None:
+    """Decode one packed RGBA value for every category, including unused ones."""
+    if "color" not in group:
+        return None
+    color = array(group, "color")
+    if (
+        anndata_encoding(color) != ARRAY_ENCODING
+        or color.dtype.newbyteorder("=") not in {np.dtype(np.int32), np.dtype(np.uint32)}
+        or color.shape != (size,)
+    ):
+        message = f"Expected one packed 32-bit RGBA value per category. Found invalid color array for {group.path}."
+        raise ReaderFormatError(message)
+    return [f"#{value:08x}" for value in np.asarray(color[:], dtype=np.uint32)]
 
 
 def _embeddings(
@@ -193,66 +187,63 @@ def _add_centroids(table: AnnData, coords: NDArray[np.float64]) -> None:
     set_position_metadata(table, {"spatial": description})
 
 
-def _select_rows(ids: pd.Index, selected_cells: pd.Index | None) -> NDArray[np.intp] | None:
-    """Resolve requested cells to native row order and report unknown IDs."""
-    if selected_cells is None:
-        return None
-    positions = ids.get_indexer(selected_cells)
-    if (positions < 0).any():
-        missing = selected_cells[positions < 0][:5].tolist()
-        message = f"Atera cell IDs absent from the count matrix: {missing!r}."
-        raise ValueError(message)
-    return None if len(positions) == len(ids) else np.sort(positions)
+def _table_rows(counts: Counts, cells: Cells) -> tuple[NDArray[np.intp] | None, pd.Index | None]:
+    """Resolve the final matrix rows and independent target membership.
 
-
-def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] | None, pd.Index | None]:
-    """Return matrix row positions and independent expected target IDs.
-
-    Boundary links intersect the requested cells with surviving shapes.
-    Label links keep the original mask ordinals, even if a projection
-    skips cells or the matrix order differs from segmentation order.
+    Check every requested ID before intersecting with surviving shapes.
+    Sort the retained positions once to restore barcode order. Mask
+    membership always uses the original segmentation ordinals.
     """
-    target = counts.query.target
-    if counts.query.cell_ids is not None:
-        requested = pd.Index(counts.query.cell_ids, dtype="int64")
+    query = counts.source.query
+    requested = pd.Index(query.cell_ids, dtype="int64") if query.cell_ids is not None else cells.selected_ids
+    expected = cells.shapes[query.target].index if query.target == "cell_boundaries" else None
+    if requested is None:
+        rows = counts.cells.get_indexer(expected) if expected is not None else None
     else:
-        requested = cells.selected_ids if cells is not None else None
+        rows = counts.cells.get_indexer(requested)
+        if (rows < 0).any():
+            missing = requested[rows < 0][:5].tolist()
+            message = f"Atera cell IDs absent from the count matrix: {missing!r}."
+            raise ValueError(message)
 
-    # Check every requested ID before intersecting with surviving boundaries.
-    rows = _select_rows(counts.cells, requested)
-    if target is None:
-        return rows, None
-    if cells is None or cells.cell_ids is None or cells.positions is None:
-        msg = "Linked Atera table requires reconciled cell populations."
-        raise RuntimeError(msg)
+        if expected is not None:
+            # Both indexers still follow request order. Keep the same entries
+            # from the independent shape index and the matrix row positions.
+            owners = expected.get_indexer(requested)
+            retained = owners >= 0
+            expected = expected.take(owners[retained])
+            rows = rows[retained]
 
-    if target == "cell_boundaries":
-        index = cells.shapes[target].index
-        expected = index if requested is None else index[index.isin(requested)]
-        rows = _select_rows(counts.cells, expected)
-    elif requested is None:
-        expected = pd.RangeIndex(1, len(cells.cell_ids) + 1)
-    else:
-        expected = pd.Index(cells.cell_ids.get_indexer(requested) + 1)
+    if query.target == "cell_labels":
+        if cells.cell_ids is None:
+            msg = "Linked Atera table requires the segmentation cell index."
+            raise RuntimeError(msg)
+        expected = (
+            pd.RangeIndex(1, len(cells.cell_ids) + 1)
+            if requested is None
+            else pd.Index(cells.cell_ids.get_indexer(requested) + 1)
+        )
 
-    if expected.empty:
-        message = f"Expected at least one linked cell. Found empty linked {target}."
+    if expected is not None and expected.empty:
+        message = f"Expected at least one linked cell. Found empty linked {query.target}."
         failure = ReaderFormatError(message)
-        add_source_note(failure, counts.context, counts.csr.artifact)
+        add_source_note(failure, counts.context, counts.source.csr)
         raise failure
+    if rows is not None:
+        rows = None if len(rows) == len(counts.cells) else np.sort(rows)
     return rows, expected
 
 
-def read_table(counts: Counts, cells: Cells | None) -> AnnData:
+def read_table(counts: Counts, cells: Cells) -> AnnData:
     """Build the projected table in matrix order and link it only when a target is selected.
 
     Apply the same row and feature selections to counts, annotations
     and embeddings. Cell boundaries use packed cell IDs as instance keys.
     Mask labels use one-based positions in the full segmentation archive.
     """
-    target = counts.query.target
+    target = counts.source.query.target
     rows, expected = _table_rows(counts, cells)
-    root, csr = counts.root, counts.csr.artifact
+    root, csr = counts.root, counts.source.csr
     with reading_arrays(counts.context, csr):
         obs, obs_colors = _frame(counts.obs, rows)
         var, var_colors = _frame(counts.var, counts.columns)
@@ -266,11 +257,14 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
         descriptors = analysis_descriptors(root)
 
         instance = "cell_id"
+        if target == "cell_labels":
+            if cells.positions is None:
+                msg = "Label linkage requires reconciled cell populations."
+                raise RuntimeError(msg)
+            positions = cells.positions if rows is None else cells.positions[rows]
+            obs["label_id"] = (positions + 1).astype(np.uint32)
+            instance = "label_id"
         if target is not None:
-            if target == "cell_labels" and cells is not None and cells.positions is not None:
-                positions = cells.positions if rows is None else cells.positions[rows]
-                obs["label_id"] = (positions + 1).astype(np.uint32)
-                instance = "label_id"
             obs["region"] = constant_categorical(target, len(obs))
 
         prepare_anndata_dataframe(obs)

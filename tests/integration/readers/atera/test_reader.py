@@ -92,6 +92,25 @@ class TestAtera:
         assert not isinstance(restored, dict)
         np.testing.assert_array_equal(restored.to_affine_matrix(axes, axes), np.diag([1, 0.5, 0.5, 1]))
 
+    def test_registered_stain_uses_mask_calibration_without_morphology(self, tmp_path: Path) -> None:
+        path = write_manifest(tmp_path)
+        manifest = json.loads(path.read_text())
+        del manifest["pixel_size"]
+        path.write_text(json.dumps(manifest))
+        write_cells(tmp_path / "cells.zarr.zip")
+        tifffile.imwrite(tmp_path / "sample_if_image.ome.tif", np.zeros((16, 16), dtype=np.uint8))
+        (tmp_path / "sample_if_imagealignment.csv").write_text("2,0,8\n0,2,4\n0,0,1\n")
+
+        with pytest.warns(UserWarning, match="atera.*mask.*homogeneous_transform"):
+            data = atera(tmp_path, elements=["cell_labels", "if_image"])
+        transform = get_transformation(data.images["if_image"], "global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(
+            transform.to_affine_matrix(("x", "y"), ("x", "y")), [[0.5, 0, 2], [0, 0.5, 1], [0, 0, 1]]
+        )
+        with pytest.raises(ReaderFormatError, match="alignment without pixel_size"):
+            atera(tmp_path, elements=["if_image"])
+
     @pytest.mark.parametrize("registration", ["matrix", "paired", "keypoints", "none"])
     def test_post_run_images_use_the_finest_morphology_spacing(self, tmp_path: Path, *, registration: str) -> None:
         write_manifest(tmp_path)
@@ -499,10 +518,19 @@ class TestAtera:
             tmp_path / "cells.zarr.zip", overrides={"polygon_sets/1/num_vertices": np.array([5, 0, 5], np.int32)}
         )
         for target in ("cell_boundaries", "cell_labels"):
-            data = atera(tmp_path, elements=["table", "cell_boundaries", "cell_labels"], table_target=target)
+            # An explicit feature ID selects CSC before outline omissions are known.
+            data = atera(
+                tmp_path,
+                elements=["table", "cell_boundaries", "cell_labels"],
+                table_target=target,
+                feature_ids=["ENSG_A"],
+            )
             assert data.shapes["cell_boundaries"]["label_id"].tolist() == [1, 3]
             expected = [BARCODES[0], BARCODES[1]] if target == "cell_boundaries" else list(BARCODES)
-            assert data.tables["table"].obs_names.tolist() == expected
+            table = data.tables["table"]
+            assert table.obs_names.tolist() == expected
+            assert isinstance(table.X, csr_array)
+            np.testing.assert_array_equal(table.X.toarray(), [[11], [0], [17]][: len(expected)])
             if target == "cell_labels":
                 assert data.tables["table"].obs["label_id"].tolist() == [3, 1, 2]
 
@@ -694,6 +722,20 @@ def test_focus_grid_checks_the_base_even_for_coarser_selection(tmp_path: Path) -
         atera(tmp_path, morphology_focus_level=1)
 
 
+def test_explicit_ids_are_checked_before_intersecting_surviving_boundaries(tmp_path: Path) -> None:
+    write_manifest(tmp_path)
+    write_matrices(tmp_path)
+    write_cells(tmp_path / "cells.zarr.zip", invalid_cell=True)
+    with pytest.raises(ValueError, match=r"absent from the count matrix.*999"):
+        atera(
+            tmp_path,
+            elements=("table", "cell_boundaries"),
+            table_target="cell_boundaries",
+            table_cell_ids=(MATRIX_CELL_IDS[1], 999),
+            invalid_geometries="drop",
+        )
+
+
 @pytest.mark.parametrize("linked", [True, False])
 def test_population_mismatch_precedes_row_and_geometry_filters(tmp_path: Path, *, linked: bool) -> None:
     write_manifest(tmp_path)
@@ -830,6 +872,46 @@ def test_all_authoritative_manifest_references(tmp_path: Path, *, with_csc: bool
     with pytest.raises(FileNotFoundError) as caught:
         atera(tmp_path, elements="all")
     assert caught.value.filename == str(primary)
+
+
+@pytest.mark.parametrize(
+    ("options", "error", "match"),
+    [
+        ({}, ReaderFormatError, "no available elements"),
+        ({"table_target": None}, ValueError, "require table"),
+        ({"transcript_feature_names": ["G1"]}, ValueError, "requires transcripts"),
+        ({"invalid_geometries": "drop"}, ValueError, "requires a boundary"),
+        ({"chunks": 256}, ValueError, "require a selected image or mask"),
+    ],
+)
+def test_all_checks_options_against_available_products(
+    tmp_path: Path, options: dict[str, object], error: type[Exception], match: str
+) -> None:
+    path = write_manifest(tmp_path)
+    manifest = json.loads(path.read_text())
+    del manifest["images"], manifest["explorer_files"]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(error, match=match):
+        atera(tmp_path, elements="all", **options)  # pyrefly: ignore[bad-argument-type] - Invalid option combinations.
+
+
+def test_all_requires_the_link_target_even_if_other_layers_exist(tmp_path: Path) -> None:
+    path = write_manifest(tmp_path)
+    manifest = json.loads(path.read_text())
+    del manifest["images"], manifest["explorer_files"]["transcripts_zarr_filepath"]
+    path.write_text(json.dumps(manifest))
+    write_matrices(tmp_path)
+    archive = tmp_path / "cells.zarr.zip"
+    write_cells(archive, overrides={"masks/1": None})
+
+    with pytest.raises(ReaderFormatError, match="missing cell_labels") as caught:
+        atera(tmp_path, elements="all")
+    assert sum(str(archive) in note for note in caught.value.__notes__) == 1
+
+    data = atera(tmp_path, elements="all", table_target=None)
+    assert set(data.labels) == {"nucleus_labels"}
+    assert set(data.shapes) == {"cell_boundaries", "nucleus_boundaries"}
+    assert data.tables["table"].obs_names.tolist() == list(BARCODES)
 
 
 def test_docstring_atera(tmp_path: Path, run_docstring: RunDocstring) -> None:

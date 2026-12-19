@@ -12,6 +12,7 @@ from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
+from spatialdata_io.readers.atera._cells import Cells
 from spatialdata_io.readers.atera._counts import open_counts
 from spatialdata_io.readers.atera._layout import CountSource, TableQuery
 from spatialdata_io.readers.atera._tables import read_table
@@ -53,7 +54,7 @@ def _read(
 ) -> AnnData:
     query = TableQuery(None, feature_types=feature_types, feature_ids=feature_ids)
     with open_counts(CountSource(csr, csc if query.use_csc(None) else None, query)) as counts:
-        return read_table(counts, None)
+        return read_table(counts, Cells())
 
 
 class TestReadTable:

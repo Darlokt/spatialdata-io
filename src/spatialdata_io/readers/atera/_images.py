@@ -49,12 +49,12 @@ from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.atera._layout import RegisteredStain, Volume
+from spatialdata_io.readers.atera._layout import Volume
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._explorer.alignment import AlignedImage, ImageRegistration
+    from spatialdata_io.readers._explorer.alignment import ImageRegistration
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -85,36 +85,12 @@ def _native_reduction(grids: tuple[tuple[int, int], ...]) -> int:
     return reduction
 
 
-def read_aligned_images(
-    sources: tuple[AlignedImage | RegisteredStain, ...],
-    *,
-    version: str,
-    raster: RasterOptions,
-    recovered_pitch: float | None,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, ImageRegistration]]:
-    """Register each stain to ROI micrometres when possible, otherwise retain its own pixel frame."""
-    records: dict[str, ImageRegistration] = {}
-    images: dict[str, DataArray | DataTree] = {}
-    for source in sources:
-        image = source.image if isinstance(source, RegisteredStain) else source
-        context = SourceIdentity("atera", f"post-Atera {image.kind.upper()} image", version)
-        transformations, records[image.name] = image_registration(
-            image.alignment,
-            pixel_frame=f"{image.name}_pixels",
-            pixel_size=(source.pixel_size or recovered_pitch) if isinstance(source, RegisteredStain) else None,
-            context=context,
-        )
-        images[image.name] = read_post_run_image(
-            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
-        )
-    return images, records
-
-
 def read_morphology(
     source: Morphology,
     *,
     version: str,
     raster: RasterOptions,
+    pixel_size: float | None,
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None,
 ) -> tuple[DataArray | DataTree, float | None]:
     """Return the selected native level and any native pitch recovered from OME.
@@ -181,7 +157,7 @@ def read_morphology(
         calibration = ome_pixel_sizes_um(metadata, series=selection.series, axes=("x", "y", "z"))
         require_matching_pixel_sizes(
             calibration,
-            (source.pixel_size, source.pixel_size, z_step),
+            (pixel_size, pixel_size, z_step),
             axes="xyz",
         )
 
@@ -189,11 +165,11 @@ def read_morphology(
 
         # OME spacing describes the finest level. Scale only the returned image.
         recovered = None
-        if source.pixel_size is None:
+        if pixel_size is None:
             recovered = ome_pitch(calibration[0], calibration[1])
             xy = recovered * factor
         else:
-            xy = source.pixel_size * factor
+            xy = pixel_size * factor
 
     decoded = read_tiff(selection, identity=context)
     if z_step is None:
@@ -228,22 +204,22 @@ def read_morphology(
 
 def build_images(
     layout: AteraLayout,
-    cells: Cells | None,
+    cells: Cells,
     raster: RasterOptions,
 ) -> tuple[dict[str, DataArray | DataTree], dict[str, JsonValue]]:
     """Resolve the native ROI pitch before registering any post-run stains."""
     images: dict[str, DataArray | DataTree] = {}
     pitches = []
 
-    if layout.morphology is not None:
-        images["morphology_focus"], pitch = read_morphology(
-            layout.morphology, version=layout.version, raster=raster, mask_grid=cells.mask_grid if cells else None
+    for name, source, mask_grid in (
+        ("morphology_focus", layout.morphology, cells.mask_grid),
+        ("morphology_3d", layout.volume, None),
+    ):
+        if source is None:
+            continue
+        images[name], pitch = read_morphology(
+            source, version=layout.version, raster=raster, pixel_size=layout.pixel_size, mask_grid=mask_grid
         )
-        if pitch is not None:
-            pitches.append(pitch)
-
-    if layout.volume is not None:
-        images["morphology_3d"], pitch = read_morphology(layout.volume, version=layout.version, raster=raster)
         if pitch is not None:
             pitches.append(pitch)
 
@@ -251,18 +227,21 @@ def build_images(
     # requests a coarser morphology level.
     recovered = recover_pitch(
         pitches,
-        cells.recovered_spacing if cells else None,
+        cells.recovered_spacing,
         context=SourceIdentity("atera", "pixel grid", layout.version),
         path=layout.root.path,
     )
 
-    aligned, records = read_aligned_images(
-        layout.aligned,
-        version=layout.version,
-        raster=raster,
-        recovered_pitch=recovered["pixel_size_um"] if recovered else None,
-    )
-    images.update(aligned)
+    pixel_size = recovered["pixel_size_um"] if recovered else layout.pixel_size
+    records: dict[str, ImageRegistration] = {}
+    for image in layout.aligned:
+        context = SourceIdentity("atera", f"post-Atera {image.kind.upper()} image", layout.version)
+        transformations, records[image.name] = image_registration(
+            image.alignment, pixel_frame=f"{image.name}_pixels", pixel_size=pixel_size, context=context
+        )
+        images[image.name] = read_post_run_image(
+            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
+        )
 
     attrs: dict[str, JsonValue] = {}
     if records:

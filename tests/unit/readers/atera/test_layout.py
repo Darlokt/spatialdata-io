@@ -61,7 +61,7 @@ class TestDiscoverLayout:
         layout = discover_layout(tmp_path, frozenset({"morphology_focus"}), path_policy="strict")
         assert layout.morphology is not None
         assert layout.morphology.path == image
-        assert layout.morphology.pixel_size == 0.25
+        assert layout.pixel_size == 0.25
 
     def test_xenium_preview(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
