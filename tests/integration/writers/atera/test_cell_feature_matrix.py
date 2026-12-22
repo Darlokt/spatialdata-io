@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
-from zipfile import ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 import pandas as pd
@@ -22,6 +22,7 @@ from tests.integration.readers.atera._fixtures import (
     DESCRIPTORS,
     FEATURE_IDS,
     MATRIX_CELL_IDS,
+    TYPE_CATEGORIES,
     write_cells,
     write_manifest,
     write_matrices,
@@ -64,8 +65,46 @@ def test_native_roundtrip(tmp_path: Path) -> None:
         with ZipFile(path) as archive:
             assert len(set(archive.namelist())) == len(archive.namelist())
             attrs = json.loads(archive.read(".zattrs"))
-            assert attrs["matrix_properties"]["major_axis"] == axis
-            assert attrs["version"] == {"major": 0, "minor": 1}
+            assert all(member.compress_type == ZIP_STORED for member in archive.infolist())
+            assert attrs == {
+                "encoding-type": "anndata",
+                "encoding-version": "0.1.0",
+                "version": {"major": 0, "minor": 1},
+                "matrix_properties": {
+                    "major_axis": axis,
+                    "num_cells": 3,
+                    "num_features": 4,
+                    "feature_types": ["Gene Expression", "Negative Control Probe", "Unassigned Codeword"],
+                },
+                "obs": [
+                    {"name": "barcode", "dtype": "string"},
+                    {"name": "cell_id", "dtype": "integer"},
+                    {"name": "centroid_column", "dtype": "float"},
+                    {"name": "centroid_row", "dtype": "float"},
+                    {
+                        "name": "azimuth_broad",
+                        "dtype": "categorical",
+                        "ordered": True,
+                        "categories": ["type B", "type A"],
+                    },
+                    {"name": "filtered", "dtype": "boolean"},
+                ],
+                "var": [
+                    {"name": "feature_id", "dtype": "string"},
+                    {"name": "feature_name", "dtype": "string"},
+                    {
+                        "name": "feature_type",
+                        "dtype": "categorical",
+                        "ordered": True,
+                        "categories": list(TYPE_CATEGORIES),
+                    },
+                    {"name": "de_azimuth_type_A_logfc", "dtype": "float"},
+                ],
+                "obsm": [{"name": "X_pca", "length": 2}],
+                "varm": [{"name": "loadings", "length": 1}],
+                "downsampled_obsm": None,
+                **DESCRIPTORS,
+            }
             assert json.loads(archive.read("X/.zattrs"))["encoding-type"] == encoding
         with ZipStore(path, mode="r") as store:
             group = zarr.open_group(store, mode="r")
@@ -74,10 +113,13 @@ def test_native_roundtrip(tmp_path: Path) -> None:
             assert isinstance(obs, pd.DataFrame)
             assert var.index.tolist() == list(FEATURE_IDS)
             assert obs["cell_id"].tolist() == list(MATRIX_CELL_IDS)
+            expected = csr_array(np.array(COUNTS))
+            stored = expected if axis == "cell" else expected.tocsc()
             for column, dtype in (("data", np.int32), ("indices", np.int64), ("indptr", np.int64)):
                 node = group[f"X/{column}"]
                 assert isinstance(node, zarr.Array)
                 assert node.dtype == dtype
+                np.testing.assert_array_equal(node[:], getattr(stored, column))
     result = atera(folder, elements=("table",), table_target=None, feature_types="all").tables["table"]
     assert isinstance(result.X, csr_array)
     expected = csr_array(np.array(COUNTS))

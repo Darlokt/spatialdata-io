@@ -5,6 +5,11 @@ Use {func}`~spatialdata_io.write_atera_cell_feature_matrix` to save a single
 The archive uses Atera barcodes, packed cell IDs and feature IDs to identify
 the rows and columns. A table from a different platform may lack these identifiers.
 
+For a [SpatialData store](../../readers/atera.md#quick-conversion), use
+`sdata.write("sample.zarr")` or the `atera` command. Use this separate
+exporter for a native Atera ZIP. The Python exporter can use the table
+directly without first saving a SpatialData store.
+
 ## Write the archive
 
 This example keeps all features, including controls, in source order.
@@ -49,3 +54,8 @@ The default writes cell-major CSR. To write the optional
 additional CSC copy. Both files keep the same cell and feature order.
 Each file contains only the selected table. The writer does not create an
 ROI manifest or regenerate segmentation.
+
+The writer batches the sparse buffers directly into one ZIP in a private
+directory beside the destination. It publishes the file only after the
+archive closes successfully. Choose a new filename. An existing file or
+one created during export is left untouched.

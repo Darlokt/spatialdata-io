@@ -6,11 +6,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+import zarr
 from scipy.sparse import coo_array, csr_array
 from shapely import Polygon
-from spatialdata import SpatialData, bounding_box_query
+from spatialdata import SpatialData, bounding_box_query, match_table_to_element
 from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray
+from zarr.storage import ZipStore
 
 from spatialdata_io import atera
 
@@ -33,6 +35,28 @@ class TestTinyAtera:
             assert detail["label_id"].tolist() == full["label_id"].tolist()
             assert detail["segmentation_method"].tolist() == full["segmentation_method"].tolist()
             assert (detail.geometry.area > 0).all()
+
+    def test_all_transcripts_match_raw_codewords_and_gene_intervals(
+        self, require_test_dataset: Callable[[str], Path]
+    ) -> None:
+        source = require_test_dataset("atera_tiny")
+        points = atera(source, elements=["transcripts"]).points["transcripts"].compute()
+        with ZipStore(source / "transcripts.zarr.zip", read_only=True) as store:
+            root = zarr.open_group(store, mode="r")
+            tile = root.get_group("grid/0,0")
+            codes = np.asarray(tile.get_array("codeword_identity")[:, 0])
+            offsets = np.asarray(tile.get_array("gene_offset")[:])
+            mapping = np.asarray(root.attrs["codeword_gene_mapping"])
+            names = np.asarray(root.attrs["gene_names"])
+
+        # A full read uses codewords. The single tile's gene intervals give an independent assignment.
+        rows = np.arange(1023)
+        features = np.searchsorted(offsets[:, 1], rows, side="right")
+        np.testing.assert_array_equal(points.index, rows)
+        np.testing.assert_array_equal(points["codeword"], codes)
+        np.testing.assert_array_equal(mapping[codes], features)
+        np.testing.assert_array_equal(points["feature_index"], features)
+        np.testing.assert_array_equal(points["feature_name"], names[features])
 
     def test_every_assigned_q20_molecule_reproduces_native_counts(
         self, require_test_dataset: Callable[[str], Path]
@@ -98,10 +122,24 @@ class TestTinyAtera:
                 np.testing.assert_array_equal(mask[y, x], table.obs["label_id"])
         nuclei = data.shapes["nucleus_boundaries"]
         assert nuclei["cell_id"].value_counts().loc[5_217_424_078] == 2
+
         crop = bounding_box_query(
             data, axes=("x", "y"), min_coordinate=[0, 0], max_coordinate=[15, 15], target_coordinate_system="global"
         )
         assert isinstance(crop, SpatialData)
-        barcodes = crop.tables["table"].obs_names
-        assert 0 < len(barcodes) < table.n_obs
-        assert barcodes.isin(table.obs_names).all()
+        np.testing.assert_array_equal(np.unique(crop.labels["cell_labels"].data.compute()), [0, 1, 8, 13])
+        subset = crop.tables["table"]
+        assert isinstance(subset.obs, pd.DataFrame)
+        assert isinstance(table.obs, pd.DataFrame)
+        pd.testing.assert_frame_equal(subset.obs, table.obs.loc[table.obs["label_id"].isin([1, 8, 13])])
+        assert isinstance(subset.X, csr_array)
+
+    def test_table_matches_cell_labels(self, require_test_dataset: Callable[[str], Path]) -> None:
+        data = atera(require_test_dataset("atera_tiny"), elements=["table", "cell_labels"])
+        table = data.tables["table"]
+        matched = match_table_to_element(data, element_name="cell_labels", table_name="table")
+        np.testing.assert_array_equal(matched.obs["label_id"], np.arange(1, 14))
+        assert isinstance(matched.obs, pd.DataFrame)
+        assert isinstance(table.obs, pd.DataFrame)
+        pd.testing.assert_frame_equal(matched.obs, table.obs)
+        assert isinstance(matched.X, csr_array)

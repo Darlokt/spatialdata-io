@@ -23,6 +23,7 @@ from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
 from tests.integration._elements import check_all_products
+from tests.integration._guides import run_guide
 from tests.integration.readers.atera._fixtures import (
     BARCODES,
     CELL_PAIRS,
@@ -401,6 +402,32 @@ class TestAtera:
         mask = restored.labels["cell_labels"]
         assert isinstance(mask, DataArray)
         assert mask.data[5, 6].compute() == 2
+
+    def test_register_volume_from_first_plane_landmark(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        roi = tmp_path / "ROI"
+        roi.mkdir()
+        write_manifest(roi)
+        write_images(roi)
+        write_transcripts(roi / "transcripts.zarr.zip", joint=True)
+        monkeypatch.chdir(tmp_path)
+        tasks: list[object] = []
+        namespace: dict[str, object] = {}
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            run_guide("readers/atera.md", namespace, heading="Register a volume to transcript coordinates")
+        assert not tasks
+        data = namespace["sdata"]
+        assert isinstance(data, SpatialData)
+        axes = ("x", "y", "z")
+        data.write(tmp_path / "registered.zarr")
+        for result in (data, read_zarr(tmp_path / "registered.zarr")):
+            transforms = get_transformation(result.images["morphology_3d"], get_all=True)
+            assert isinstance(transforms, dict)
+            assert set(transforms) == {"morphology_3d_um", "global"}
+            native = transforms["morphology_3d_um"].to_affine_matrix(axes, axes)
+            np.testing.assert_array_equal(native, np.diag([0.5, 0.5, 3.0, 1]))
+            registered = transforms["global"].to_affine_matrix(axes, axes)
+            np.testing.assert_allclose(registered @ [0.5, 1.5, 0.5, 1], [0.25, 0.75, 0.75, 1])
+            np.testing.assert_allclose(registered @ [0.5, 1.5, 2.5, 1], [0.25, 0.75, 6.75, 1])
 
     def test_generated_pyramids_start_at_the_two_selected_native_levels(self, tmp_path: Path) -> None:
         write_manifest(tmp_path)

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
 import numpy as np
 import pytest
-from scipy.sparse import csr_array
+import zarr
+from scipy.sparse import csr_array, spmatrix
+from zarr.storage import MemoryStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
@@ -79,6 +82,63 @@ class TestReadMatrixSource:
 
 class TestReadExpression:
     @pytest.mark.parametrize("columns", [None, (0, 2)])
+    def test_reads_each_count_chunk_once(
+        self, tmp_path: Path, columns: tuple[int, ...] | None, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    ) -> None:
+        # Three entries per chunk, with the last row split across the ragged edge.
+        path, _ = write_matrices(tmp_path, include_csc=False)
+        monkeypatch.setattr(_counts, "_NNZ_BATCH", 4)
+        with open_group(require_file(path), version=matrix_version) as (root, _):
+            source = read_matrix_source(root, _SHAPE, axis="cell")
+            reads = mocker.spy(ZipFile, "open")
+            result = read_expression(source, None if columns is None else np.array(columns, dtype=np.intp))
+        chunks = [call.args[1] for call in reads.call_args_list]
+        assert sorted(key for key in chunks if key.startswith("X/data/")) == ["X/data/0", "X/data/1", "X/data/2"]
+        if columns is None:
+            assert sorted(key for key in chunks if key.startswith("X/indices/")) == [
+                "X/indices/0",
+                "X/indices/1",
+                "X/indices/2",
+            ]
+        assert isinstance(result, csr_array)
+        assert not isinstance(result, spmatrix)
+        assert result.has_canonical_format
+        np.testing.assert_array_equal(result.sum(axis=1), [15, 18, 43] if columns is None else [11, 13, 36])
+        np.testing.assert_allclose(result.mean(axis=0), np.array([28, 8, 32, 8] if columns is None else [28, 32]) / 3)
+
+    @pytest.mark.parametrize(("width", "budget", "sizes"), [(3, 7, [6, 2]), (2, 5, [5, 3]), (3, 2, [2, 2, 2, 2])])
+    def test_contiguous_read_budget(
+        self, tmp_path: Path, width: int, budget: int, sizes: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path, _ = write_matrices(tmp_path, include_csc=False)
+        monkeypatch.setattr(_counts, "_NNZ_BATCH", budget)
+        with open_group(require_file(path), version=matrix_version) as (root, _):
+            source = read_matrix_source(root, _SHAPE, axis="cell")
+            data = zarr.create_array(store=MemoryStore(), data=np.asarray(source.data[:]), chunks=(width,))
+            source = replace(source, data=data)
+            batches = _counts._compressed_batches(source, None, source.pointers)
+            assert [span.stop - span.start for span, _ in batches] == sizes
+            np.testing.assert_array_equal(read_expression(source, None).toarray(), COUNTS)
+
+    @pytest.mark.parametrize("pointers", [[0, 0, 0, 2], [0, 2, 2, 2], [0, 0, 0, 0]])
+    def test_projection_preserves_adjacent_empty_rows(self, tmp_path: Path, pointers: list[int]) -> None:
+        path, _ = write_matrices(
+            tmp_path,
+            include_csc=False,
+            csr_overrides={
+                "indptr": np.array(pointers, np.int64),
+                "indices": np.array([3, 0][: pointers[-1]], np.int64),
+                "data": np.array([7, 0][: pointers[-1]], np.int32),
+            },
+        )
+        with open_group(require_file(path), version=matrix_version) as (root, _):
+            source = read_matrix_source(root, _SHAPE, axis="cell")
+            result = read_expression(source, np.array([0], np.intp))
+        assert result.shape == (3, 1)
+        np.testing.assert_array_equal(result.indptr, np.array(pointers) // 2)
+        np.testing.assert_array_equal(result.data, [0] if pointers[-1] else [])
+
+    @pytest.mark.parametrize("columns", [None, (0, 2)])
     @pytest.mark.parametrize(
         ("name", "values", "message"),
         [
@@ -99,7 +159,10 @@ class TestReadExpression:
                 read_expression(source, None if columns is None else np.asarray(columns, dtype=np.intp))
 
     @pytest.mark.parametrize("columns", [None, (0, 2)])
-    def test_rejects_equal_sum_unselected_duplicate(self, tmp_path: Path, columns: tuple[int, ...] | None) -> None:
+    def test_rejects_equal_sum_unselected_duplicate(
+        self, tmp_path: Path, columns: tuple[int, ...] | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_counts, "_NNZ_BATCH", 2)
         # Two contributions of 1 and 2 at row 0 / column 1 sum to its original 3.
         csr, _ = write_matrices(
             tmp_path,

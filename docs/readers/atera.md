@@ -248,6 +248,40 @@ vertices and segmentation methods. On the native example, a **positive
 half-mask-pixel translation** along X and Y registers the vertices to their
 mask labels. The reader applies this transform to polygons alone.
 
+### Register a volume to transcript coordinates
+
+The volume has calibrated voxel spacing. The transcript coordinates already
+use `global` micrometres, but spacing alone cannot locate the first image
+plane along transcript Z. The 2D focus image has no single Z position.
+
+If you have verified that the XY grids share an origin and orientation and
+that Z increases in the same direction, a measured first-plane centre is
+enough. SpatialData places voxel centres at 0.5, 1.5, … along each axis.
+For a Z step of 3 µm, the first centre is therefore at 1.5 µm in
+`morphology_3d_um`. If a landmark places it at 0.75 µm in `global`,
+translate by −0.75 µm **after** applying the scale. This example uses the
+second stored XY grid. Omit `morphology_3d_level` for full resolution.
+
+```python
+from spatialdata.transformations import Sequence, Translation, get_transformation, set_transformation
+
+from spatialdata_io import atera
+
+sdata = atera("ROI", elements=("morphology_3d", "transcripts"), morphology_3d_level=1, scale_factors=())
+volume = sdata.images["morphology_3d"]
+scale = get_transformation(volume, to_coordinate_system="morphology_3d_um")
+axes = ("x", "y", "z")
+step_um = scale.to_affine_matrix(axes, axes)[2, 2]
+first_plane_um = 0.75  # Example only. Replace with your measured centre in transcript Z.
+shift = Translation([first_plane_um - step_um / 2], axes=("z",))
+set_transformation(volume, Sequence([scale, shift]), to_coordinate_system="global")
+```
+
+This adds a second transform, preserves the calibrated frame and leaves
+pixels lazy. Plane `k` now maps to `first_plane_um + k * step_um` in
+`global`. If an axis is reversed or XY also differs, use a registration
+that accounts for those differences.
+
 ### Post-run H&E and IF
 
 Select `he_image` or `if_image` for `*he_image.ome.tif` or `*if_image.ome.tif`.
@@ -329,6 +363,10 @@ when selecting a subset of the vocabulary. Parquet readback can lose unused cate
 ## Performance and memory
 
 Counts, annotations, embeddings and selected shapes use memory immediately.
+The table's `X` is a canonical SciPy `csr_array` that remains usable after
+the matrix archives close. When filtering features from CSR, the reader
+checks the selected rows and counts retained entries before allocating the
+output. It then reads the counts once in bounded batches.
 Allow for a complete cell index when matching sources. A gridded window
 limits the vertices read, but the reader still checks owners outside it.
 

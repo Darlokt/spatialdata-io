@@ -264,31 +264,36 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray
     column_map[selected] = np.arange(len(selected), dtype=np.intp)
     shape = (len(pointers) - 1, len(selected))
 
-    # Count retained entries per row before allocating exact-size output buffers.
-    output_pointers = np.empty(shape[0] + 1, dtype=np.int64)
-    output_pointers[0] = 0
+    # Validate whole rows, then accumulate one length per row instead of a
+    # cumulative count for every entry. reduceat needs distinct start offsets.
+    included = column_map >= 0
+    output_pointers = np.zeros(shape[0] + 1, dtype=np.int64)
     for start, stop in _batches(pointers):
         entries = _entries(source.pointers, rows, start, stop)
         indices = _indices(source, entries)
         local_pointers = pointers[start : stop + 1] - pointers[start]
         _check_batch_indices(indices, local_pointers)
-        kept = np.empty(len(indices) + 1, dtype=np.int64)
-        kept[0] = 0
-        np.cumsum(column_map[indices] >= 0, out=kept[1:])
-        output_pointers[start + 1 : stop + 1] = output_pointers[start] + kept[local_pointers[1:]]
+        nonempty = local_pointers[1:] > local_pointers[:-1]
+        starts = local_pointers[:-1][nonempty]
+        lengths = output_pointers[start + 1 : stop + 1]
+        lengths[nonempty] = np.add.reduceat(included[indices], starts, dtype=np.int64)
+    np.cumsum(output_pointers, out=output_pointers)
 
     nnz = int(output_pointers[-1])
     dtype = _index_dtype(shape, nnz)
     values = np.empty(nnz, dtype=source.dtype)
     indices = np.empty(nnz, dtype=dtype)
-    for start, stop in _batches(pointers):
-        entries = _entries(source.pointers, rows, start, stop)
-        destination = slice(int(output_pointers[start]), int(output_pointers[stop]))
+    # With row boundaries established, reads can split rows at native chunk edges.
+    offset = 0
+    for _, entries in _compressed_batches(source, rows, pointers):
         native = np.asarray(source.indices.oindex[entries])
         columns = column_map[native]
         keep = columns >= 0
-        indices[destination] = columns[keep]
+        retained = columns[keep]
+        destination = slice(offset, offset + len(retained))
+        indices[destination] = retained
         values[destination] = _counts(source, entries)[keep]
+        offset += len(retained)
 
     result = csr_array((values, indices, output_pointers.astype(dtype, copy=False)), shape=shape, copy=False)
     result.sort_indices()
@@ -298,14 +303,19 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray
 def _compressed_batches(
     source: MatrixSource, selected: NDArray[np.intp] | None, pointers: NDArray[np.int64]
 ) -> Iterator[tuple[slice, slice | NDArray[np.int64]]]:
-    """Pair each destination span with its native entries, splitting even a single very long column."""
+    """Pair packed spans with native entries, splitting even a single very long column."""
     spans = ((0, len(pointers) - 1),) if selected is None else _batches(pointers)
+    # Avoid decoding the same ZIP members in adjacent full-axis reads.
+    step = _NNZ_BATCH
+    width = source.data.chunks[0]
+    if selected is None and source.indices.chunks == source.data.chunks and width <= step:
+        step -= step % width
     for start, stop in spans:
         entries = _entries(source.pointers, selected, start, stop)
         target = int(pointers[start])
         if isinstance(entries, slice):
-            for first in range(entries.start, entries.stop, _NNZ_BATCH):
-                last = min(first + _NNZ_BATCH, entries.stop)
+            for first in range(entries.start, entries.stop, step):
+                last = min(first + step, entries.stop)
                 yield slice(target, target + last - first), slice(first, last)
                 target += last - first
         else:

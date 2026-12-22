@@ -16,26 +16,46 @@ import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
-from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import zarr
 from anndata import AnnData
-from anndata.io import write_elem
 from scipy import sparse
 from spatialdata import SpatialData
-from zarr.storage import LocalStore
+from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.table.owned import is_numpy_array
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
-from spatialdata_io.readers.atera._schemas import TABLE_CENTROIDS, TABLE_OBS_REQUIRED, TABLE_VAR_REQUIRED
+from spatialdata_io.readers.atera._schemas import (
+    ANNDATA_ENCODING,
+    ARRAY_ENCODING,
+    CATEGORICAL_ENCODING,
+    CSC_ENCODING,
+    CSR_ENCODING,
+    DATAFRAME_ENCODING,
+    MAPPING_ENCODING,
+    STRING_ARRAY_ENCODING,
+    TABLE_CENTROIDS,
+    TABLE_OBS_REQUIRED,
+    TABLE_VAR_REQUIRED,
+)
 from spatialdata_io.writers._output import new_output
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from zarr.core.common import JSON
+
+
+_NUMERIC_TYPES = {"b": "boolean", "i": "integer", "u": "integer", "f": "float"}
+_CHUNK_SIZE = 1 << 20
+_EMBEDDING_RANK = 2
+
+
+def _encoding(encoding: tuple[str, str]) -> dict[str, JSON]:
+    """Supply final AnnData attributes at creation, since ZIP members cannot be updated in place."""
+    return {"encoding-type": encoding[0], "encoding-version": encoding[1]}
 
 
 def _check_name(name: str) -> None:
@@ -87,71 +107,77 @@ def _palette(colors: np.ndarray | list[str], count: int) -> np.ndarray:
     return np.array([int(c[1:].ljust(8, "f"), 16) for c in colors], dtype=np.uint32).view(np.int32)
 
 
-def _column(group: zarr.Group, name: str, values: pd.Series) -> str:
-    """Write plain native arrays, including variable-length UTF-8 rather than nullable strings."""
-    if values.dtype.kind in "biuf":
+def _frame_metadata(frame: pd.DataFrame) -> list[JSON]:
+    """Describe columns in source order without materializing annotation arrays."""
+    declarations: list[JSON] = []
+    for name in frame.columns:
+        _check_name(name)
+        column = frame[name]
+        if isinstance(column.dtype, pd.CategoricalDtype):
+            declarations.append(
+                {
+                    "name": name,
+                    "dtype": "categorical",
+                    "ordered": column.cat.ordered,
+                    "categories": column.cat.categories.tolist(),
+                }
+            )
+        else:
+            declarations.append({"name": name, "dtype": _NUMERIC_TYPES.get(column.dtype.kind, "string")})
+    return declarations
+
+
+def _write_numeric(group: zarr.Group, name: str, values: np.ndarray) -> None:
+    """Store a numeric annotation with a single set of Zarr metadata entries."""
+    group.create_array(name, data=values, attributes=_encoding(ARRAY_ENCODING))
+
+
+def _write_column(group: zarr.Group, name: str, values: pd.Series) -> None:
+    """Write plain native arrays, including variable-length UTF-8 strings."""
+    if values.dtype.kind in _NUMERIC_TYPES:
         if values.dtype.kind in "biu" and values.hasnans:
             msg = f"Cannot preserve missing integer or boolean values in {name!r}."
             raise ValueError(msg)
         array = values.to_numpy()
-        if array.dtype.kind not in "biuf":
+        if array.dtype.kind not in _NUMERIC_TYPES:
             msg = f"Unsupported numeric representation for {name!r}."
             raise ValueError(msg)
-        write_elem(group, name, array)
-        return {"b": "boolean", "i": "integer", "u": "integer", "f": "float"}[array.dtype.kind]
+        _write_numeric(group, name, array)
+        return
     if not all(isinstance(v, str) for v in values):
         msg = f"Expected literal strings without missing values in {name!r}."
         raise ValueError(msg)
     group.create_array(
-        name,
-        data=np.asarray(values, dtype=np.dtypes.StringDType()),
-        attributes={"encoding-type": "string-array", "encoding-version": "0.2.0"},
+        name, data=np.asarray(values, dtype=np.dtypes.StringDType()), attributes=_encoding(STRING_ARRAY_ENCODING)
     )
-    return "string"
 
 
-def _write_frame(root: zarr.Group, key: str, frame: pd.DataFrame, table: AnnData) -> list[JSON]:
-    """Write ordered annotation columns and palettes, and return their Atera declarations."""
+def _write_frame(root: zarr.Group, key: str, frame: pd.DataFrame, table: AnnData) -> None:
+    """Write ordered annotation columns and palettes."""
     identifier = "barcode" if key == "obs" else "feature_id"
     group = root.create_group(
         key,
-        attributes={
-            "encoding-type": "dataframe",
-            "encoding-version": "0.2.0",
-            "_index": identifier,
-            "column-order": frame.columns.tolist(),
-        },
+        attributes={**_encoding(DATAFRAME_ENCODING), "_index": identifier, "column-order": frame.columns.tolist()},
     )
-    declarations: list[JSON] = []
     for name in frame.columns:
-        _check_name(name)
         values = frame[name]
         if isinstance(values.dtype, pd.CategoricalDtype):
-            ordered = values.cat.ordered
             cat = group.create_group(
-                name, attributes={"encoding-type": "categorical", "encoding-version": "0.2.0", "ordered": ordered}
+                name, attributes={**_encoding(CATEGORICAL_ENCODING), "ordered": values.cat.ordered}
             )
             categories = values.cat.categories
-            _column(cat, "categories", pd.Series(categories))
-            write_elem(cat, "codes", values.cat.codes.to_numpy())
+            _write_column(cat, "categories", pd.Series(categories))
+            _write_numeric(cat, "codes", values.cat.codes.to_numpy())
             colors = table.uns.get(f"{name}_colors")
             if colors is not None:
-                write_elem(cat, "color", _palette(colors, len(categories)))
-            declarations.append(
-                {"name": name, "dtype": "categorical", "ordered": ordered, "categories": categories.tolist()}
-            )
+                _write_numeric(cat, "color", _palette(colors, len(categories)))
         else:
-            declarations.append({"name": name, "dtype": _column(group, name, values)})
-    return declarations
+            _write_column(group, name, values)
 
 
-_EMBEDDING_RANK = 2
-
-
-def _embeddings(root: zarr.Group, key: str, values: Mapping[str, object]) -> list[JSON] | None:
-    """Write numeric two-dimensional embeddings, excluding the reader-generated spatial coordinates."""
-    group = root.create_group(key, attributes={"encoding-type": "dict", "encoding-version": "0.1.0"})
-    declarations: list[JSON] = []
+def _embeddings(key: str, values: Mapping[str, object]) -> dict[str, np.ndarray]:
+    """Borrow numeric two-dimensional embeddings, excluding reader-generated spatial coordinates."""
+    arrays: dict[str, np.ndarray] = {}
     for name, embedding in values.items():
         if key == "obsm" and name == "spatial":
             continue
@@ -163,13 +189,12 @@ def _embeddings(root: zarr.Group, key: str, values: Mapping[str, object]) -> lis
         ):
             msg = f"Expected a numeric 2D array for {key}[{name!r}]."
             raise ValueError(msg)
-        write_elem(group, name, embedding)
-        declarations.append({"name": name, "length": embedding.shape[1]})
-    return declarations or None
+        arrays[name] = embedding
+    return arrays
 
 
-def _write_counts(root: zarr.Group, table: AnnData, layer: str | None, axis: Literal["cell", "feature"]) -> None:
-    """Write validated int32 counts in CSR for cell-major or CSC for feature-major storage."""
+def _counts(table: AnnData, layer: str | None) -> sparse.csr_array:
+    """Normalize the selected expression at the public interoperability boundary."""
     if layer is not None and layer not in table.layers:
         msg = f"Missing raw count layer {layer!r}. Available layers: {list(table.layers)}."
         raise ValueError(msg)
@@ -177,31 +202,30 @@ def _write_counts(root: zarr.Group, table: AnnData, layer: str | None, axis: Lit
     if not is_numpy_array(values) and not isinstance(values, (sparse.sparray, sparse.spmatrix)):
         msg = "Atera export requires in-memory NumPy or SciPy counts."
         raise TypeError(msg)
-    counts = as_csr_array(values)
-    matrix = counts if axis == "cell" else counts.tocsc()
-    group = root.create_group(
-        "X",
-        attributes={
-            "encoding-type": f"{matrix.format}_matrix",
-            "encoding-version": "0.1.0",
-            "shape": list(table.shape),
-        },
-    )
+    return as_csr_array(values)
+
+
+def _write_counts(root: zarr.Group, matrix: sparse.csr_array | sparse.csc_array) -> None:
+    """Write validated int32 counts in aligned batches of up to four stored chunks."""
+    encoding = CSR_ENCODING if isinstance(matrix, sparse.csr_array) else CSC_ENCODING
+    group = root.create_group("X", attributes={**_encoding(encoding), "shape": list(matrix.shape)})
     for name, source, dtype in (
         ("data", matrix.data, np.int32),
         ("indices", matrix.indices, np.int64),
         ("indptr", matrix.indptr, np.int64),
     ):
-        chunk = min(max(1, len(source)), 1 << 20)
+        chunk = min(max(1, len(source)), _CHUNK_SIZE)
         target = group.create_array(
             name,
             shape=source.shape,
             dtype=dtype,
             chunks=(chunk,),
-            attributes={"encoding-type": "array", "encoding-version": "0.2.0"},
+            attributes=_encoding(ARRAY_ENCODING),
         )
-        for start in range(0, len(source), chunk):
-            block = source[start : start + chunk]
+        # Bound each int64 conversion to 32 MiB while letting Zarr encode chunks concurrently.
+        batch = 4 * chunk
+        for start in range(0, len(source), batch):
+            block = source[start : start + batch]
             if name == "data" and (
                 block.min() < 0
                 or block.max().item() > np.iinfo(np.int32).max
@@ -295,32 +319,34 @@ def write_atera_cell_feature_matrix(
     destination = Path(path)
     with new_output(destination) as staged:
         obs, var = _annotations(table)
-        folder = staged.parent / "matrix"
-        with LocalStore(folder) as store:
-            root = zarr.open_group(store, mode="w", zarr_format=2)
-            root.attrs.update(
-                {
-                    "encoding-type": "anndata",
-                    "encoding-version": "0.1.0",
-                    "version": {"major": 0, "minor": 1},
-                    "matrix_properties": {
-                        "major_axis": major_axis,
-                        "num_cells": len(obs),
-                        "num_features": len(var),
-                        "feature_types": var["feature_type"].unique().tolist(),
-                    },
-                    "obs": _write_frame(root, "obs", obs, table),
-                    "var": _write_frame(root, "var", var, table),
-                    "obsm": _embeddings(root, "obsm", table.obsm),
-                    "varm": _embeddings(root, "varm", table.varm),
-                    "downsampled_obsm": None,
-                    **_descriptors(table),
-                }
-            )
-            _write_counts(root, table, x_layer, major_axis)
-        with ZipFile(staged, "w") as archive:
-            for entry in folder.rglob("*"):
-                if entry.is_file():
-                    archive.write(entry, entry.relative_to(folder))
-                    entry.unlink()
+        counts = _counts(table, x_layer)
+        embeddings = {"obsm": _embeddings("obsm", table.obsm), "varm": _embeddings("varm", table.varm)}
+        manifest: dict[str, JSON] = {
+            **_encoding(ANNDATA_ENCODING),
+            "version": {"major": 0, "minor": 1},
+            "matrix_properties": {
+                "major_axis": major_axis,
+                "num_cells": len(obs),
+                "num_features": len(var),
+                "feature_types": var["feature_type"].unique().tolist(),
+            },
+            "obs": _frame_metadata(obs),
+            "var": _frame_metadata(var),
+            **{
+                key: [{"name": name, "length": array.shape[1]} for name, array in arrays.items()] or None
+                for key, arrays in embeddings.items()
+            },
+            "downsampled_obsm": None,
+            **_descriptors(table),
+        }
+
+        with ZipStore(staged, mode="w") as store:
+            root = zarr.create_group(store, zarr_format=2, attributes=manifest)
+            _write_frame(root, "obs", obs, table)
+            _write_frame(root, "var", var, table)
+            for key, arrays in embeddings.items():
+                group = root.create_group(key, attributes=_encoding(MAPPING_ENCODING))
+                for name, array in arrays.items():
+                    _write_numeric(group, name, array)
+            _write_counts(root, counts if major_axis == "cell" else counts.tocsc())
     return destination
