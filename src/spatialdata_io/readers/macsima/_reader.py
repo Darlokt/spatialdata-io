@@ -20,14 +20,12 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
 from spatialdata_io.readers._utils.image.options import make_raster_options
-from spatialdata_io.readers._utils.names import colliding_element_names
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.macsima._images import make_images
-from spatialdata_io.readers.macsima._layout import Element, discover_layout
+from spatialdata_io.readers.macsima._layout import FULL_PRODUCTS, IMAGE_PRODUCTS, Element, discover_layout, is_visible
 from spatialdata_io.readers.macsima._schemas import MAX_ID
-from spatialdata_io.readers.macsima._tables import make_channel_table
+from spatialdata_io.readers.macsima._tables import make_tables
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -70,52 +68,16 @@ def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
         raise ValueError(message)
 
 
-def _products(elements: Sequence[Element] | Literal["all"] | None, marker: str | None) -> tuple[Element, ...]:
-    """Keep product order independent of the request and restrict marker selection to nuclear products."""
-    selection = select_elements(elements, get_args(Element))
-    if selection is None:
-        selected = frozenset[Element](("fullres_image", "channel_table"))
-    else:
-        selected = frozenset[Element](get_args(Element)) if selection == "all" else selection
-    if marker is not None:
-        if not isinstance(marker, str):
-            message = "nuclei_marker must be a string."
-            raise TypeError(message)
-        if not marker.strip() or selected.isdisjoint(("nuclei_image", "nuclei_channel_table")):
-            message = "nuclei_marker requires a nonblank marker and a nuclear product."
-            raise ValueError(message)
-    return tuple(e for e in get_args(Element) if e in selected)
-
-
 def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] | None:
     """Restrict region filters to visible immediate subdirectories of a multi-region export."""
     _choice("layout", layout, ("single_region", "multiple_regions"))
     names = _selection("regions", regions, str)
     if names and (
-        layout != "multiple_regions"
-        or any(not name or name.startswith(".") or name == "__MACOSX" or "/" in name or "\\" in name for name in names)
+        layout != "multiple_regions" or any(not is_visible(name) or "/" in name or "\\" in name for name in names)
     ):
         message = "regions requires visible immediate folder names in layout='multiple_regions'."
         raise ValueError(message)
     return names
-
-
-def _tables(region: Region, products: tuple[Element, ...]) -> dict[str, AnnData]:
-    """Interpret shared channels once and build independent tables in each product's channel order."""
-    rows = {}
-    tables = {}
-    for product in products:
-        if product not in ("channel_table", "nuclei_channel_table"):
-            continue
-        indices = region.indices(product)
-        for i in indices:
-            if i not in rows:
-                channel = region.channels[i]
-                rows[i] = channel.source.table_row(channel.marker, channel.image_type)
-        tables[region.key(product)] = make_channel_table(
-            [region.channels[i].name for i in indices], [rows[i] for i in indices]
-        )
-    return tables
 
 
 def _metadata_values(values: Iterable[str | None]) -> list[JsonValue]:
@@ -123,62 +85,51 @@ def _metadata_values(values: Iterable[str | None]) -> list[JsonValue]:
     return [*sorted({value for value in values if value})]
 
 
-def _provenance(
-    region: Region, products: tuple[Element, ...], versions: set[str | None], padding: dict[int, Padding]
-) -> dict[str, JsonValue]:
+def _provenance(region: Region, padding: dict[int, Padding]) -> tuple[dict[str, JsonValue], set[str | None]]:
     """Associate each output label with its source UUID and summarize only emitted measurements."""
     emitted: set[int] = set()
     by_product: dict[str, JsonValue] = {}
-    for product in products:
-        indices = region.indices(product)
-        emitted.update(indices)
+    for product in region.products:
+        emitted.update(product.indices)
         channels: list[JsonValue] = []
-        for i in indices:
+        for i in product.indices:
             channel = region.channels[i]
             entry: dict[str, JsonValue] = {"name": channel.name, "file_uuid": channel.source.file_uuid}
             if channel.image_type is None:
                 entry["unrecognized_image_type"] = channel.source.scan
-            if product.endswith("_image") and i in padding:
+            if product.is_image and i in padding:
                 entry["padding_yx"] = [list(pair) for pair in padding[i]]
             channels.append(entry)
-        by_product[region.key(product)] = {"channels": channels}
+        by_product[product.key] = {"channels": channels}
 
     sources = [region.channels[i].source for i in emitted]
     formats = {s.metadata_version for s in sources}
-    versions.update(formats)
     record: dict[str, JsonValue] = {
         "folder": region.name,
-        "profile": region.channels[0].source.acquisition.profile,
+        "profile": sources[0].acquisition.profile,
         "software_versions": _metadata_values(s.software for s in sources),
         "format_versions": _metadata_values(formats),
         "preprocessors": _metadata_values(s.preprocessor for s in sources),
         "preprocessor_versions": _metadata_values(s.preprocessor_version for s in sources),
         "products": by_product,
     }
-    if "fullres_image" in products or "nuclei_image" in products:
+    if any(p.is_image for p in region.products):
         record.update(frame=region.frame, unit="µm")
-    return record
+    return record, formats
 
 
-def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: RasterOptions) -> SpatialData:
+def _assemble(layout: MacsimaLayout, raster: RasterOptions) -> SpatialData:
     """Report a format version only if all emitted channels share one declaration."""
-    duplicates = colliding_element_names(r.key(e) for r in layout.regions for e in products)
-    if duplicates:
-        message = f"Expected distinct product keys. Found collisions {duplicates}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, SourceIdentity("macsima", "element keys"), layout.root.path)
-        raise failure
-
     images: dict[str, DataArray | DataTree] = {}
     tables: dict[str, AnnData] = {}
     versions: set[str | None] = set()
     regions: dict[str, JsonValue] = {}
     for region in layout.regions:
-        available = tuple(p for p in products if region.indices(p))
-        tables.update(_tables(region, available))
-        region_images, padding = make_images(region, available, raster)
+        tables.update(make_tables(region))
+        region_images, padding = make_images(region, raster)
         images.update(region_images)
-        regions[region.region_id] = _provenance(region, available, versions, padding)
+        regions[region.region_id], formats = _provenance(region, padding)
+        versions.update(formats)
 
     result = SpatialData(images=images, tables=tables)
     set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
@@ -343,30 +294,39 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     >>> nuclear.tables["region_002_nuclei_channel_table"].var["marker"].to_dict()
     {'R1 DAPI': 'DAPI'}
     """
-    products = _products(elements, nuclei_marker)
+    products = select_elements(elements, get_args(Element)) or FULL_PRODUCTS
+    if nuclei_marker is not None:
+        if not isinstance(nuclei_marker, str):
+            message = "nuclei_marker must be a string."
+            raise TypeError(message)
+        if not nuclei_marker.strip() or (products != "all" and products.issubset(FULL_PRODUCTS)):
+            message = "nuclei_marker requires a nonblank marker and a nuclear product."
+            raise ValueError(message)
+
     folders = _region_names(layout, regions)
-    selected = _selection("cycles", cycles, int)
-    if selected and any(i < 0 or i > MAX_ID for i in selected):
+    cycle_ids = _selection("cycles", cycles, int)
+    if cycle_ids and any(not 0 <= i <= MAX_ID for i in cycle_ids):
         message = "cycles must be in uint64 range."
         raise ValueError(message)
     _choice("channel_names", channel_names, ("marker", "cycle_marker"))
 
     raster = make_raster_options(scale_factors, chunks)
-    if not any(e.endswith("_image") for e in products) and (
-        raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
+    if (
+        products != "all"
+        and products.isdisjoint(IMAGE_PRODUCTS)
+        and (raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS)
     ):
         message = "Nondefault scale_factors or chunks require an image."
         raise ValueError(message)
 
-    nuclear = any(e.startswith("nuclei_") for e in products)
     discovered = discover_layout(
         path,
+        elements=products,
         layout=layout,
         regions=folders,
-        cycles=selected,
+        cycles=cycle_ids,
         channel_names=channel_names,
-        nuclei_marker=(nuclei_marker or "DAPI") if nuclear else None,
-        optional_marker=elements == "all" and nuclei_marker is None,
+        nuclei_marker=nuclei_marker,
         path_policy=path_policy,
     )
-    return _assemble(discovered, products, raster)
+    return _assemble(discovered, raster)

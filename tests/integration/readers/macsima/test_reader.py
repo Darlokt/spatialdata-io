@@ -435,3 +435,29 @@ def test_truncated_tiff_has_reader_context(tmp_path: Path) -> None:
     with pytest.raises(struct.error) as error:
         macsima(tmp_path)
     assert any("macsima" in note and str(path) in note for note in error.value.__notes__)
+
+
+def test_full_image_and_nuclear_table_read_only_required_annotations(tmp_path: Path) -> None:
+    write_xml(tmp_path / "0.tif", scan_xml().replace("1212.52", "invalid").replace("v1.1", "v2"))
+    write_xml(tmp_path / "1.tif", scan_xml(1), 1)
+    result = macsima(tmp_path, elements=("nuclei_channel_table", "fullres_image"))
+    assert get_channel_names(result.images["fullres_image"]) == ["CD3", "DAPI"]
+    assert result.tables["nuclei_channel_table"].var_names.tolist() == ["DAPI"]
+    assert "spatialdata_io_format_version" not in result.attrs
+    region = json_object(result.attrs, "macsima", "regions", "region_001")
+    assert region["format_versions"] == ["v1.1", "v2"]
+    assert list(json_object(region, "products")) == ["fullres_image", "nuclei_channel_table"]
+
+
+def test_all_resolves_nuclear_products_per_region(tmp_path: Path) -> None:
+    write_stack(tmp_path / "A", SCAN_CHANNELS[:1])
+    write_stack(tmp_path / "B", SCAN_CHANNELS[:2])
+    result = macsima(tmp_path, elements="all", layout="multiple_regions")
+    assert list(result.images) == ["region_001_fullres_image", "region_002_fullres_image", "region_002_nuclei_image"]
+    assert list(result.tables) == [
+        "region_001_channel_table",
+        "region_002_channel_table",
+        "region_002_nuclei_channel_table",
+    ]
+    with pytest.raises(ValueError, match="nuclei_marker"):
+        macsima(tmp_path, elements="all", layout="multiple_regions", nuclei_marker="DAPI")

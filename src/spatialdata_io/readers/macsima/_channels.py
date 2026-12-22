@@ -1,10 +1,10 @@
-"""Order MACSima channels and identify nuclear stains within a single region.
+"""Reconcile acquisition identities and order MACSima channels within one region.
 
 Every known experiment, plate, well and ROI declaration constrains its whole
 region. Within requested cycles, cycle number, marker (including the bleach
 suffix) and logical path determine channel order. This deterministic tie
-break carries no claim about acquisition time. Only matching stains enter
-the nuclear subset. Repeated labels are numbered once in the full order.
+break carries no claim about acquisition time. Repeated labels are numbered
+once in the full order before discovery selects any nuclear subset.
 This is reader policy for processed planes. The vendor describes cycles
 and acquisition types for raw fields, without assigning a chronological
 order to tied processed planes.
@@ -21,12 +21,13 @@ from collections import Counter
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers.macsima._metadata import Acquisition
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+    from uuid import UUID
 
     from spatialdata_io.readers.macsima._metadata import Header
     from spatialdata_io.readers.macsima._schemas import ImageType
@@ -45,43 +46,30 @@ class Channel:
 def _reconcile(headers: Sequence[Header]) -> None:
     """Reject reused file UUIDs and inconsistent region identities even in omitted cycles."""
     documents: dict[str, Path] = {}
+    known: dict[str, tuple[str | int | UUID, Path]] = {}
     for source in headers:
-        if source.file_uuid is not None:
-            uuid = source.file_uuid.lower()
-            if uuid in documents:
-                message = f"Expected distinct channel files. Found duplicate UUID {uuid} from {documents[uuid]}."
-                failure = ReaderFormatError(message)
-                add_source_note(failure, source.context, source.path)
-                raise failure
-            documents[uuid] = source.path
+        with reading(source.context, source.path):
+            if source.file_uuid is not None:
+                uuid = source.file_uuid.lower()
+                if uuid in documents:
+                    message = f"Expected distinct channel files. Found duplicate UUID {uuid} from {documents[uuid]}."
+                    raise ReaderFormatError(message)
+                documents[uuid] = source.path
 
-    for field in fields(Acquisition):
-        known = {}
-        for source in headers:
-            value = getattr(source.acquisition, field.name)
-            if value is not None:
-                known.setdefault(value, source.path)
-                if len(known) > 1:
-                    message = f"Expected one {field.name} per region. Found conflicting {field.name} values {known}."
-                    failure = ReaderFormatError(message)
-                    add_source_note(failure, source.context, source.path)
-                    raise failure
+            for field in fields(Acquisition):
+                value = getattr(source.acquisition, field.name)
+                if value is None:
+                    continue
+                previous, path = known.setdefault(field.name, (value, source.path))
+                if value != previous:
+                    message = f"Expected one {field.name} per region. Found {value!r} versus {previous!r} from {path}."
+                    raise ReaderFormatError(message)
 
 
 def select_channels(
-    headers: Sequence[Header],
-    *,
-    cycles: frozenset[int] | None,
-    channel_names: Literal["marker", "cycle_marker"],
-    nuclei_marker: str | None,
-    optional_marker: bool = False,
-) -> tuple[tuple[Channel, ...], tuple[int, ...]]:
-    """Order measurements and return indices of the selected nuclear stains.
-
-    Region identity spans all cycles. Within the selected cycles, break
-    ties by display label and logical path before numbering repeats. The
-    nuclear subset retains that numbering even when emitted alone.
-    """
+    headers: Sequence[Header], *, cycles: frozenset[int] | None, channel_names: Literal["marker", "cycle_marker"]
+) -> tuple[Channel, ...]:
+    """Reconcile the whole region, then order and number the selected cycles before nuclear selection."""
     _reconcile(headers)
     if cycles and (missing := cycles.difference(h.cycle for h in headers)):
         message = f"macsima: cycles {sorted(missing)} missing in region containing {headers[0].path}."
@@ -98,27 +86,21 @@ def select_channels(
         selected.append(Channel(source, marker, kind, base))
 
     selected.sort(key=lambda c: (c.source.cycle, c.name, c.source.path.as_posix()))
-    channels = _number_repeats(selected)
-    nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == nuclei_marker)
-    if nuclei_marker and not nuclear and not optional_marker:
-        message = f"macsima: no stain for nuclei_marker={nuclei_marker!r} in region containing {headers[0].path}."
-        raise ValueError(message)
-    return channels, nuclear
+    return _number_repeats(selected)
 
 
 def _number_repeats(selected: Sequence[Channel]) -> tuple[Channel, ...]:
     """Add ordinal suffixes to all repeated labels before selecting the nuclear subset."""
     counts = Counter(c.name for c in selected)
     seen: Counter[str] = Counter()
-    channels = []
-    for c in selected:
-        seen[c.name] += 1
-        name = f"{c.name} ({seen[c.name]})" if counts[c.name] > 1 else c.name
-        channels.append(c if name == c.name else replace(c, name=name))
-
-    if len({c.name for c in channels}) != len(channels):
-        message = f"Expected unique channel names after numbering. Found channel names {[c.name for c in channels]}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, selected[0].source.context, selected[0].source.path)
-        raise failure
-    return tuple(channels)
+    channels: dict[str, Channel] = {}
+    for channel in selected:
+        base = channel.name
+        seen[base] += 1
+        name = f"{base} ({seen[base]})" if counts[base] > 1 else base
+        if name in channels:
+            with reading(channel.source.context, channel.source.path):
+                message = f"Expected unique channel names. Found {name!r} already used by {channels[name].source.path}."
+                raise ReaderFormatError(message)
+        channels[name] = channel if name == base else replace(channel, name=name)
+    return tuple(channels.values())

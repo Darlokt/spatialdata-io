@@ -17,18 +17,15 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
     from spatialdata_io.readers.macsima._layout import Element
 
-    class _MacsimaOptions(RasterWriteOptions):
+    class _MacsimaOptions(TypedDict, closed=True):
         """Describe the values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         layout: Literal["single_region", "multiple_regions"]
-        regions: tuple[str, ...]
-        cycles: tuple[int, ...]
         nuclei_marker: str | None
         channel_names: Literal["marker", "cycle_marker"]
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -40,7 +37,7 @@ if TYPE_CHECKING:
 @dataset_io_options
 @elements_option(
     ("fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"),
-    help_text=("Repeat for each required product. Defaults to fullres_image and channel_table."),
+    help_text="Repeat for each required product. Defaults to fullres_image and channel_table.",
 )
 @click.option(
     "--layout",
@@ -80,20 +77,17 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def macsima_command(input_path: Path, output_path: Path, **options: Unpack[_MacsimaOptions]) -> None:
+def macsima_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    regions: tuple[str, ...],
+    cycles: tuple[int, ...],
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    **options: Unpack[_MacsimaOptions],
+) -> None:
     """Read processed MACSima regions."""
     from spatialdata_io.readers.macsima import macsima  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = macsima(
-        input_path,
-        elements=options["elements"],
-        layout=options["layout"],
-        regions=options["regions"] or None,
-        cycles=options["cycles"] or None,
-        nuclei_marker=options["nuclei_marker"],
-        channel_names=options["channel_names"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result = macsima(input_path, regions=regions or None, cycles=cycles or None, **options)
+    result.write(output_path, raster_compressor=raster_compressor)

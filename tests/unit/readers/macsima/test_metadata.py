@@ -51,6 +51,25 @@ def test_stray_biomarker(tmp_path: Path) -> None:
     assert var.loc["CD3", "clone"] == "REA1151"
 
 
+def test_multiple_referenced_maps_keep_all_declarations(tmp_path: Path) -> None:
+    path = tmp_path / "0.tif"
+    linked = (
+        '<CommentAnnotation ID="Annotation:7"><Value>comment</Value></CommentAnnotation>'
+        '<MapAnnotation ID="Annotation:8"><Value><M K="Biomarker">CD3</M></Value></MapAnnotation>'
+    )
+    refs = '<AnnotationRef ID="Annotation:7"/><AnnotationRef ID="Annotation:8"/>'
+    xml = (
+        scan_xml()
+        .replace("</Reagent>", refs * 2 + "</Reagent>")
+        .replace("</StructuredAnnotations>", linked + "</StructuredAnnotations>")
+    )
+    write_xml(path, xml)
+    assert _header(path).measurement() == ("CD3", "stain")
+    write_xml(path, xml.replace('K="Biomarker">CD3', 'K="Biomarker">other', 1))
+    with pytest.raises(ReaderFormatError, match="Biomarker"):
+        _header(path).measurement()
+
+
 def test_preview_and_damaged_ome(tmp_path: Path) -> None:
     write_xml(tmp_path / "1.tif", scan_xml(1), 1)
     path = tmp_path / "0.tif"
@@ -147,7 +166,7 @@ def test_missing_marker_and_unused_dye(tmp_path: Path) -> None:
 def test_mics_reagent_and_cycle_fallback(tmp_path: Path) -> None:
     path = tmp_path / "0.tif"
     xml = channel_ome_xml(MICS_CHANNELS[0], profile="MICS", file_name=path.name, index=0)
-    write_xml(path, xml.replace(">CD15</M>", ">unrelated</M>"))
+    write_xml(path, xml.replace(">CD15</M>", ">unrelated</M>").replace(">VIMC6</M>", ">unrelated</M>"))
     header = _header(path)
     first = header.table_row(*header.measurement())
     assert first.marker == "CD15"
@@ -155,9 +174,32 @@ def test_mics_reagent_and_cycle_fallback(tmp_path: Path) -> None:
     write_xml(path, re.sub(r'<M K="(?:Clone|Dye|Cycle)">[^<]*</M>', "", xml))
     header = _header(path)
     assert header.table_row(*header.measurement()) == first
+    write_xml(path, xml.replace("CD15__VIMC6", "CD15__VIM__C6"))
+    header = _header(path)
+    assert header.table_row(*header.measurement()).clone == "VIM__C6"
     write_xml(path, xml.replace('K="MICS cycle ID">1', 'K="MICS cycle ID">2'))
     with pytest.raises(ReaderFormatError, match="cycle"):
         _header(path)
+
+
+def test_only_selected_cycles_require_unambiguous_markers(tmp_path: Path) -> None:
+    write_xml(tmp_path / "0.tif", scan_xml())
+    xml = scan_xml(2).replace('K="Biomarker">CD279</M>', 'K="Biomarker">CD279</M><M K="Biomarker">CD8</M>')
+    write_xml(tmp_path / "2.tif", xml, 2)
+    assert macsima(tmp_path, cycles=(1,)).tables["channel_table"].var_names.tolist() == ["CD3"]
+    with pytest.raises(ReaderFormatError, match="Biomarker") as error:
+        macsima(tmp_path, cycles=(2,))
+    assert any("2.tif" in note and "v1.1" in note for note in error.value.__notes__)
+
+
+def test_exposure_units_only_apply_to_declared_exposure(tmp_path: Path) -> None:
+    path = tmp_path / "0.tif"
+    xml = scan_xml().replace('K="ExposureTimeUnit">ms</M>', 'K="ExposureTimeUnit">ms</M><M K="ExposureTimeUnit">s</M>')
+    write_xml(path, xml.replace(">1212.52</M>", "> </M>"))
+    assert pd.isna(macsima(tmp_path).tables["channel_table"].var["exposure_ms"].iloc[0])
+    write_xml(path, xml)
+    with pytest.raises(ReaderFormatError, match="ExposureTimeUnit"):
+        macsima(tmp_path)
 
 
 def test_equivalent_repeated_values_and_instrument(tmp_path: Path) -> None:
@@ -260,3 +302,15 @@ def test_rejects_oversize_description(tmp_path: Path) -> None:
     write_xml(tmp_path / "0.tif", xml)
     with pytest.raises(RasterFormatError, match="ImageDescription"):
         _header(tmp_path / "0.tif")
+
+
+def test_float_plane_uses_ome_precision(tmp_path: Path) -> None:
+    path = tmp_path / "0.tif"
+    xml = scan_xml().replace('Type="uint16"', 'Type="float"')
+    pixels = channel_pixels(SCAN_CHANNELS[0], 0).astype(np.float32) / 7
+    tifffile.imwrite(path, pixels, description=xml.encode(), metadata=None)
+    image = full_resolution(macsima(tmp_path).images["fullres_image"])
+    np.testing.assert_array_equal(image.data.compute(), pixels[None], strict=True)
+    tifffile.imwrite(path, pixels, description=xml.replace('Type="float"', 'Type="double"').encode(), metadata=None)
+    with pytest.raises(ReaderFormatError, match="double"):
+        macsima(tmp_path)

@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 
 from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.macsima._channels import select_channels
-from spatialdata_io.readers.macsima._metadata import read_channel
-from tests.integration.readers.macsima._fixtures import ChannelSpec, scan_xml, write_stack, write_xml
+from tests.integration.readers.macsima._fixtures import ChannelSpec, full_resolution, scan_xml, write_stack, write_xml
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,30 +34,36 @@ def test_identity_conflict_in_excluded_cycle(tmp_path: Path, original: str, chan
     with pytest.raises(ReaderFormatError, match=field) as error:
         macsima(tmp_path, cycles=[1], elements=["channel_table"])
     assert "0.tif" in str(error.value)
-    assert "2.tif" in str(error.value)
+    assert sum("2.tif" in note and "v1.1" in note for note in error.value.__notes__) == 1
 
 
 def test_ties_prefix_and_cycle_order(tmp_path: Path) -> None:
-    path = tmp_path / "a.tif"
-    write_xml(path, scan_xml())
-    source = read_channel(ArtifactFile(path), path)
-    assert source is not None
-    dapi = (("Biomarker", "DAPI"),)
-    headers = [
-        replace(source, path=tmp_path / "z.tif", file_uuid=None, reagent=dapi),
-        replace(source, cycle=10, file_uuid=None, reagent=dapi),
-        replace(source, path=tmp_path / "b.tif", file_uuid=None, reagent=dapi),
-        source,
-    ]
-    channels, indices = select_channels(
-        headers, cycles=frozenset([10, 1]), channel_names="cycle_marker", nuclei_marker="DAPI"
+    planes = write_stack(
+        tmp_path,
+        [
+            ChannelSpec("DAPI", 1, "DAPI", file_name="z.tif"),
+            ChannelSpec("DAPI", 10, "DAPI", file_name="a.tif"),
+            ChannelSpec("DAPI", 1, "DAPI", file_name="b.tif"),
+            ChannelSpec("CD3", 1, "APC", file_name="c.tif"),
+        ],
     )
-    assert [c.name for c in channels] == ["R1 CD3", "R1 DAPI (1)", "R1 DAPI (2)", "R10 DAPI"]
-    assert indices == (1, 2, 3)
-    assert [c.source.path.name for c in channels] == ["a.tif", "b.tif", "z.tif", "a.tif"]
+    result = macsima(tmp_path, cycles=(10, 1), channel_names="cycle_marker")
+    image = full_resolution(result.images["fullres_image"])
+    assert image.c.values.tolist() == ["R1 CD3", "R1 DAPI (1)", "R1 DAPI (2)", "R10 DAPI"]
+    np.testing.assert_array_equal(image.data.compute(), np.stack([planes[3], planes[2], planes[0], planes[1]]))
 
 
 def test_generated_label_collision(tmp_path: Path) -> None:
-    write_stack(tmp_path, [ChannelSpec("A", 1, "PE"), ChannelSpec("A", 2, "PE"), ChannelSpec("A (1)", 3, "PE")])
-    with pytest.raises(ReaderFormatError, match="unique channel names"):
+    write_stack(
+        tmp_path,
+        [
+            ChannelSpec("CD3", 0, "PE", file_name="unrelated.tif"),
+            ChannelSpec("A", 1, "PE", file_name="first.tif"),
+            ChannelSpec("A", 2, "PE"),
+            ChannelSpec("A (1)", 3, "PE", file_name="literal.tif"),
+        ],
+    )
+    with pytest.raises(ReaderFormatError, match="unique channel names") as error:
         macsima(tmp_path)
+    assert "first.tif" in str(error.value)
+    assert any("literal.tif" in note for note in error.value.__notes__)

@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
+from spatialdata_io.readers._utils.names import colliding_element_names
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.macsima._channels import select_channels
@@ -32,7 +33,18 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.macsima._metadata import Header
 
 Element = Literal["fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"]
+FULL_PRODUCTS = frozenset[Element](("fullres_image", "channel_table"))
+IMAGE_PRODUCTS = frozenset[Element](("fullres_image", "nuclei_image"))
 _CONTEXT = SourceIdentity("macsima", "dataset layout")
+
+
+@dataclass(frozen=True, slots=True)
+class Product:
+    """One emitted key and its ordered positions in the region's channel list."""
+
+    key: str
+    indices: range | tuple[int, ...]
+    is_image: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,15 +56,7 @@ class Region:
     region_id: str
     frame: str
     channels: tuple[Channel, ...]
-    nuclear: tuple[int, ...]
-
-    def indices(self, element: Element) -> range | tuple[int, ...]:
-        """Return the matching C positions for pixels, table rows and provenance."""
-        return self.nuclear if element in ("nuclei_image", "nuclei_channel_table") else range(len(self.channels))
-
-    def key(self, element: Element) -> str:
-        """Name a product independently of selected siblings."""
-        return element if self.frame == "global" else f"{self.region_id}_{element}"
+    products: tuple[Product, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,9 +67,9 @@ class MacsimaLayout:
     regions: tuple[Region, ...]
 
 
-def _visible(path: Path) -> bool:
+def is_visible(name: str) -> bool:
     """Exclude hidden entries and macOS archive metadata from the region inventory."""
-    return not path.name.startswith(".") and path.name != "__MACOSX"
+    return bool(name) and not name.startswith(".") and name != "__MACOSX"
 
 
 def _candidates(directory: ArtifactDirectory) -> list[Path]:
@@ -74,7 +78,7 @@ def _candidates(directory: ArtifactDirectory) -> list[Path]:
     files = []
     while pending:
         for path in list_directory(pending.pop()):
-            if not _visible(path):
+            if not is_visible(path.name):
                 continue
             if path.is_dir():
                 if not path.is_symlink():
@@ -90,16 +94,14 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
     seen: dict[tuple[int, int], Path] = {}
     for path in files:
         logical = entry / path.relative_to(directory)
-        with reading(_CONTEXT):
+        with reading(_CONTEXT, logical):
             file = root.file(path)
             stat = file.stat()
-        key = (stat.st_dev, stat.st_ino)
-        if stat.st_ino and key in seen:
-            message = f"Expected distinct channel files. Found alias of {seen[key]}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, logical)
-            raise failure
-        seen[key] = logical
+            key = (stat.st_dev, stat.st_ino)
+            if stat.st_ino and key in seen:
+                message = f"Expected distinct channel files. Found alias of {seen[key]}."
+                raise ReaderFormatError(message)
+            seen[key] = logical
         if (header := read_channel(file, logical)) is not None:
             headers.append(header)
     if not headers:
@@ -110,15 +112,36 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
     return headers
 
 
+def _products(
+    channels: tuple[Channel, ...], elements: frozenset[Element] | Literal["all"], nuclei_marker: str | None, prefix: str
+) -> tuple[Product, ...]:
+    """Bind keys and channel positions once, with full products before their nuclear subsets."""
+    full = range(len(channels))
+    marker = nuclei_marker or "DAPI"
+    nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == marker)
+    products = []
+    for element in get_args(Element):
+        if elements != "all" and element not in elements:
+            continue
+        indices = full if element in FULL_PRODUCTS else nuclear
+        if not indices:
+            if elements == "all" and nuclei_marker is None:
+                continue
+            message = f"macsima: no stain for nuclei_marker={marker!r} in region containing {channels[0].source.path}."
+            raise ValueError(message)
+        products.append(Product(prefix + element, indices, is_image=element in IMAGE_PRODUCTS))
+    return tuple(products)
+
+
 def discover_layout(  # noqa: PLR0913 - Independent region and measurement selections.
     path: str | Path,
     *,
+    elements: frozenset[Element] | Literal["all"],
     layout: Literal["single_region", "multiple_regions"],
     regions: frozenset[str] | None,
     cycles: frozenset[int] | None,
     channel_names: Literal["marker", "cycle_marker"],
     nuclei_marker: str | None,
-    optional_marker: bool = False,
     path_policy: PathPolicy,
 ) -> MacsimaLayout:
     """Inspect the requested regions and select their ordered measurements.
@@ -130,7 +153,9 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     with reading(_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
         multiple = layout == "multiple_regions"
-        entries = [p for p in list_directory(root.path) if _visible(p) and p.is_dir()] if multiple else [root.path]
+        entries = (
+            [p for p in list_directory(root.path) if is_visible(p.name) and p.is_dir()] if multiple else [root.path]
+        )
     if regions and (missing := regions.difference(p.name for p in entries)):
         message = f"macsima: unknown regions {sorted(missing)} under {root.path}."
         raise ValueError(message)
@@ -147,30 +172,25 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
             continue
 
         headers = _inspect(root, directory, entry, files)
-        channels, nuclear = select_channels(
-            headers,
-            cycles=cycles,
-            channel_names=channel_names,
-            nuclei_marker=nuclei_marker,
-            optional_marker=optional_marker,
-        )
-
+        channels = select_channels(headers, cycles=cycles, channel_names=channel_names)
         key = f"region_{number:03d}"
         name = entry.name if multiple else Path(path).expanduser().name
         selected.append(
             Region(
-                directory,
-                name if name not in ("", "..") else entry.name,
-                key,
-                key if multiple else "global",
-                channels,
-                nuclear,
+                directory=directory,
+                name=name if name not in ("", "..") else entry.name,
+                region_id=key,
+                frame=key if multiple else "global",
+                channels=channels,
+                products=_products(channels, elements, nuclei_marker, prefix=f"{key}_" if multiple else ""),
             )
         )
 
-    if not selected:
-        message = "Expected at least one region with TIFF files. Found no regions."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path)
-        raise failure
+    with reading(_CONTEXT, root.path):
+        if not selected:
+            message = "Expected at least one region with TIFF files. Found no regions."
+            raise ReaderFormatError(message)
+        if duplicates := colliding_element_names(p.key for region in selected for p in region.products):
+            message = f"Expected distinct product keys. Found collisions {duplicates}."
+            raise ReaderFormatError(message)
     return MacsimaLayout(root, tuple(selected))
