@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from typing import TYPE_CHECKING
 
+import pandas as pd
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
@@ -117,6 +118,7 @@ class TestReadMarkers:
         [
             ("", "malformed CSV"),
             ("marker_name,marker_name\nA,B\n", "repeated column"),
+            (",marker_name\n0,A\n", "nonempty field names"),
             ('"unterminated\n', "malformed CSV"),
             ("marker_name\n", "no markers"),
             ("marker_name,x\nA\n", r"malformed CSV \("),
@@ -166,6 +168,15 @@ def test_report_requires_identifiable_rows(tmp_path: Path, extra: str) -> None:
         read_markers(_write(tmp_path, text + extra), panel_format="prelude")
 
 
+def test_report_ignores_unnamed_index(tmp_path: Path) -> None:
+    text = "row_id\tvariable_name\tvalue\n1\tmarker_name\tA\n1\tchannel_number\t1\n1\tcycle_number\t1\n"
+    indexed = "\trow_id\tvariable_name\tvalue\n0\t1\tmarker_name\tA\n1\t1\tchannel_number\t1\n2\t1\tcycle_number\t1\n"
+    expected = read_markers(_write(tmp_path, text, "report.tsv"), panel_format="prelude")
+    panel = read_markers(_write(tmp_path, indexed, "indexed.tsv"), panel_format="prelude")
+    assert panel.features == expected.features == ("A",)
+    pd.testing.assert_frame_equal(panel.var, expected.var)
+
+
 def test_ambiguous_marker_report(tmp_path: Path) -> None:
     text = "row_id\tvariable_name\tvalue\n1\tmarker_name\tnan\n1\tchannel_number\t1\n1\tcycle_number\t1\n"
     with pytest.raises(ReaderFormatError, match="markers_file"):
@@ -178,3 +189,10 @@ def test_unresolved_compartment_and_private_revision(tmp_path: Path) -> None:
     workflow = read_workflow(path, metadata=metadata)
     assert workflow.cytoplasm is None
     assert workflow.revision is None
+
+
+def test_missing_report_field_identifies_panel(tmp_path: Path) -> None:
+    report = _write(tmp_path, "row_id\tvariable_name\n1\tmarker_name\n", "report.tsv")
+    with pytest.raises(ReaderFormatError, match="value") as caught:
+        read_markers(report, panel_format="prelude")
+    assert sum(str(report) in note for note in caught.value.__notes__) == 1

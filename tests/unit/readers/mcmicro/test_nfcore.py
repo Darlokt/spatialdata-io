@@ -62,7 +62,7 @@ def test_cellpose_core_names_and_numeric_distractors(tmp_path: Path) -> None:
     )
     layout = discover_layout(root, selection=Selection(frozenset({"table"})))
     assert isinstance(layout.sources, Microarray)
-    assert [mask.key for mask in layout.sources.cores[0].masks] == [
+    assert [mask.key for mask in layout.sources.masks] == [
         "core_1_cellpose_instance_labels",
         "core_1_mesmer_nucleus_labels",
     ]
@@ -96,7 +96,7 @@ def test_backsub_composite_and_duplicate_publications(tmp_path: Path) -> None:
     assert correction is not None
     assert correction.image == root / "backsub/patient-2_backsub.ome.tif"
     (root / "quantification/mcquant/cellpose/patient-2.csv").touch()
-    with pytest.raises(ReaderFormatError, match="competing"):
+    with pytest.raises(ReaderFormatError, match="2 candidates"):
         discover_layout(root)
     correction = discover_layout(root, selection=Selection(frozenset({"segmentations"}))).corrected
     assert correction is not None
@@ -114,3 +114,25 @@ def test_competing_parameters_require_one_coherent_family(tmp_path: Path) -> Non
     (root / "pipeline_info/params_2.json").touch()
     with pytest.raises(ReaderFormatError, match="params_2"):
         discover_layout(root, pipeline="nf_core")
+
+
+def test_mcquant_uses_first_dot_of_mask_name_for_all_methods(tmp_path: Path) -> None:
+    root = _run(
+        tmp_path,
+        "registration/ashlar/S.2.ome.tif",
+        "segmentation/deepcell_mesmer/S.2_mask.tif",
+        "quantification/mcquant/mesmer/S.2_S.csv",
+    )
+    selection = Selection(frozenset({"table"}), dataset_id="S.2")
+    layout = discover_layout(root, selection=selection)
+    assert isinstance(layout.sources, WholeSlide)
+    (mask,) = layout.sources.masks
+    assert mask.csv == root / "quantification/mcquant/mesmer/S.2_S.csv"
+    assert mask.key == "mesmer_nucleus_labels"
+    retained = root / "quantification/mcquant/mesmer/S.2_S.2_mask.csv"
+    retained.touch()
+    with pytest.raises(ReaderFormatError, match="2 candidates") as caught:
+        discover_layout(root, selection=selection)
+    assert retained.name in str(caught.value)
+    mask.csv.unlink()
+    assert discover_layout(root, selection=selection).sources.masks[0].csv == retained

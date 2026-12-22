@@ -290,6 +290,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [MCMICRO](docs/readers/mcmicro.md) ignores unnumbered Coreograph
+  outputs and recognizes Cellpose masks for sample names ending in
+  `Outlines`. The reader pairs nf-core MCQuant measurements for dotted
+  sample IDs and reports missing prelude columns with the marker file path.
+
 - [Visium](docs/readers/visium.md), [Visium HD](docs/readers/visium_hd.md)
   and [Xenium](docs/readers/xenium.md) now reject extra HDF5 tags named
   `probe_ids`. Name repair keeps other tags distinct from matrix identifiers,

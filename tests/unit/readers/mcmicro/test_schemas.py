@@ -201,6 +201,8 @@ class TestValidatePositionColumns:
         ("X_centroid", -0.1),
         ("X_centroid", 6),
         ("Y_centroid", 5),
+        ("column_centroid", 6),
+        ("row_centroid", 5),
         ("Area", 0),
         ("Area", 31),
         ("MajorAxisLength", -1),

@@ -141,6 +141,12 @@ run/
 └── quantification/<n>--<method>_<token>.csv
 ```
 
+In both pipelines, the reader selects numbered Coreograph outputs. It
+ignores unnumbered files such as `TMA_MAP.tif`, `Coremask.tif` and
+`centroidsY-X.txt`. A filename beginning with a digit or a signed number
+must match the layout's crop or tissue mask pattern. Core numbers start
+at one and cannot have leading zeros.
+
 ### nf-core/mcmicro 2.0.0
 
 ```text
@@ -166,8 +172,12 @@ The `segmentation` declaration lists method IDs. For WSI the owner is
 can publish `cellpose/<owner>_mask.tif` or the input-derived
 `*_cp_masks.tif`. Flow diagnostics are excluded. Both the normalized
 `<owner>.csv` and workflow-specific composite names such as
-`1_TEST1_1_mask.csv` for Mesmer are recognized. Conflicting core numbers, competing matches and
-filenames shared by two registered samples fail.
+`1_TEST1_1_mask.csv` for Mesmer are recognized. MCQuant uses the part of
+the mask name before the first dot. For example, the Mesmer mask
+`S.2_mask.tif` for slide `S.2` can produce `S.2_S.csv`. The reader also
+accepts composites retaining the full Mesmer or MCCellpose owner token.
+Conflicting core numbers, competing matches and filenames shared by two
+registered samples fail.
 
 The [published TEST1 run](https://github.com/mc2-center/spatialdata-io/releases/tag/test-data)
 contains an uncorrected whole slide measured with MCCellpose. The TMA,
@@ -217,10 +227,12 @@ leave the table out.
 
 `markers_file` supplies the original wide CSV relative to the run root or by
 absolute path. The default nf-core report reconstructs marker names in numeric
-`row_id` order from `variable_name` and `value`. Diagnostic check symbols are
-ignored. Supply the original CSV if a name is lost in the report. The reader
-never follows paths embedded in workflow parameters. Use `path_policy="relaxed"`
-for intentionally staged external symlinks.
+`row_id` order from `variable_name` and `value`. All three columns are
+required. The reader ignores extra report columns, including diagnostic
+checks and unnamed indexes. Supply the original CSV if a
+name is lost in the report. The reader never follows paths embedded in
+workflow parameters. Use `path_policy="relaxed"` for intentionally staged
+external symlinks.
 
 ## Coordinates and transformations
 
@@ -235,7 +247,8 @@ pixel coordinates.
 | Core | `core_<n>` | `core_<n>_pixels` |
 | Tissue mask | `core_<n>_mask` | `core_<n>_mask_pixels` |
 
-The reader warns when a selected grid lacks complete XY spacing and remains in pixels.
+The reader warns when it uses a registered image with incomplete XY spacing.
+The registration and grids that inherit its spacing stay in pixels.
 The original registered TIFF supplies spacing for the native corrected
 grid and full-resolution crops, even when omitted from the result.
 Backsub can copy the X spacing to Y, and version 0.4.1 can write a numeric
@@ -245,9 +258,9 @@ write fallback values. Verify the registration metadata before interpreting
 physical distances.
 
 Instance labels share their source image's shape and transform. Label
-metadata cannot complete a partial source declaration. Tissue masks
-use only their own sizes. The reader never infers crop translations from
-QC centroids.
+metadata cannot complete a partial source declaration. Tissue masks use
+their own spacing and stay in pixels without a warning when it is incomplete.
+The reader never infers crop translations from QC centroids.
 
 `obsm["spatial_pixels"]` stores native float64 XY centroids in zero-based
 pixel-index coordinates, bounded by width and height minus one. When all
@@ -262,7 +275,9 @@ when calibrated, `obs["spatial_frame"]` distinguish the local coordinates.
   `ignoreCytoplasm` is active. The corresponding products remain `cell`
   and `nucleus` even when both compartments are nuclear. Check the region
   record before interpreting intensities. Uncertain compartments are
-  `unknown`. Cytoplasm and ring products keep distinct keys.
+  `unknown`. The `Ring` suffix on `cell`, `nuclei` or `cyto` adds `_ring` to
+  the product key. The reader skips the `spots` product and previews whose
+  product names end in `Outlines` before the optional `.ome` and TIFF suffixes.
 - Corrected images use their own marker CSV. Backsub 0.4.1 retains channel
   number gaps while 0.5.1 renumbers retained channels. Declared corrected
   TIFF names must match raw marker order before suffixing. Coreograph must

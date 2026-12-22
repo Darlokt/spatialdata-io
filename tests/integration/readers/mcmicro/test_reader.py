@@ -242,6 +242,34 @@ class TestMcmicroPositions:
         np.testing.assert_allclose(matched, [[53 / 3, 37 / 2], [5, 4.5], [11, 12]], rtol=0, atol=4e-15)
         np.testing.assert_allclose((native + 0.5) * [2, 3], matched, rtol=0, atol=4e-15)
 
+    def test_multiple_methods_share_their_core_frame(self, tmp_path: Path) -> None:
+        write_mcmicro_dataset(tmp_path, mode="tma", multiple_methods=True)
+        _calibrate(tmp_path / "registration/sample_part_7.ome.tif", (2.0, 3.0))
+        result = mcmicro(tmp_path, elements=("table",), core_ids=(2, 1))
+        table = result.tables["table"]
+        regions = json_object(result.attrs, "mcmicro", "regions")
+        assert list(regions) == [
+            "core_1_mccellpose_cell_labels",
+            "core_1_unmicst_cell_labels",
+            "core_2_mccellpose_cell_labels",
+            "core_2_unmicst_cell_labels",
+        ]
+        assert table.obs["region"].tolist() == [key for key in regions for _ in range(2)]
+        assert table.obs["spatial_frame"].tolist() == ["core_1"] * 4 + ["core_2"] * 4
+        assert table.obs["spatial_pixel_frame"].tolist() == (
+            ["core_1_regionprops_indices"] * 4 + ["core_2_regionprops_indices"] * 4
+        )
+        np.testing.assert_array_equal(table.obsm["spatial"][1::2], [[72, 79.5]] * 2 + [[54, 52.5]] * 2)
+        assert json_object(regions, "core_2_unmicst_cell_labels") == {
+            "method": "unmicst",
+            "mask": "cell.ome.tif",
+            "product": "cell",
+            "compartment": "unknown",
+            "source": "core_2_image",
+            "core_id": 2,
+            "parent": "registered_image",
+        }
+
     @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])
     def test_physical_and_native_positions_persist(self, tmp_path: Path, storage: str) -> None:
         root = tmp_path / "input"
@@ -479,7 +507,7 @@ def test_cli_missing_and_empty_requests(tmp_path: Path) -> None:
         source.unlink(missing_ok=True)
 
 
-def test_selection_skips_unrelated_artifacts_and_secrets(tmp_path: Path) -> None:
+def test_selection_skips_unrelated_artifacts_and_secrets(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     write_mcmicro_dataset(tmp_path, mode="tma")
     (tmp_path / "qc/metadata.yml").write_text("githubTag: v2.1\nprivate_data: /secret")
     (tmp_path / "markers.csv").write_text("malformed")
@@ -492,6 +520,8 @@ def test_selection_skips_unrelated_artifacts_and_secrets(tmp_path: Path) -> None
         "regions": {},
     }
     assert set(result.labels) == {"core_2_tissue_mask"}
+    assert _frames(result, "core_2_tissue_mask") == {"core_2_mask_pixels": Identity()}
+    assert not any("mcmicro" in str(w.message) for w in recwarn)
 
 
 def test_image_only_names_never_become_table_properties(tmp_path: Path) -> None:

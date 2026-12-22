@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
-import pyarrow as pa
 import pyarrow.csv as pacsv
 import yaml
 
@@ -31,6 +30,7 @@ from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers.mcmicro._nfcore import NFCORE_PRODUCTS
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
     MarkerPanel,
@@ -187,8 +187,9 @@ def read_nfcore(path: ArtifactFile, *, masks: bool) -> Workflow:
                 message = f"Expected comma-separated segmenters. Found segmentation={raw!r}."
                 raise ReaderFormatError(message)
             methods = tuple(raw.split(",")) if raw else ()
-            if len(set(methods)) != len(methods) or set(methods) - {"cellpose", "mesmer", "mccellpose"}:
-                message = f"Expected unique cellpose, mesmer or mccellpose methods. Found segmentation={raw!r}."
+            unique = set(methods)
+            if len(unique) != len(methods) or unique.difference(NFCORE_PRODUCTS):
+                message = f"Expected unique methods from {sorted(NFCORE_PRODUCTS)}. Found segmentation={raw!r}."
                 raise ReaderFormatError(message)
     return Workflow("nf_core", tma, "backsub" if backsub else None, methods)
 
@@ -199,11 +200,7 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
     delimiter = "\t" if report else ","
     with reading(MARKERS_CONTEXT, path), open_csv_stream(path) as source:
         columns = csv_header(source, delimiter=delimiter)
-        types = (
-            pa.schema([("row_id", pa.uint64()), ("variable_name", pa.string()), ("value", pa.string())])
-            if report
-            else marker_types(columns)
-        )
+        types = marker_types(columns, report=report)
         source.seek(0)
         table = pacsv.read_csv(
             source,

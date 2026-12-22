@@ -25,13 +25,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
-from spatialdata_io.readers._utils.paths.discovery import list_directory
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
+NFCORE_PRODUCTS = {"mesmer": "nucleus", "mccellpose": "cell", "cellpose": "instance"}
 _CONTEXT = SourceIdentity("mcmicro", "nf-core segmentation and MCQuant")
 
 
@@ -45,30 +46,28 @@ def _names(root: DatasetRoot, relative: Path) -> set[str]:
         return {entry.name for entry in list_directory(directory)} if directory else set()
 
 
-def _one(root: DatasetRoot, directory: Path, names: set[str], expected: set[str]) -> Path | None:
+def _one(directory: Path, matches: set[str]) -> Path | None:
     """Select the sole matching publication name or return None for an absent artifact."""
-    matches = names & expected
-    if len(matches) > 1:
-        message = f"Expected one published artifact per measurement. Found competing files {sorted(matches)}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path / directory)
-        raise failure
-    return directory / next(iter(matches)) if matches else None
+    with reading(_CONTEXT):
+        return optional_unique_path((directory / name for name in matches), search_path=directory)
 
 
 def _candidates(method: str, sample: str, core: int | None, *, corrected: bool) -> tuple[set[str], set[str]]:
     """Derive accepted mask and CSV basenames before and after the workflow's publication renames."""
     owner = sample if core is None else f"{sample}_{core}"
     image = sample + ("_backsub" if corrected else "") if core is None else str(core)
-    token = f"{owner}_mask"
+    suffix = ".ome.tif" if method == "mccellpose" else ".tif"
+    published = f"{owner}_mask{suffix}"
+    raw = published
     if method == "cellpose":
         raw = f"{image}.ome_cp_masks.tif" if core is None else f"{image}_cp_masks.tif"
-        masks = {raw, f"{owner}_mask.tif"}
-        token = raw.split(".", 1)[0]
-    else:
-        suffix = ".ome.tif" if method == "mccellpose" else ".tif"
-        masks = {token + suffix}
-    return masks, {f"{owner}.csv", f"{image}_{token}.csv"}
+    # MCQuant truncates the mask basename at the first dot, even inside a sample ID.
+    token = raw.partition(".")[0]
+    csvs = {f"{owner}.csv", f"{image}_{token}.csv"}
+    if method != "cellpose":
+        # Also recognize retained composites with the complete owner token.
+        csvs.add(f"{image}_{owner}_mask.csv")
+    return {raw, published}, csvs
 
 
 def _check_core_tokens(
@@ -109,13 +108,13 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
         quant = Path("quantification/mcquant") / method
         masks = _names(root, seg)
         csvs = _names(root, quant) if table else set()
-        if cores != (None,):
+        if csvs and cores != (None,):
             _check_core_tokens(root.path / quant, csvs, sample, cores, method)
 
         for core in cores:
             images, measurements = _candidates(method, sample, core, corrected=corrected)
-            mask = _one(root, seg, masks, images)
-            csv = _one(root, quant, csvs, measurements)
+            mask = _one(root.path / seg, masks & images)
+            csv = _one(root.path / quant, csvs & measurements)
 
             for other in other_ids:
                 other_masks, other_csvs = _candidates(method, other, None, corrected=corrected)
@@ -133,5 +132,5 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
             elif csv:
                 message = f"Expected one of {sorted(images)}. Found orphan MCQuant file."
                 failure = ReaderFormatError(message)
-                add_source_note(failure, _CONTEXT, root.path / csv)
+                add_source_note(failure, _CONTEXT, csv)
                 raise failure

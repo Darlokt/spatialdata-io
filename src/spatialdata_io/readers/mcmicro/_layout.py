@@ -28,18 +28,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.mcmicro._metadata import Workflow, read_nfcore, read_workflow
-from spatialdata_io.readers.mcmicro._nfcore import nfcore_pairs
+from spatialdata_io.readers.mcmicro._nfcore import NFCORE_PRODUCTS, nfcore_pairs
 from spatialdata_io.readers.mcmicro._schemas import MARKERS_CONTEXT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterable, Iterator
 
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
     from spatialdata_io.readers.mcmicro._schemas import PanelFormat
@@ -47,38 +47,38 @@ if TYPE_CHECKING:
 Element = Literal[
     "registered_image", "background_subtracted_image", "core_images", "tissue_masks", "segmentations", "table"
 ]
+MASK_PRODUCTS = frozenset({"segmentations", "table"})
+CROP_PRODUCTS = MASK_PRODUCTS | {"core_images"}
+CORE_PRODUCTS = CROP_PRODUCTS | {"tissue_masks"}
+PANEL_PRODUCTS = frozenset({"registered_image", "background_subtracted_image", "core_images", "table"})
+_ALL = frozenset[Element](get_args(Element))
 _TIFF = (".tif", ".tiff", ".btf")
 _CONTEXT = SourceIdentity("mcmicro", "layout")
-_PRODUCTS = {
-    "cell": "cell",
-    "nuclei": "nucleus",
-    "nucleus": "nucleus",
-    "cyto": "cytoplasm",
-    "cellRing": "cell_ring",
-    "nucleiRing": "nucleus_ring",
-    "cytoRing": "cytoplasm_ring",
-}
+_S3_PRODUCTS = {"cell": "cell", "nuclei": "nucleus", "cyto": "cytoplasm"}
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """Named products and owners, with omitted products retaining the run defaults."""
+    """An empty required set follows the workflow defaults, including for ``"all"``."""
 
-    elements: frozenset[Element] | None = None
+    required: frozenset[Element] = frozenset()
     dataset_id: str | None = None
     cores: tuple[int, ...] = ()
     methods: tuple[str, ...] = ()
 
-    def require(self, groups: set[tuple[int | None, str]], product: str) -> None:
+    @property
+    def products(self) -> frozenset[Element]:
+        """Consider every family until the workflow rules out correction or cores."""
+        return self.required or _ALL
+
+    def require(self, masks: Iterable[Segmentation], product: str) -> None:
         """Require only the dimensions named by the caller, including every explicit pair."""
-        observed = {(core if self.cores else None, method if self.methods else None) for core, method in groups}
-        missing = [(c, m) for c in self.cores or (None,) for m in self.methods or (None,) if (c, m) not in observed]
-        if missing:
-            message = (
-                f"Expected nonempty {product} for every requested group. "
-                f"Found missing or empty {product} for core/method {missing}."
-            )
-            raise ReaderFormatError(message)
+        observed = {(m.core if self.cores else None, m.method if self.methods else None) for m in masks}
+        for core in self.cores or (None,):
+            for method in self.methods or (None,):
+                if (core, method) not in observed:
+                    message = f"Missing or empty {product} for requested core/method {(core, method)}."
+                    raise ReaderFormatError(message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +94,7 @@ class Registration:
 class Segmentation:
     """One exact producer mask and its optional selected measurement."""
 
+    core: int | None
     method: str
     name: str
     product: str
@@ -101,15 +102,6 @@ class Segmentation:
     key: str
     path: ArtifactFile
     csv: ArtifactFile | None
-
-
-@dataclass(frozen=True, slots=True)
-class Core:
-    """One selected full-resolution crop and its instance masks."""
-
-    number: int
-    image: ArtifactFile
-    masks: tuple[Segmentation, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +115,8 @@ class WholeSlide:
 class Microarray:
     """Independently selected cores and tissue masks in numeric order."""
 
-    cores: tuple[Core, ...]
+    masks: tuple[Segmentation, ...]
+    cores: tuple[tuple[int, ArtifactFile], ...]
     tissue: tuple[tuple[int, ArtifactFile], ...]
 
 
@@ -143,7 +136,7 @@ class Layout:
     root: DatasetRoot
     workflow: Workflow
     sample: str
-    elements: frozenset[Element]
+    selection: Selection
     registration: ImageSource | None
     corrected: ImageSource | None
     sources: WholeSlide | Microarray
@@ -156,7 +149,7 @@ def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[st
         return [] if directory is None else [p.name for p in list_directory(directory) if not p.name.startswith(".")]
 
 
-def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -> Workflow:
+def _workflow(root: DatasetRoot, pipeline: str | None, selected: frozenset[Element]) -> Workflow:
     """Select one parameter declaration and read only the tool options needed for this request."""
     labs = None
     if pipeline != "nf_core":
@@ -170,7 +163,7 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
             name for name in _entries(root, "pipeline_info") if name.startswith("params_") and name.endswith(".json")
         ]
 
-    masks = bool(selected & {"segmentations", "table"})
+    masks = bool(selected & MASK_PRODUCTS)
     if labs and not reports:
         with reading(_CONTEXT):
             metadata = root.optional_file("qc/metadata.yml")
@@ -178,7 +171,7 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
             labs,
             masks=masks,
             table="table" in selected,
-            cores=masks or "core_images" in selected,
+            cores=bool(selected & CROP_PRODUCTS),
             metadata=metadata,
         )
     if not labs and len(reports) == 1:
@@ -189,9 +182,8 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
         f"Expected one qc/params.yml or pipeline_info/params_*.json for the selected pipeline. "
         f"Found qc/params.yml present={bool(labs)}, nf-core reports {reports}."
     )
-    failure = ReaderFormatError(message)
-    add_source_note(failure, _CONTEXT, root.path)
-    raise failure
+    with reading(_CONTEXT, root.path):
+        raise ReaderFormatError(message)
 
 
 def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, cores: bool) -> Registration:
@@ -208,32 +200,35 @@ def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, co
             f"Expected one exact dataset_id and unambiguous ownership of numbered cores. "
             f"Found registered IDs {[sample for sample, _ in images]} for dataset_id={dataset_id!r}."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path / directory)
-        raise failure
+        with reading(_CONTEXT, root.path / directory):
+            raise ReaderFormatError(message)
     sample, name = matches[0]
     return Registration(sample, Path(directory) / name, tuple(other for other, _ in images if other != sample))
 
 
-def _numbered(root: DatasetRoot, directory: str, pattern: str, requested: Sequence[int] | None) -> tuple[int, ...]:
-    """Return requested Coreograph IDs in numeric order after checking the inventory."""
-    ids = set()
-    for name in _entries(root, directory, required=True):
-        if name in {"masks", "TMA_MAP.tif", "centroidsY-X.txt"}:
-            continue
-        match = re.fullmatch(pattern, name)
-        if not match:
-            message = f"Expected numbered Coreograph files matching {pattern}. Found {name}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, root.path / directory)
-            raise failure
-        ids.add(int(match[1]))
-    if not ids or (requested and set(requested) - ids):
-        message = f"Expected nonempty cores including {requested}. Found cores {sorted(ids)}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path / directory)
-        raise failure
+def _numbered(root: DatasetRoot, directory: str, suffix: str, requested: tuple[int, ...]) -> tuple[int, ...]:
+    """Select numbered Coreograph outputs, ignoring unnumbered QC and sidecars."""
+    names = _entries(root, directory, required=True)
+    pattern = re.compile(r"([1-9][0-9]*)" + re.escape(suffix))
+    ids: set[int] = set()
+    with reading(_CONTEXT, root.path / directory):
+        for name in names:
+            if not re.match(r"[+-]?\d", name):
+                continue
+            if not (match := pattern.fullmatch(name)):
+                message = f"Expected numbered Coreograph files <n>{suffix}. Found {name}."
+                raise ReaderFormatError(message)
+            ids.add(int(match[1]))
+        if not ids or not ids.issuperset(requested):
+            message = f"Expected nonempty cores including {requested}. Found cores {sorted(ids)}."
+            raise ReaderFormatError(message)
     return tuple(sorted(requested or ids))
+
+
+def _instance_candidate(name: str) -> bool:
+    """Exclude S3 spot masks and outline previews by product stem."""
+    stem = Path(name).stem.removesuffix(".ome")
+    return name.lower().endswith(_TIFF) and stem != "spots" and not stem.endswith("Outlines")
 
 
 def _labs_pairs(
@@ -241,8 +236,6 @@ def _labs_pairs(
     sample: str,
     cores: tuple[int | None, ...],
     selection: Selection,
-    *,
-    table: bool,
 ) -> Iterator[tuple[int | None, str, Path, Path | None]]:
     """Pair labsyspharm masks with MCQuant files by image, method and mask token.
 
@@ -251,6 +244,7 @@ def _labs_pairs(
     Mask-only reads never need to enumerate the quantification directory.
     """
     methods = selection.methods
+    table = "table" in selection.products
     filtered = bool(selection.dataset_id or selection.cores)
     owners = {str(core) if core else sample: core for core in cores}
     csvs = {name for name in _entries(root, "quantification") if name.endswith(".csv")} if table else set()
@@ -258,30 +252,26 @@ def _labs_pairs(
 
     for directory in _entries(root, "segmentation"):
         method, sep, owner = directory.partition("-")
-        if not sep or not method:
-            message = f"Expected <method>-<image>. Found {directory}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, root.path / "segmentation" / directory)
-            raise failure
-        if owner not in owners and not filtered:
-            message = f"Expected a registered image or numbered core. Found {owner}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, root.path / "segmentation" / directory)
-            raise failure
+        with reading(_CONTEXT, root.path / "segmentation" / directory):
+            if not sep or not method:
+                message = f"Expected <method>-<image>. Found {directory}."
+                raise ReaderFormatError(message)
+            if owner not in owners and not filtered:
+                message = f"Expected a registered image or numbered core. Found {owner}."
+                raise ReaderFormatError(message)
         if owner not in owners or (methods and method not in methods):
             continue
 
         for name in _entries(root, f"segmentation/{directory}", required=True):
-            if not name.lower().endswith(_TIFF) or name == "spots.ome.tif" or "Outlines." in name:
+            if not _instance_candidate(name):
                 continue
             token = name.split(".", 1)[0]
             filename = f"{owner}--{method}_{token}.csv"
             csv = Path("quantification") / filename if filename in csvs else None
             if csv and filename in paired:
-                message = "Expected an unambiguous MCQuant mask token. Found multiple matching masks."
-                failure = ReaderFormatError(message)
-                add_source_note(failure, _CONTEXT, root.path / csv)
-                raise failure
+                with reading(_CONTEXT, root.path / csv):
+                    message = "Expected an unambiguous MCQuant mask token. Found multiple matching masks."
+                    raise ReaderFormatError(message)
             paired.add(filename)
             yield owners[owner], method, Path("segmentation") / directory / name, csv
 
@@ -289,26 +279,28 @@ def _labs_pairs(
         owner, _, rest = name.rpartition("--")
         if (owner in owners or not filtered) and (not methods or any(rest.startswith(f"{m}_") for m in methods)):
             message = "Expected one matching segmentation mask. Found orphan MCQuant CSV."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, root.path / "quantification" / name)
-            raise failure
+            with reading(_CONTEXT, root.path / "quantification" / name):
+                raise ReaderFormatError(message)
 
 
 def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
     """Distinguish the published mask name from the compartment implied by segmentation options."""
     if workflow.pipeline == "nf_core":
-        product = {"mesmer": "nucleus", "mccellpose": "cell", "cellpose": "instance"}[method]
+        product = NFCORE_PRODUCTS[method]
         return product, "unknown" if product == "instance" else product
     if method == "cellpose" and path.name.endswith("_cp_masks.tif"):
         return "instance", "unknown"
 
     name = path.stem.removesuffix(".ome")
-    if name not in _PRODUCTS or (name == "nucleus" and method != "mccellpose"):
+    if name == "nucleus" and method == "mccellpose":
+        return "nucleus", "nucleus"
+    base = name.removesuffix("Ring")
+    if base not in _S3_PRODUCTS:
         message = f"Expected a recognized instance mask product. Found {path.name}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure
-    product = _PRODUCTS[name]
+        raise ReaderFormatError(message)
+    product = _S3_PRODUCTS[base]
+    if base != name:
+        product += "_ring"
     # S3segmenter can write a nuclei-only segmentation under the cell filename.
     if product == "cell" and method not in {"mccellpose", "mesmer"}:
         return product, {"ignoreCytoplasm": "nucleus", "segmentCytoplasm": "cell"}.get(
@@ -323,18 +315,16 @@ def _masks(
     registration: Registration,
     cores: tuple[int | None, ...],
     selection: Selection,
-) -> dict[int | None, list[Segmentation]]:
+) -> tuple[Segmentation, ...]:
     """Collect selected instance masks in deterministic order by core, method and product.
 
     A table-only request skips masks without a matching CSV. Selecting
     segmentations also retains unmeasured masks. Reject keys that collide
     after sanitization before reading any mask.
     """
-    grouped: dict[int | None, list[Segmentation]] = {number: [] for number in cores}
-    selected = selection.elements or {"table", "segmentations"}
-    table = "table" in selected
-    if not table and "segmentations" not in selected:
-        return grouped
+    selected = selection.products
+    if selected.isdisjoint(MASK_PRODUCTS):
+        return ()
 
     if workflow.pipeline == "nf_core":
         methods = tuple(m for m in workflow.methods if not selection.methods or m in selection.methods)
@@ -345,97 +335,68 @@ def _masks(
             methods,
             other_ids=registration.other_ids,
             corrected=bool(workflow.correction),
-            table=table,
+            table="table" in selected,
         )
     else:
         sample = registration.sample
         owner = sample + "_backsub" if workflow.correction and not workflow.tma else sample
-        pairs = _labs_pairs(root, owner, cores, selection, table=table)
+        pairs = _labs_pairs(root, owner, cores, selection)
 
-    keys = []
+    masks = []
     for core, method, path, csv in pairs:
         if not csv and "segmentations" not in selected:
             continue
-        product, compartment = _product(workflow, method, root.path / path)
-        with reading(_CONTEXT):
+        with reading(_CONTEXT, root.path / path):
+            product, compartment = _product(workflow, method, path)
             prefix = f"core_{core}_" if core else ""
             key = sanitize_element_name(
                 f"{prefix}{method}_{product}_labels", source="mcmicro: the label name", parameter=None
             )
-            keys.append(key)
-            grouped[core].append(
-                Segmentation(
-                    method,
-                    path.name,
-                    product,
-                    compartment,
-                    key,
-                    root.file(path),
-                    root.file(csv) if csv else None,
-                )
-            )
+        with reading(_CONTEXT):
+            mask_file = root.file(path)
+            measurement = root.file(csv) if csv else None
+        masks.append(Segmentation(core, method, path.name, product, compartment, key, mask_file, measurement))
 
-    if duplicates := colliding_element_names(keys):
-        message = f"Expected distinct mask products ignoring case. Found colliding keys {duplicates}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path)
-        raise failure
-    for group in grouped.values():
-        group.sort(key=lambda mask: (mask.method, mask.product))
-    return grouped
+    with reading(_CONTEXT, root.path):
+        if duplicates := colliding_element_names(mask.key for mask in masks):
+            message = f"Expected distinct mask products ignoring case. Found colliding keys {duplicates}."
+            raise ReaderFormatError(message)
+        if "segmentations" in selected and (selection.required or selection.methods):
+            selection.require(masks, "segmentations")
+        if "table" in selection.required:
+            selection.require((m for m in masks if m.csv), "table")
+    masks.sort(key=lambda m: (m.core or 0, m.method, m.product))
+    return tuple(masks)
 
 
 def _sources(
     root: DatasetRoot,
     workflow: Workflow,
     registration: Registration,
-    selected: set[Element],
     selection: Selection,
 ) -> WholeSlide | Microarray:
     """Resolve slide masks or numbered TMA crops and their independently selected tissue masks."""
-    sample = registration.sample
-    core_ids = selection.cores
-    defaults = selection.elements is None
-    wants_masks = bool(selected & {"segmentations", "table"})
-    need_cores = workflow.tma and (wants_masks or "core_images" in selected)
+    if not workflow.tma:
+        return WholeSlide(_masks(root, workflow, registration, (None,), selection))
 
+    selected = selection.products
     nf = workflow.pipeline == "nf_core"
     directory = "tma_dearray" if nf else "dearray"
     suffix = ".tif" if nf else ".ome.tif"
-    cores = _numbered(root, directory, r"([1-9][0-9]*)" + re.escape(suffix), core_ids) if need_cores else ()
-    tissue = (
-        _numbered(root, f"{directory}/masks", r"([1-9][0-9]*)_mask\.tif", core_ids)
-        if "tissue_masks" in selected
-        else ()
-    )
-    if cores and tissue and cores != tissue and (defaults or "core_images" in selected):
+    cores = _numbered(root, directory, suffix, selection.cores) if selected & CROP_PRODUCTS else ()
+    tissue = _numbered(root, f"{directory}/masks", "_mask.tif", selection.cores) if "tissue_masks" in selected else ()
+    if "core_images" in selected and tissue and cores != tissue:
         message = f"Expected matching core and tissue mask IDs. Found cores {cores}, masks {tissue}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path / directory)
-        raise failure
+        with reading(_CONTEXT, root.path / directory):
+            raise ReaderFormatError(message)
 
-    grouped = _masks(root, workflow, registration, cores or (None,), selection)
-    with reading(_CONTEXT, root.path / sample):
-        if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
-            selection.require(
-                {(c, m.method) for c, group in grouped.items() for m in group},
-                "segmentations",
-            )
-        if not defaults and "table" in selected:
-            selection.require(
-                {(c, m.method) for c, group in grouped.items() for m in group if m.csv},
-                "table",
-            )
-
-    if not workflow.tma:
-        return WholeSlide(tuple(grouped[None]))
+    masks = _masks(root, workflow, registration, cores, selection)
+    if "core_images" not in selected:
+        cores = tuple(dict.fromkeys(mask.core for mask in masks if mask.core is not None))
     with reading(_CONTEXT):
         return Microarray(
-            tuple(
-                Core(c, root.file(f"{directory}/{c}{suffix}"), tuple(grouped[c]))
-                for c in cores
-                if grouped[c] or "core_images" in selected
-            ),
+            masks,
+            tuple((c, root.file(f"{directory}/{c}{suffix}")) for c in cores),
             tuple((c, root.file(f"{directory}/masks/{c}_mask.tif")) for c in tissue),
         )
 
@@ -456,41 +417,27 @@ def discover_layout(
     """
     with reading(_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    selected: set[Element] = set(selection.elements or ("registered_image", "segmentations", "table"))
+    selected = selection.products
     workflow = _workflow(root, pipeline, selected)
-    if selection.elements is None:
-        if workflow.tma:
-            selected.update(("core_images", "tissue_masks"))
-        if workflow.correction:
-            selected.add("background_subtracted_image")
+    downstream = selected.difference(("registered_image", "tissue_masks"))
+    needs_correction = "background_subtracted_image" in selection.required or bool(downstream and workflow.correction)
+    with reading(_CONTEXT, root.path):
+        if not workflow.tma and (selection.cores or selection.required & {"core_images", "tissue_masks"}):
+            message = "Expected TMA for core selection. Found whole-slide workflow."
+            raise ReaderFormatError(message)
+        if needs_correction and workflow.correction != "backsub":
+            message = f"Expected Backsub enabled for corrected products. Found correction {workflow.correction!r}."
+            raise ReaderFormatError(message)
 
-    if not workflow.tma and (selection.cores or selected & {"core_images", "tissue_masks"}):
-        message = "Expected TMA for core selection. Found whole-slide workflow."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path)
-        raise failure
-    downstream = bool(selected & {"core_images", "table", "segmentations", "background_subtracted_image"})
-    needs_correction = "background_subtracted_image" in selected or (downstream and bool(workflow.correction))
-    if needs_correction and workflow.correction != "backsub":
-        message = f"Expected Backsub enabled for corrected products. Found correction {workflow.correction!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, root.path)
-        raise failure
-
-    registration = _sample(
-        root,
-        workflow,
-        selection.dataset_id,
-        cores=bool(selected & {"core_images", "tissue_masks", "segmentations", "table"}),
-    )
+    registration = _sample(root, workflow, selection.dataset_id, cores=bool(selected & CORE_PRODUCTS))
     sample = registration.sample
-    sources = _sources(root, workflow, registration, selected, selection)
+    sources = _sources(root, workflow, registration, selection)
 
     nf = workflow.pipeline == "nf_core"
     corrected = None
     original = None
     panel_format: PanelFormat = "nf_core" if nf else "markers"
-    panels = bool(selected & {"core_images", "table", "background_subtracted_image"})
+    panels = bool(downstream & PANEL_PRODUCTS)
     if needs_correction:
         prefix = "backsub" if nf else "background"
         with reading(_CONTEXT):
@@ -517,4 +464,4 @@ def discover_layout(
             if downstream or "registered_image" in selected
             else None
         )
-    return Layout(root, workflow, sample, frozenset(selected), parent, corrected, sources)
+    return Layout(root, workflow, sample, selection, parent, corrected, sources)

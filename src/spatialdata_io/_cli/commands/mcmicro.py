@@ -22,18 +22,15 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
     from spatialdata_io.readers.mcmicro._layout import Element
 
-    class _McmicroOptions(RasterWriteOptions):
+    class _McmicroOptions(TypedDict, closed=True):
         """Describe the values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
-        core_ids: tuple[int, ...]
-        segmentation_methods: tuple[str, ...]
         pipeline: Literal["labsyspharm", "nf_core"] | None
         markers_file: Path | None
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -82,20 +79,19 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def mcmicro_command(input_path: Path, output_path: Path, **options: Unpack[_McmicroOptions]) -> None:
+def mcmicro_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    core_ids: tuple[int, ...],
+    segmentation_methods: tuple[str, ...],
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    **options: Unpack[_McmicroOptions],
+) -> None:
     """Read MCMICRO outputs, then write the SpatialData store."""
     from spatialdata_io.readers.mcmicro import mcmicro  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = mcmicro(
-        input_path,
-        elements=options["elements"],
-        dataset_id=options["dataset_id"],
-        core_ids=options["core_ids"] or None,
-        segmentation_methods=options["segmentation_methods"] or None,
-        pipeline=options["pipeline"],
-        markers_file=options["markers_file"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
+        input_path, core_ids=core_ids or None, segmentation_methods=segmentation_methods or None, **options
     )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result.write(output_path, raster_compressor=raster_compressor)

@@ -20,14 +20,13 @@ References
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -109,27 +108,20 @@ def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Rast
     context = _LABELS_CONTEXT if labels else _IMAGE_CONTEXT
     with reading(context, path):
         metadata = inspect_tiff(path)
-    with reading(context, metadata.path):
         level = select_level(metadata, None, 0)
-    storage = level.storage
-    sizes = dict(zip(storage.axes, storage.shape, strict=True))
-    allowed = "YX" if labels else "CYX"
-    if (
-        len(sizes) != len(storage.axes)
-        or not {"Y", "X"} <= sizes.keys()
-        or any(size != 1 and axis not in allowed for axis, size in sizes.items())
-    ):
-        message = (
-            f"Expected {allowed} with only singleton additional axes. Found axes {storage.axes} shape {storage.shape}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
-    if labels and storage.dtype.kind not in {"u", "i"}:
-        message = f"Expected integer labels with background zero. Found {storage.dtype!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
+        storage = level.storage
+        sizes = dict(zip(storage.axes, storage.shape, strict=True))
+        allowed = "YX" if labels else "CYX"
+        if (
+            len(sizes) != len(storage.axes)
+            or not {"Y", "X"} <= sizes.keys()
+            or any(size != 1 and axis not in allowed for axis, size in sizes.items())
+        ):
+            message = f"Expected {allowed} with singleton extra axes. Found {storage.axes} shape {storage.shape}."
+            raise ReaderFormatError(message)
+        if labels and storage.dtype.kind not in {"u", "i"}:
+            message = f"Expected integer labels with background zero. Found {storage.dtype!s}."
+            raise ReaderFormatError(message)
 
     with reading(_CALIBRATION_CONTEXT, metadata.path):
         x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"))
@@ -165,16 +157,14 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
             x = (ome.images[0].pixels.physical_size_x if ome else None) or 1.0
         if x is not None and grid.declared_sizes_um == (x, x):
             rewritten = (x, x)
-            warnings.warn(
+            warn_user(
                 f"mcmicro: Backsub spacing {rewritten} µm at {source.level.path} copies X. "
                 f"Using registration XY {reference.declared_sizes_um} µm from {parent.level.path}.",
-                UserWarning,
-                stacklevel=3,
             )
 
-    if grid.declared_sizes_um != rewritten:
-        _agree(source, reference)
-    return ImageGrid(grid.name, grid.shape, reference.declared_sizes_um, grid.calibrated_frame, rewritten)
+    inherited = ImageGrid(grid.name, grid.shape, reference.declared_sizes_um, grid.calibrated_frame, rewritten)
+    _agree(source, inherited)
+    return inherited
 
 
 def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel identity are independent.
@@ -215,11 +205,10 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
 def inspect_labels(path: ArtifactFile, grid: ImageGrid) -> Raster:
     """Check a mask against its measured source without scheduling pixel reads."""
     source = _inspect(path, grid.name, grid.frame, labels=True)
-    if source.grid.shape != grid.shape:
-        message = f"Expected image grid {grid.shape}. Found YX shape {source.grid.shape}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LABELS_CONTEXT, path)
-        raise failure
+    with reading(_LABELS_CONTEXT, path):
+        if source.grid.shape != grid.shape:
+            message = f"Expected image grid {grid.shape}. Found YX shape {source.grid.shape}."
+            raise ReaderFormatError(message)
     with reading(_CALIBRATION_CONTEXT, path):
         _agree(source, grid)
     return Raster(source.level, grid)

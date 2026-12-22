@@ -14,6 +14,7 @@ References
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
@@ -25,12 +26,14 @@ from spatialdata_io.readers._utils.errors import SourceIdentity, reading, warn_u
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.mcmicro._layout import (
+    CORE_PRODUCTS,
+    MASK_PRODUCTS,
+    PANEL_PRODUCTS,
     Element,
     Layout,
     Microarray,
     Segmentation,
     Selection,
-    WholeSlide,
     discover_layout,
 )
 from spatialdata_io.readers.mcmicro._metadata import read_markers
@@ -48,7 +51,9 @@ from spatialdata_io.readers.mcmicro._tables import Quantification, build_table, 
 if TYPE_CHECKING:
     import numpy as np
 
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
+    from spatialdata_io.readers.mcmicro._rasters import ImageGrid
 
 
 def _identifier(name: str, value: object) -> None:
@@ -61,14 +66,15 @@ def _identifier(name: str, value: object) -> None:
         raise ValueError(msg)
 
 
-def _sequence(name: str, values: Sequence[str] | Sequence[int] | None) -> None:
+def _sequence[T: (str, int)](name: str, values: Sequence[T] | None) -> tuple[T, ...]:
     """Check distinct selectors, requiring positive integer IDs for cores."""
     if values is None:
-        return
+        return ()
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
         msg = f"{name} must be a sequence."
         raise TypeError(msg)
-    for value in values:
+    items = tuple(values)
+    for value in items:
         if name == "core_ids":
             if isinstance(value, bool) or not isinstance(value, int):
                 msg = "core_ids must contain integers."
@@ -78,9 +84,10 @@ def _sequence(name: str, values: Sequence[str] | Sequence[int] | None) -> None:
                 raise ValueError(msg)
         else:
             _identifier(name, value)
-    if not values or len(set(values)) != len(values):
+    if not items or len(set(items)) != len(items):
         msg = f"{name} requires a nonempty sequence without duplicates."
         raise ValueError(msg)
+    return items
 
 
 def _selection(
@@ -92,21 +99,21 @@ def _selection(
     """Distinguish optional run defaults from explicitly required products and groups."""
     selection = select_elements(elements, get_args(Element))
     # Workflow declarations already select every applicable family by default.
-    required = None if selection == "all" else selection
-    selected = required or frozenset[Element](get_args(Element))
+    required = selection if isinstance(selection, frozenset) else frozenset[Element]()
 
     if dataset_id is not None:
         _identifier("dataset_id", dataset_id)
-    _sequence("core_ids", core_ids)
-    if core_ids and not selected.intersection({"core_images", "tissue_masks", "segmentations", "table"}):
+    request = Selection(
+        required, dataset_id, _sequence("core_ids", core_ids), _sequence("segmentation_methods", methods)
+    )
+    if request.cores and request.products.isdisjoint(CORE_PRODUCTS):
         msg = "core_ids requires a core product."
         raise ValueError(msg)
 
-    _sequence("segmentation_methods", methods)
-    if methods and not selected.intersection({"segmentations", "table"}):
+    if request.methods and request.products.isdisjoint(MASK_PRODUCTS):
         msg = "segmentation_methods requires segmentations or table."
         raise ValueError(msg)
-    return Selection(required, dataset_id, tuple(core_ids or ()), tuple(methods or ()))
+    return request
 
 
 def _validate_sources(selection: Selection, pipeline: str | None, markers_file: str | Path | None) -> None:
@@ -119,68 +126,58 @@ def _validate_sources(selection: Selection, pipeline: str | None, markers_file: 
     if markers_file is not None:
         if not isinstance(markers_file, Path):
             _identifier("markers_file", markers_file)
-        if selection.elements and not selection.elements.difference({"segmentations", "tissue_masks"}):
+        if selection.products.isdisjoint(PANEL_PRODUCTS):
             msg = "markers_file requires an image or table."
             raise ValueError(msg)
 
 
-def _inspect(
-    layout: Layout,
-) -> tuple[dict[str, tuple[Raster, MarkerPanel]], list[tuple[int | None, Segmentation, Raster]], MarkerPanel | None]:
-    """Return selected images, mask grids and the effective measurement panel.
+@dataclass(frozen=True, slots=True)
+class _Inspection:
+    """Closed TIFF selections and the panel inherited by measured regions."""
 
-    The registration establishes native spacing. Backsub changes the panel
-    inherited by downstream products. Each TMA crop retains that spacing
-    but supplies its own origin and extent for its instance masks.
-    """
+    images: dict[str, tuple[Raster, MarkerPanel]]
+    targets: dict[Segmentation, Raster]
+    panel: MarkerPanel | None
+    uncalibrated: bool
+
+
+def _inspect(layout: Layout) -> _Inspection:
+    """Inherit registration spacing and the last full-resolution panel on every crop."""
+    selected = layout.selection.products
     images: dict[str, tuple[Raster, MarkerPanel]] = {}
-    labels: list[tuple[int | None, Segmentation, Raster]] = []
-    if layout.registration is None:
-        return images, labels, None
-
-    selected = layout.elements
-    panel = (
-        read_markers(layout.registration.panel, panel_format=layout.registration.panel_format)
-        if layout.registration.panel
-        else None
-    )
     name = "tma_map" if layout.workflow.tma else "image"
-    parent = inspect_image(layout.registration.image, name=name, frame="global", panel=panel)
-    if "registered_image" in selected and panel:
-        images["registered_image"] = (parent, panel)
+    parent = None
+    panel = None
+    for role, source in (("registered_image", layout.registration), ("background_subtracted_image", layout.corrected)):
+        if source is None:
+            continue
+        original = panel
+        panel = read_markers(source.panel, panel_format=source.panel_format) if source.panel else None
+        backsub = layout.workflow.pipeline if parent else None
+        if backsub and panel:
+            with reading(MARKERS_CONTEXT, source.panel):
+                validate_reduction(original, panel, nf_core=backsub == "nf_core")
+        parent = inspect_image(source.image, name=name, frame="global", panel=panel, parent=parent, backsub=backsub)
+        if role in selected and panel:
+            images[role] = (parent, panel)
 
-    if layout.corrected:
-        if layout.corrected.panel:
-            reduced = read_markers(layout.corrected.panel, panel_format=layout.corrected.panel_format)
-            with reading(MARKERS_CONTEXT, layout.corrected.panel):
-                validate_reduction(panel, reduced, nf_core=layout.workflow.pipeline == "nf_core")
-            panel = reduced
-        else:
-            panel = None
-        parent = inspect_image(
-            layout.corrected.image,
-            name=name,
-            frame="global",
-            panel=panel,
-            parent=parent,
-            backsub=layout.workflow.pipeline,
-        )
-        if "background_subtracted_image" in selected and panel:
-            images["background_subtracted_image"] = (parent, panel)
+    if parent is None:  # Independent tissue masks need no registered grid.
+        return _Inspection({}, {}, None, uncalibrated=False)
 
-    if isinstance(layout.sources, WholeSlide):
-        labels.extend((None, mask, inspect_labels(mask.path, parent.grid)) for mask in layout.sources.masks)
-    else:
-        for core in layout.sources.cores:
-            name = f"core_{core.number}"
-            crop = inspect_image(core.image, name=name, frame=name, panel=panel, parent=parent)
+    grids: dict[int | None, ImageGrid] = {None: parent.grid}
+    if isinstance(layout.sources, Microarray):
+        for number, path in layout.sources.cores:
+            name = f"core_{number}"
+            crop = inspect_image(path, name=name, frame=name, panel=None, parent=parent)
+            grids[number] = crop.grid
             if "core_images" in selected and panel:
                 images[f"{name}_image"] = (crop, panel)
-            labels.extend((core.number, mask, inspect_labels(mask.path, crop.grid)) for mask in core.masks)
-    return images, labels, panel
+
+    targets = {mask: inspect_labels(mask.path, grids[mask.core]) for mask in layout.sources.masks}
+    return _Inspection(images, targets, panel, uncalibrated=parent.grid.spacing_um is None)
 
 
-def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[str, JsonValue]:
+def _region(mask: Segmentation, *, corrected: bool) -> dict[str, JsonValue]:
     """Record the mask compartment and the source of its grid even when the image is omitted."""
     role = "background_subtracted_image" if corrected else "registered_image"
     record: dict[str, JsonValue] = {
@@ -190,9 +187,9 @@ def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[st
         "compartment": mask.compartment,
         "source": role,
     }
-    if core is not None:
-        record["core_id"] = core
-        record["source"] = f"core_{core}_image"
+    if mask.core is not None:
+        record["core_id"] = mask.core
+        record["source"] = f"core_{mask.core}_image"
         record["parent"] = role
     return record
 
@@ -284,15 +281,16 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     Warns
     -----
     UserWarning
-        If a selected acquisition lacks complete XY calibration and remains in pixels.
-        An output name needs sanitizing or Backsub has copied X spacing to Y.
+        If the reader uses a registration with incomplete XY calibration,
+        an output name needs sanitizing or Backsub has copied X spacing to Y.
 
     Notes
     -----
     Keep input TIFFs available until all lazy computations finish. Complete
     registration spacing maps the slide to ``global`` in micrometres. Otherwise
     the slide uses ``image_pixels`` or ``tma_map_pixels``. A core uses ``core_<n>``
-    in micrometres or ``core_<n>_pixels``. Tissue masks use independent grids.
+    in micrometres or ``core_<n>_pixels``. Tissue masks use independent grids
+    and remain in pixels without a warning if their spacing is incomplete.
     ``spatial_pixels`` stores zero-based XY index centroids. With complete
     calibration on every measured grid, ``spatial`` stores micrometres at
     ``(xy + 0.5) * spacing_xy_um``. Cores retain separate local origins.
@@ -330,46 +328,48 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     options = make_raster_options(scale_factors, chunks)
 
     layout = discover_layout(
-        path,
-        selection=selection,
-        pipeline=pipeline,
-        markers_file=markers_file,
-        path_policy=path_policy,
+        path, selection=selection, pipeline=pipeline, markers_file=markers_file, path_policy=path_policy
     )
-    images, targets, panel = _inspect(layout)
+    return _read_products(layout, options)
+
+
+def _read_products(layout: Layout, options: RasterOptions) -> SpatialData:
+    """Inspect native grids, retain measured regions and build lazy rasters before linkage."""
+    selection = layout.selection
+    inspected = _inspect(layout)
+    panel = inspected.panel
 
     # Native inspection guarantees integer masks. TIFF storage types are generic.
     sources = [
         Quantification(mask.csv, mask.key, source.grid, cast("np.dtype[np.integer]", source.level.storage.dtype))
-        for _, mask, source in targets
+        for mask, source in inspected.targets.items()
         if mask.csv
     ]
-    measurements = read_measurements(sources, panel, layout.workflow.quantification) if sources and panel else []
+    measurements = read_measurements(sources, panel, layout.workflow.quantification) if panel else []
     measured = {m.source.key for m in measurements}
-    if selection.elements and "table" in selection.elements:
-        groups = {(n, m.method) for n, m, _ in targets if m.key in measured}
-        with reading(SourceIdentity("mcmicro", "measurements"), layout.root.path / layout.sample):
-            selection.require(groups, "measurements")
+    if "table" in selection.required:
+        with reading(SourceIdentity("mcmicro", "measurements"), layout.root.path):
+            selection.require((m for m in inspected.targets if m.key in measured), "measurements")
 
     labels = {}
     regions: dict[str, JsonValue] = {}
-    for number, mask, source in targets:
-        if "segmentations" in layout.elements or mask.key in measured:
+    for mask, source in inspected.targets.items():
+        if "segmentations" in selection.products or mask.key in measured:
             labels[mask.key] = read_labels(source, options)
-            regions[mask.key] = _region(number, mask, corrected=layout.corrected is not None)
+            regions[mask.key] = _region(mask, corrected=layout.corrected is not None)
     if isinstance(layout.sources, Microarray):
         for number, tissue in layout.sources.tissue:
             labels[f"core_{number}_tissue_mask"] = read_mask(tissue, name=f"core_{number}_mask", options=options)
 
     result = SpatialData(
-        images={key: read_image(image, markers.features, options) for key, (image, markers) in images.items()},
+        images={
+            key: read_image(image, markers.features, options) for key, (image, markers) in inspected.images.items()
+        },
         labels=labels,
         tables={"table": build_table(measurements, panel)} if measurements and panel else {},
     )
 
-    grids = [image.grid for image, _ in images.values()]
-    grids.extend(source.grid for _, mask, source in targets if mask.key in labels)
-    if any(grid.spacing_um is None for grid in grids):
+    if inspected.uncalibrated:
         warn_user(
             "mcmicro: incomplete registered image XY spacing. Uncalibrated grids remain in pixels. "
             "Check OME PhysicalSizeX and PhysicalSizeY in the registration image."

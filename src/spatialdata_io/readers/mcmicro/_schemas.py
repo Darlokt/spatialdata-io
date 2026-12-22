@@ -51,26 +51,24 @@ if TYPE_CHECKING:
 PanelFormat = Literal["markers", "nf_core", "prelude", "nf_core_backsub"]
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
+_REPORT_SCHEMA = pa.schema([("row_id", pa.uint64()), ("variable_name", pa.string()), ("value", pa.string())])
 
 MARKER_NAME = "marker_name"
 CELL_ID = "CellID"
 REGION_KEY = "region"
 CENTROIDS = ("X_centroid", "Y_centroid")
 # MCQuant's regionprops columns at revision 61a1f539665864d7a2896c6754d90de404c16759.
-MORPHOLOGY = frozenset(
-    {
-        *CENTROIDS,
-        "column_centroid",
-        "row_centroid",
-        "Area",
-        "MajorAxisLength",
-        "MinorAxisLength",
-        "Eccentricity",
-        "Solidity",
-        "Extent",
-        "Orientation",
-    }
-)
+_X_CENTROIDS = (CENTROIDS[0], "column_centroid")
+_Y_CENTROIDS = (CENTROIDS[1], "row_centroid")
+_FIXED_BOUNDS = {
+    "MajorAxisLength": (0, math.inf),
+    "MinorAxisLength": (0, math.inf),
+    "Eccentricity": (0, 1),
+    "Extent": (0, 1),
+    "Solidity": (0, 1),
+    "Orientation": (-math.pi / 2, math.pi / 2),
+}
+MORPHOLOGY = frozenset({*_FIXED_BOUNDS, *_X_CENTROIDS, *_Y_CENTROIDS, "Area"})
 
 MARKERS_CONTEXT = SourceIdentity("mcmicro", "markers")
 QUANTIFICATION_CONTEXT = SourceIdentity("mcmicro", "quantification")
@@ -83,13 +81,15 @@ def validate_columns(columns: Sequence[str]) -> None:
         raise ReaderFormatError(message)
 
 
-def marker_types(columns: Sequence[str]) -> pa.Schema:
-    """Require the marker-name field and preserve every panel column as exact text."""
-    validate_columns(columns)
-    if MARKER_NAME not in columns:
-        message = f"Expected a {MARKER_NAME!r} column. Found columns {list(columns)!r}."
+def marker_types(columns: Sequence[str], *, report: bool = False) -> pa.Schema:
+    """Project the long nf-core report or retain every wide panel field as text."""
+    if not report:
+        validate_columns(columns)
+    required = _REPORT_SCHEMA.names if report else [MARKER_NAME]
+    if missing := [key for key in required if key not in columns]:
+        message = f"Expected marker fields {required}. Found missing columns {missing}."
         raise ReaderFormatError(message)
-    return pa.schema([(name, pa.string()) for name in columns])
+    return _REPORT_SCHEMA if report else pa.schema([(name, pa.string()) for name in columns])
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,10 +153,11 @@ def validate_reduction(original: MarkerPanel | None, reduced: MarkerPanel, *, nf
     nf-core workflow preserves source channel and cycle identifiers.
     An available original panel also fixes the retained marker order.
     """
-    numbers = _numbers(reduced.var, "channel_number")
-    if not nf_core and numbers != list(range(1, len(numbers) + 1)):
-        message = f"Expected renumbered Backsub channels 1 through N. Found channel numbers {numbers}."
-        raise ReaderFormatError(message)
+    if not nf_core:
+        numbers = _numbers(reduced.var, "channel_number")
+        if numbers != list(range(1, len(numbers) + 1)):
+            message = f"Expected renumbered Backsub channels 1 through N. Found channel numbers {numbers}."
+            raise ReaderFormatError(message)
     if original is None:
         return
 
@@ -173,10 +174,8 @@ def validate_reduction(original: MarkerPanel | None, reduced: MarkerPanel, *, nf
     if frame[MARKER_NAME].tolist() != reduced.var[MARKER_NAME].tolist():
         message = "Expected the original surviving markers in plane order. Found inconsistent reduced markers."
         raise ReaderFormatError(message)
-    if nf_core and (
-        _numbers(frame, "channel_number") != numbers
-        or frame["cycle_number"].tolist() != reduced.var["cycle_number"].tolist()
-    ):
+    # Both nf-core panels already have canonical positive decimal plane identifiers.
+    if nf_core and any(frame[key].tolist() != reduced.var[key].tolist() for key in ("channel_number", "cycle_number")):
         message = "Expected original surviving cycle and channel numbers. Found renumbered nf-core channels."
         raise ReaderFormatError(message)
 
@@ -271,7 +270,7 @@ def quantification_columns(
         )
         raise ReaderFormatError(message)
 
-    missing = [name for name in (CELL_ID, *features, *CENTROIDS) if name not in columns]
+    missing = sorted({CELL_ID, *features, *CENTROIDS}.difference(columns))
     if missing:
         message = f"Expected {CELL_ID!r}, every canonical marker and both centroids. Found missing columns {missing!r}."
         raise ReaderFormatError(message)
@@ -305,10 +304,11 @@ def validate_measurements(
             raise ReaderFormatError(message)
 
     identifiers = batch.column(CELL_ID)
-    if pc.call_function("min", [identifiers]).as_py() == 0:
+    limits = pc.call_function("min_max", [identifiers]).as_py()
+    if limits["min"] == 0:
         message = "Expected positive integer label IDs; zero is background. Found zero CellID."
         raise ReaderFormatError(message)
-    maximum = pc.call_function("max", [identifiers]).as_py()
+    maximum = limits["max"]
     limit = np.iinfo(label_dtype).max
     if maximum is not None and maximum > limit:
         message = (
@@ -329,22 +329,16 @@ def _validate_morphology(batch: pa.RecordBatch, columns: QuantificationColumns, 
     """
     height, width = shape
     bounds = {
-        "X_centroid": (0, width - 1),
-        "Y_centroid": (0, height - 1),
-        "column_centroid": (0, width - 1),
-        "row_centroid": (0, height - 1),
-        "MajorAxisLength": (0, math.inf),
-        "MinorAxisLength": (0, math.inf),
-        "Eccentricity": (0, 1),
-        "Extent": (0, 1),
-        "Solidity": (0, 1),
-        "Orientation": (-math.pi / 2, math.pi / 2),
+        **_FIXED_BOUNDS,
+        **dict.fromkeys(_X_CENTROIDS, (0, width - 1)),
+        **dict.fromkeys(_Y_CENTROIDS, (0, height - 1)),
         "Area": (1, height * width),
     }
 
     for name in columns.morphology:
         # Arrow reductions skip nulls; optional empty morphology fields remain missing.
-        if pc.call_function("all", [pc.call_function("is_finite", [batch.column(name)])]).as_py() is False:
+        values = batch.column(name)
+        if pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py() is False:
             message = (
                 f"Expected finite morphology and centroids; only optional morphology may be empty. "
                 f"Found nonfinite {name!r} values."
@@ -352,7 +346,7 @@ def _validate_morphology(batch: pa.RecordBatch, columns: QuantificationColumns, 
             raise ReaderFormatError(message)
 
         low, high = bounds[name]
-        limits = pc.call_function("min_max", [batch.column(name)]).as_py()
+        limits = pc.call_function("min_max", [values]).as_py()
         if limits["min"] is not None and (limits["min"] < low or limits["max"] > high):
             message = f"Expected {name} in [{low}, {high}] on YX {shape}. Found {name} range {limits}."
             raise ReaderFormatError(message)

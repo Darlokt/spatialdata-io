@@ -137,6 +137,7 @@ class TestWsiDiscovery:
             (("segmentation/slide_1/cell.ome.tif",), "<method>"),
             (("segmentation/a-other/cell.tif",), "registered image"),
             (("segmentation/a-slide_1/wrong.tif",), "instance mask"),
+            (("segmentation/mccellpose-slide_1/nucleusRing.tif",), "instance mask"),
             (("segmentation/a-slide_1/cell.tif", "segmentation/A-slide_1/cell.tif"), "colliding keys"),
             (("quantification/slide_1--seg_nuclei.csv",), "orphan"),
             (("registration/slide_1.tiff",), "registered IDs"),
@@ -145,6 +146,11 @@ class TestWsiDiscovery:
     def test_ambiguous_or_unpaired(self, tmp_path: Path, extra: tuple[str, ...], match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
             discover_layout(_wsi(tmp_path, *extra))
+
+    def test_mccellpose_nucleus_is_a_distinct_product(self, tmp_path: Path) -> None:
+        root = _wsi(tmp_path, "segmentation/mccellpose-slide_1/nucleus.ome.tif")
+        (mask,) = discover_layout(root).sources.masks
+        assert (mask.key, mask.compartment) == ("mccellpose_nucleus_labels", "nucleus")
 
     def test_unselected_outputs_never_resolved(self, tmp_path: Path) -> None:
         root = _wsi(tmp_path / "run")
@@ -170,6 +176,7 @@ class TestTmaDiscovery:
         root = _tma(
             tmp_path,
             "dearray/TMA_MAP.tif",
+            "dearray/Coremask.tif",
             "dearray/centroidsY-X.txt",
             "segmentation/a-2/cell.tif",
             "segmentation/a-10/cell.tif",
@@ -179,8 +186,8 @@ class TestTmaDiscovery:
         )
         sources = discover_layout(root).sources
         assert isinstance(sources, Microarray)
-        assert [c.number for c in sources.cores] == [2, 10]
-        assert [mask.key for c in sources.cores for mask in c.masks] == [
+        assert [number for number, _ in sources.cores] == [2, 10]
+        assert [mask.key for mask in sources.masks] == [
             "core_2_a_cell_labels",
             "core_10_a_cell_labels",
             "core_10_b_cell_labels",
@@ -191,7 +198,7 @@ class TestTmaDiscovery:
         selected = Selection(frozenset({"table"}), methods=("a",))
         sources = discover_layout(root, selection=selected).sources
         assert isinstance(sources, Microarray)
-        assert len(sources.cores[1].masks) == 1
+        assert [(mask.core, mask.method) for mask in sources.masks] == [(2, "a"), (10, "a")]
         assert not sources.tissue
 
     def test_independent_tissue_masks(self, tmp_path: Path) -> None:
@@ -211,11 +218,15 @@ class TestTmaDiscovery:
         with pytest.raises(ReaderFormatError, match="ownership"):
             discover_layout(root, selection=Selection(dataset_id="map"))
 
-    def test_bad_number_and_absent_core(self, tmp_path: Path) -> None:
-        root = _tma(tmp_path, "dearray/01.ome.tif")
-        with pytest.raises(ReaderFormatError, match="numbered"):
+    @pytest.mark.parametrize("name", ["01.ome.tif", "0.ome.tif", "-1.ome.tif", "3.tif", "masks/2.ome.tif"])
+    def test_bad_number_or_suffix(self, tmp_path: Path, name: str) -> None:
+        root = _tma(tmp_path, f"dearray/{name}")
+        with pytest.raises(ReaderFormatError, match="numbered") as error:
             discover_layout(root)
-        (root / "dearray/01.ome.tif").unlink()
+        assert (root / "dearray" / name).name in str(error.value)
+
+    def test_absent_core(self, tmp_path: Path) -> None:
+        root = _tma(tmp_path)
         with pytest.raises(ReaderFormatError, match="including"):
             discover_layout(root, selection=Selection(cores=(3,)))
 
@@ -234,3 +245,15 @@ def test_table_only_refuses_duplicate_tokens(tmp_path: Path) -> None:
 def test_unsupported_core_request(tmp_path: Path) -> None:
     with pytest.raises(ReaderFormatError, match="whole-slide"):
         discover_layout(_wsi(tmp_path), selection=Selection(frozenset({"core_images"})))
+
+
+def test_outline_diagnostic_does_not_hide_cellpose_mask(tmp_path: Path) -> None:
+    root = _wsi(
+        tmp_path,
+        "registration/SlideOutlines.ome.tif",
+        "segmentation/cellpose-SlideOutlines/SlideOutlines.ome_cp_masks.tif",
+        "quantification/SlideOutlines--cellpose_SlideOutlines.csv",
+    )
+    sources = discover_layout(root, selection=Selection(dataset_id="SlideOutlines")).sources
+    assert isinstance(sources, WholeSlide)
+    assert [mask.key for mask in sources.masks] == ["cellpose_instance_labels"]

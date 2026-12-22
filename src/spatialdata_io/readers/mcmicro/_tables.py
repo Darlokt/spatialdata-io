@@ -30,7 +30,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import anndata as ad
 import numpy as np
@@ -43,7 +43,7 @@ from spatialdata_io._positions import PositionDescriptions, set_position_metadat
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -62,6 +62,9 @@ from spatialdata_io.readers.mcmicro._schemas import (
 )
 
 if TYPE_CHECKING:
+    from typing import BinaryIO
+
+    from spatialdata_io._positions import FixedFrame, RowFrames
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.mcmicro._rasters import ImageGrid
     from spatialdata_io.readers.mcmicro._schemas import MarkerPanel
@@ -99,58 +102,69 @@ class Measurements:
     """
 
     source: Quantification
-    columns: QuantificationColumns
     blocks: list[sparse.csr_array]
     annotations: pa.Table
 
 
-def _read_measurements(
-    source: Quantification, features: tuple[str, ...], columns: QuantificationColumns | None, options: str
-) -> Measurements:
-    """Read one MCQuant region in batches, preserving source row order.
-
-    The first header determines which fields represent panel intensities.
-    Later files may reorder those fields but must expose the same names.
-    Convert each dense batch to CSR in panel order and retain only the
-    annotations for concatenation across regions.
-    """
-    path = source.path
+def _read_region(handle: BinaryIO, source: Quantification, columns: QuantificationColumns) -> Measurements:
+    """Convert one open MCQuant CSV to finite sparse blocks and ordered annotations."""
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
 
-    with reading(QUANTIFICATION_CONTEXT, path), open_csv_stream(path) as handle:
-        header = csv_header(handle)
-        if columns is None:
-            columns = quantification_columns(header, features, options)
-        elif set(header) != set(columns.types.names):
-            message = f"Expected the shared MCQuant schema {columns.types.names!r}. Found columns {header!r}."
-            raise ReaderFormatError(message)
-        annotation_names = [CELL_ID, *columns.morphology, *columns.text]
-        handle.seek(0)
-        with pacsv.open_csv(
-            handle,
-            read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            convert_options=pacsv.ConvertOptions(
-                column_types=columns.types,
-                include_columns=columns.types.names,
-                null_values=[""],
-                strings_can_be_null=False,
-            ),
-        ) as reader:
-            for batch in reader:
-                validate_measurements(batch, columns, source.dtype, source.grid.shape)
-                dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
-                # Projection fixes shape and dtype, so a failed CSR conversion means a nonfinite intensity.
-                try:
-                    blocks.append(as_csr_array(dense))
-                except ValueError as error:
-                    message = "Expected finite float64 marker intensities. Found nonfinite marker intensities."
-                    raise ReaderFormatError(message) from error
-                annotations.append(batch.select(annotation_names))
-
+    annotation_names = [CELL_ID, *columns.morphology, *columns.text]
+    handle.seek(0)
+    with pacsv.open_csv(
+        handle,
+        read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
+        parse_options=pacsv.ParseOptions(newlines_in_values=True),
+        convert_options=pacsv.ConvertOptions(
+            column_types=columns.types,
+            include_columns=columns.types.names,
+            null_values=[""],
+            strings_can_be_null=False,
+        ),
+    ) as reader:
+        for batch in reader:
+            validate_measurements(batch, columns, source.dtype, source.grid.shape)
+            dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
+            # Projection fixes shape and dtype, so a failed CSR conversion means a nonfinite intensity.
+            try:
+                blocks.append(as_csr_array(dense))
+            except ValueError as error:
+                message = "Expected finite float64 marker intensities. Found nonfinite marker intensities."
+                raise ReaderFormatError(message) from error
+            annotations.append(batch.select(annotation_names))
     schema = pa.schema([columns.types.field(name) for name in annotation_names])
-    return Measurements(source, columns, blocks, pa.Table.from_batches(annotations, schema=schema))
+    return Measurements(source, blocks, pa.Table.from_batches(annotations, schema=schema))
+
+
+def read_measurements(sources: list[Quantification], panel: MarkerPanel, options: str = "") -> list[Measurements]:
+    """Read selected regions under the first CSV's schema, including an empty first CSV.
+
+    Retain only regions with measured instances in source order. Reject an
+    entirely empty measurement set before constructing the linked table.
+    """
+    columns = None
+    measurements = []
+    for source in sources:
+        with reading(QUANTIFICATION_CONTEXT, source.path), open_csv_stream(source.path) as handle:
+            header = csv_header(handle)
+            if columns is None:
+                columns = quantification_columns(header, panel.features, options)
+            elif set(header) != set(columns.types.names):
+                message = f"Expected the shared MCQuant schema {columns.types.names!r}. Found columns {header!r}."
+                raise ReaderFormatError(message)
+            region = _read_region(handle, source, columns)
+        if region.annotations.num_rows:
+            measurements.append(region)
+
+    if columns is not None:
+        with reading(QUANTIFICATION_CONTEXT, sources[0].path):
+            if not measurements:
+                message = "Expected at least one MCQuant row. Found no quantified cells."
+                raise ReaderFormatError(message)
+            validate_position_columns(columns, multiple=len({m.source.grid.name for m in measurements}) > 1)
+    return measurements
 
 
 def _observations(
@@ -171,39 +185,15 @@ def _observations(
     return obs, spatial
 
 
-def read_measurements(sources: list[Quantification], panel: MarkerPanel, options: str = "") -> list[Measurements]:
-    """Read selected regions under the first CSV's schema, including an empty first CSV.
-
-    Retain only regions with measured instances in source order. Reject an
-    entirely empty measurement set before constructing the linked table.
-    """
-    columns = None
-    measurements = []
-    for source in sources:
-        region = _read_measurements(source, panel.features, columns, options)
-        columns = region.columns
-        if region.annotations.num_rows:
-            measurements.append(region)
-
-    if not measurements:
-        message = "Expected at least one MCQuant row. Found no quantified cells."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, QUANTIFICATION_CONTEXT, sources[0].path)
-        raise failure
-    return measurements
-
-
 def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnData:
     """Finalize coordinates, annotations and linkage after target construction."""
-    columns = measurements[0].columns
-    with reading(QUANTIFICATION_CONTEXT, measurements[0].source.path):
-        validate_position_columns(columns, multiple=len({m.source.grid.name for m in measurements}) > 1)
     regions = [m.source.key for m in measurements]
 
     obs, spatial = _observations(measurements, regions)
     obs.columns = sanitize_column_names(
         list(obs.columns), source="mcmicro: the quantification CSV header", reserved=_READER_OBS_COLUMNS
     )
+    embeddings, descriptions = _positions(obs, spatial, measurements)
     var = panel.var.set_axis(
         sanitize_column_names(
             list(panel.var.columns), source="mcmicro: the markers.csv header", reserved=(MARKER_NAME,)
@@ -212,7 +202,6 @@ def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnD
     )
 
     expression = sparse.vstack([block for measurement in measurements for block in measurement.blocks], format="csr")
-    embeddings, descriptions = _positions(obs, spatial, measurements)
     table = ad.AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(obs, allow_float_nulls=True),
@@ -261,57 +250,28 @@ def _positions(
     need per-row frame names. Add micrometre coordinates only when every
     contributing grid is calibrated.
     """
-    embeddings = {"spatial_pixels": native}
     grids = [m.source.grid for m in measurements]
-    names = pd.Index(list(dict.fromkeys(grid.name for grid in grids)))
-    descriptions: PositionDescriptions = {}
+    codes, names = pd.factorize(pd.Index([grid.name for grid in grids]), sort=False)
+    row_codes = np.repeat(codes, [m.annotations.num_rows for m in measurements]) if len(names) > 1 else None
 
-    codes = None
-    if len(names) > 1:
-        codes = np.repeat(
-            names.get_indexer(pd.Index([grid.name for grid in grids])), [m.annotations.num_rows for m in measurements]
-        )
+    def describe(
+        frames: pd.Index[str], column: str, units: Literal["pixel", "micrometer"], position: str
+    ) -> FixedFrame | RowFrames:
+        if row_codes is None:
+            return {"axes": ["x", "y"], "units": units, "position": position, "frame": frames[0]}
+        obs[column] = pd.Categorical.from_codes(row_codes, categories=frames)
+        return {"axes": ["x", "y"], "units": units, "position": position, "frame_key": column}
 
-    if codes is None:
-        descriptions["spatial_pixels"] = {
-            "axes": ["x", "y"],
-            "units": "pixel",
-            "frame": f"{names[0]}{_NATIVE_FRAME_SUFFIX}",
-            "position": _NATIVE_POSITION,
-        }
-    else:
-        native_frames = pd.Index([f"{name}{_NATIVE_FRAME_SUFFIX}" for name in names])
-        obs["spatial_pixel_frame"] = pd.Categorical.from_codes(codes, categories=native_frames)
-        descriptions["spatial_pixels"] = {
-            "axes": ["x", "y"],
-            "units": "pixel",
-            "frame_key": "spatial_pixel_frame",
-            "position": _NATIVE_POSITION,
-        }
-
+    embeddings = {"spatial_pixels": native}
+    native_frames = pd.Index([f"{name}{_NATIVE_FRAME_SUFFIX}" for name in names])
+    descriptions: PositionDescriptions = {
+        "spatial_pixels": describe(native_frames, "spatial_pixel_frame", "pixel", _NATIVE_POSITION)
+    }
     physical = _physical_positions(native, measurements)
     if physical is not None:
         embeddings["spatial"] = physical
-
-        # Calibrated grids use their micrometre frame, never a pixel frame.
         evidence = {grid.frame: grid.calibration for grid in grids}
-        if codes is None:
-            descriptions["spatial"] = {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": grids[0].frame,
-                "position": _PHYSICAL_POSITION,
-                "calibration": evidence,
-            }
-        else:
-            frames = pd.Index(list(dict.fromkeys(grid.frame for grid in grids)))
-            obs["spatial_frame"] = pd.Categorical.from_codes(codes, categories=frames)
-            descriptions["spatial"] = {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame_key": "spatial_frame",
-                "position": _PHYSICAL_POSITION,
-                "calibration": evidence,
-            }
-
+        description = describe(pd.Index(list(evidence)), "spatial_frame", "micrometer", _PHYSICAL_POSITION)
+        description["calibration"] = evidence
+        descriptions["spatial"] = description
     return embeddings, descriptions
