@@ -788,3 +788,41 @@ def test_all_events_without_cell_metadata(tmp_path: Path) -> None:
 def test_docstring_merscope(tmp_path: Path, run_docstring: RunDocstring) -> None:
     write_merscope_dataset(tmp_path)
     run_docstring(merscope)
+
+
+def test_all_uses_vpt_cells_and_the_available_event_pair(tmp_path: Path) -> None:
+    fixture = write_merscope_dataset(tmp_path, profile="cellpose2")
+    (fixture.root / "cell_by_gene.csv").write_text("cell,Unused,ZeroGene,GeneA,GeneB,Blank-1\n")
+    with pytest.warns(UserWarning, match="original_cell_id"):
+        result = merscope(fixture.root, elements="all", vpt_directory="vpt")
+    assert result.tables["table"].obs_names.tolist() == ["9001", "9002", "9003"]
+    assert list(result.shapes) == ["cell_boundaries", "cell_boundaries_z0", "cell_boundaries_z2"]
+    events = result.points["transcripts"].compute()
+    assert events["gene"].cat.categories.tolist() == ["Unused", "ZeroGene", "GeneA", "GeneB", "Blank-1"]
+    assert events["original_cell_id"].tolist() == ["1001", "2002", "3003", "-1"]
+
+    (fixture.analysis / "detected_transcripts.csv").write_text("global_y,gene,global_x,cell_id\n1,GeneA,2,9001\n")
+    (fixture.root / "detected_transcripts.csv").unlink()
+    current = merscope(fixture.root, elements="all", vpt_directory="vpt").points["transcripts"].compute()
+    assert current["gene"].cat.categories.tolist() == ["GeneB", "Blank-1", "GeneA", "ZeroGene"]
+    assert current["cell_id"].tolist() == ["9001"]
+
+
+def test_all_requires_products_for_explicit_options(tmp_path: Path) -> None:
+    (tmp_path / "cell_by_gene.csv").touch()
+    (tmp_path / "cell_metadata.csv").touch()
+    with pytest.raises(ValueError, match="mosaics"):
+        merscope(tmp_path, elements="all", stains=("DAPI",))
+    with pytest.raises(ValueError, match="invalid_geometries"):
+        merscope(tmp_path, elements="all", invalid_geometries="drop")
+    with pytest.raises(FileNotFoundError) as caught:
+        merscope(tmp_path, elements="all", boundary_z_layers=(1,))
+    assert caught.value.filename == str(tmp_path / "cell_boundaries.parquet")
+
+    (tmp_path / "vpt").mkdir()
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        merscope(tmp_path, elements="all", vpt_directory="vpt")
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images/mosaic_DAPI_z0.tif").touch()
+    with pytest.raises(ValueError, match="vpt_directory"):
+        merscope(tmp_path, elements="all", vpt_directory="vpt")

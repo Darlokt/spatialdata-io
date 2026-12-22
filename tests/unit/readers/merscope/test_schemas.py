@@ -12,9 +12,7 @@ from spatialdata_io.readers.merscope._schemas import (
     STRING_DTYPE,
     blank_columns,
     boundary_columns,
-    count_columns,
     count_types,
-    metadata_columns,
     metadata_types,
     normalize_boundary_ids,
     normalize_boundary_levels,
@@ -24,7 +22,6 @@ from spatialdata_io.readers.merscope._schemas import (
     transcript_types,
     validate_cell_ids,
     validate_output_annotations,
-    validate_transcript_columns,
 )
 
 
@@ -36,21 +33,19 @@ class TestGeometryRepresentation:
         assert not GEOMETRY_REPRESENTATION_DTYPE.ordered
 
 
-class TestCountColumns:
+class TestCountTypes:
     """Treat the first source field as identity and preserve ordered features."""
 
     @pytest.mark.parametrize("first", ["cell", ""])
     def test_order(self, first: str) -> None:
-        assert count_columns([first, "B", "Blank-1", "A"]) == (
-            "B",
-            "Blank-1",
-            "A",
+        assert count_types([first, "B", "Blank-1", "A"]) == pa.schema(
+            [(first, pa.string()), ("B", pa.uint64()), ("Blank-1", pa.uint64()), ("A", pa.uint64())]
         )
 
     @pytest.mark.parametrize("columns", [[], ["cell"], ["cell", ""], ["cell", "A\x00"]])
     def test_bad_headers(self, columns: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
-            count_columns(columns)
+            count_types(columns)
 
 
 class TestBlankColumns:
@@ -82,13 +77,9 @@ class TestValidateCellIds:
             validate_cell_ids(pd.Series([value], dtype=STRING_DTYPE))
 
 
-class TestCountTypes:
-    def test_unsigned_and_exact_identity(self) -> None:
-        types = count_types(["", "B", "A"])
-        assert types == pa.schema([("", pa.string()), ("B", pa.uint64()), ("A", pa.uint64())])
-
-
 class TestMetadataTypes:
+    """Accept additional named annotations independently of source column order."""
+
     def test_roles(self) -> None:
         assert metadata_types(
             ["EntityID", "center_x", "center_y", "fov", "transcript_count", "extra"],
@@ -100,6 +91,18 @@ class TestMetadataTypes:
             "transcript_count": pa.string(),
             "extra": pa.string(),
         }
+
+    def test_extra_fields(self) -> None:
+        assert tuple(metadata_types(["annotation", "center_y", "EntityID", "center_x"])) == (
+            "annotation",
+            "center_y",
+            "EntityID",
+            "center_x",
+        )
+
+    def test_missing(self) -> None:
+        with pytest.raises(ReaderFormatError, match="metadata"):
+            metadata_types(["EntityID"])
 
 
 class TestTranscriptTypes:
@@ -126,22 +129,6 @@ class TestRequireFinite:
                 pd.Series([value], dtype=pd.ArrowDtype(pa.float64())),
                 "center_x",
             )
-
-
-class TestMetadataColumns:
-    """Accept additional named annotations independently of source column order."""
-
-    def test_extra_fields(self) -> None:
-        assert metadata_columns(["annotation", "center_y", "EntityID", "center_x"]) == (
-            "annotation",
-            "center_y",
-            "EntityID",
-            "center_x",
-        )
-
-    def test_missing(self) -> None:
-        with pytest.raises(ReaderFormatError, match="metadata"):
-            metadata_columns(["EntityID"])
 
 
 class TestNormalizeMetadata:
@@ -321,7 +308,7 @@ class TestNormalizeBoundaryIds:
             normalize_boundary_ids(table)
 
 
-class TestValidateTranscriptColumns:
+class TestTranscriptProjection:
     """Project global coordinates and source annotations without local XY collisions."""
 
     def test_optional_projection(self) -> None:
@@ -338,17 +325,17 @@ class TestValidateTranscriptColumns:
             "transcript_id",
             "cell_id",
         ]
-        assert validate_transcript_columns(columns) == (
+        assert tuple(transcript_types(columns)) == (
             "gene",
+            "transcript_id",
             "global_x",
             "global_y",
             "global_z",
-            "cell_id",
             "fov",
             "barcode_id",
-            "transcript_id",
+            "cell_id",
         )
 
     def test_missing(self) -> None:
         with pytest.raises(ReaderFormatError):
-            validate_transcript_columns(["gene", "x", "y"])
+            transcript_types(["gene", "x", "y"])

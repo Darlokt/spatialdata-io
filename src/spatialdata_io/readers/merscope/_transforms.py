@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
+from spatialdata_io.readers.merscope._layout import TRANSFORM
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,8 +47,7 @@ def read_transform(path: ArtifactFile) -> Affine:
     the opposite direction. Reject singular matrices and nonfinite values
     in either direction before attaching the affine to any image.
     """
-    context = SourceIdentity("merscope", "micron-to-mosaic transform")
-    with reading(context, path):
+    with reading(TRANSFORM, path):
         try:
             with path.open(encoding="utf-8") as source:
                 matrix = _parse_matrix(source)

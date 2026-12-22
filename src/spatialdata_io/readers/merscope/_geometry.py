@@ -24,7 +24,7 @@ https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import geopandas as gpd
 import numpy as np
@@ -37,10 +37,10 @@ from shapely.geometry import MultiPolygon
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers.merscope._layout import BOUNDARIES
 from spatialdata_io.readers.merscope._schemas import (
-    BOUNDARIES,
     GEOMETRY_REPRESENTATION_DTYPE,
     STRING_DTYPE,
     boundary_columns,
@@ -59,7 +59,6 @@ if TYPE_CHECKING:
 
 _SPATIAL_DIMENSIONS = 2
 _BOUNDARY_BATCH_ROWS = 4096
-_CONTEXT = SourceIdentity("merscope", BOUNDARIES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,14 +260,14 @@ def _footprints(
 
     if invalid_ids.empty:
         footprints = _union_footprints(slices)
+    elif invalid_cells.all():
+        footprints = _source_components(slices)
     else:
         invalid_rows = identifiers.isin(invalid_ids)
-        parts: list[gpd.GeoDataFrame] = []
-        if len(invalid_ids) < len(source_ids):
-            parts.append(_union_footprints(slices.loc[~invalid_rows]))
+        footprints = _union_footprints(slices.loc[~invalid_rows])
         if policy == "keep":
-            parts.append(_source_components(slices.loc[invalid_rows]))
-        footprints = parts[0] if len(parts) == 1 else gpd.GeoDataFrame(pd.concat(parts), geometry="geometry")
+            components = _source_components(slices.loc[invalid_rows])
+            footprints = gpd.GeoDataFrame(pd.concat([footprints, components]), geometry="geometry")
 
     if not footprints.index.equals(retained_ids):
         footprints = footprints.loc[retained_ids]
@@ -279,13 +278,15 @@ def _plane_shapes(
     slices: gpd.GeoDataFrame,
     invalid: NDArray[np.bool_],
     *,
-    boundary_z_layers: tuple[int, ...],
+    boundary_z_layers: tuple[int, ...] | None,
     policy: InvalidGeometryPolicy,
 ) -> dict[int, gpd.GeoDataFrame]:
     """Apply the topology policy per occupied row and preserve source order within each plane."""
     planes: dict[int, gpd.GeoDataFrame] = {}
     rows_by_plane = slices.groupby("ZIndex", sort=False).indices
-    for plane in boundary_z_layers:
+    # pandas types group keys as Hashable. ZIndex is checked uint64 and groupby omits nulls.
+    selected = sorted(cast("int", z) for z in rows_by_plane) if boundary_z_layers is None else boundary_z_layers
+    for plane in selected:
         plane_rows = rows_by_plane.get(plane)
         if plane_rows is None:
             # Requested planes existed before empty slices were omitted.
@@ -354,7 +355,7 @@ def read_boundaries(
     With a table, footprints must cover its complete population. Selected
     planes may contain a subset. Plane filtering never removes a table row.
     """
-    with reading(_CONTEXT, path):
+    with reading(BOUNDARIES, path):
         slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
         source_ids = _footprint_owners(slices, include_footprints=include_footprints, table_ids=table_ids)
 
@@ -371,20 +372,16 @@ def read_boundaries(
                     )
                     raise ReaderFormatError(message)
 
-        if boundary_z_layers is None:
-            # Enumerate occupied source planes before any geometry drops.
-            boundary_z_layers = tuple(sorted(int(z) for z in slices["ZIndex"].dropna().unique()))
         invalid = invalid_geometry_mask(slices.geometry.to_numpy())
         footprints = None
         if source_ids is not None:
-            footprint_slices = slices[["EntityID", "geometry"]] if boundary_z_layers else slices
-            footprints = _footprints(footprint_slices, invalid, source_ids=source_ids, policy=policy)
+            footprints = _footprints(slices[["EntityID", "geometry"]], invalid, source_ids=source_ids, policy=policy)
         elif policy == "raise":
             raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]))
 
         planes = (
             _plane_shapes(slices, invalid, boundary_z_layers=boundary_z_layers, policy=policy)
-            if boundary_z_layers
+            if boundary_z_layers != ()
             else {}
         )
         return BoundaryProducts(footprints, planes)

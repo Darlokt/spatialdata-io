@@ -17,7 +17,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._images import _read_channel, read_images
-from spatialdata_io.readers.merscope._layout import MosaicChannel, MosaicLayer, Mosaics
+from spatialdata_io.readers.merscope._layout import MosaicLayer, Mosaics
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,14 +26,17 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
+_STAINS = ("Cyto", "DAPI")
+
+
 def _write_layer(root: Path, z: int, *, compression: str | None = None) -> tuple[MosaicLayer, NDArray[np.uint16]]:
     """Write distinguishable channels with four-by-three native tile grids."""
     source = np.arange(2 * 48 * 64, dtype=np.uint16).reshape(2, 48, 64) + z * 100
     channels = []
-    for index, stain in enumerate(("Cyto", "DAPI")):
+    for index, stain in enumerate(_STAINS):
         path = root / f"mosaic_{stain}_z{z}.tif"
         tifffile.imwrite(path, source[index], tile=(16, 16), photometric="minisblack", compression=compression)
-        channels.append(MosaicChannel(stain, ArtifactFile(path)))
+        channels.append(ArtifactFile(path))
     return MosaicLayer(z, tuple(channels)), source
 
 
@@ -86,7 +89,7 @@ class TestReadImages:
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            result = read_images(Mosaics((first, second), None), options=NATIVE_CHUNKS)
+            result = read_images(Mosaics(_STAINS, (first, second), None), options=NATIVE_CHUNKS)
         tasks.assert_not_called()
         pixels.assert_not_called()
         assert list(result) == ["mosaic_z2", "mosaic_z0"]
@@ -103,7 +106,7 @@ class TestReadImages:
 
     def test_default_single_scale_and_tiles(self, tmp_path: Path) -> None:
         layer, source = _write_layer(tmp_path, 0)
-        image = read_images(Mosaics((layer,), None), options=DEFAULT_OPTIONS)["mosaic_z0"]
+        image = read_images(Mosaics(_STAINS, (layer,), None), options=DEFAULT_OPTIONS)["mosaic_z0"]
         assert isinstance(image, DataArray)
         assert image.data.chunks == ((1, 1), (48,), (64,))
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -112,7 +115,7 @@ class TestReadImages:
         layer, _ = _write_layer(tmp_path, 0)
         transform = ArtifactFile(tmp_path / "micron_to_mosaic_pixel_transform.csv")
         transform.write_text("2 0.25 10\n0 3 -7\n0 0 1\n", encoding="utf-8")
-        image = read_images(Mosaics((layer,), transform), options=DEFAULT_OPTIONS)["mosaic_z0"]
+        image = read_images(Mosaics(_STAINS, (layer,), transform), options=DEFAULT_OPTIONS)["mosaic_z0"]
         transformations = get_transformation(image, get_all=True)
         assert isinstance(transformations, dict)
         assert list(transformations) == ["global"]
@@ -125,7 +128,7 @@ class TestReadImages:
     def test_selected_stains_and_planes_must_share_grid_and_dtype(self, tmp_path: Path, invalid: str) -> None:
         first, _ = _write_layer(tmp_path, 0)
         second, _ = _write_layer(tmp_path, 2)
-        path = second.channels[-1].path
+        path = second.files[-1]
         tifffile.imwrite(
             path,
             np.zeros(
@@ -134,28 +137,30 @@ class TestReadImages:
             photometric="minisblack",
         )
         with pytest.raises(ReaderFormatError, match="common shape"):
-            read_images(Mosaics((first, second), None), options=DEFAULT_OPTIONS)
+            read_images(Mosaics(_STAINS, (first, second), None), options=DEFAULT_OPTIONS)
 
     def test_pyramids_and_output_chunks_are_explicit(self, tmp_path: Path) -> None:
         layer, source = _write_layer(tmp_path, 0)
-        plain = read_images(Mosaics((layer,), None), options=make_raster_options((), chunks=(2, 12, 16)))["mosaic_z0"]
+        plain = read_images(Mosaics(_STAINS, (layer,), None), options=make_raster_options((), chunks=(2, 12, 16)))[
+            "mosaic_z0"
+        ]
         assert isinstance(plain, DataArray)
         assert plain.data.chunks == ((2,), (12, 12, 12, 12), (16, 16, 16, 16))
         np.testing.assert_array_equal(plain.data.compute(), source)
-        pyramid = read_images(Mosaics((layer,), None), options=make_raster_options([2, 2], 16))["mosaic_z0"]
+        pyramid = read_images(Mosaics(_STAINS, (layer,), None), options=make_raster_options([2, 2], 16))["mosaic_z0"]
         assert isinstance(pyramid, DataTree)
         assert list(pyramid.children) == ["scale0", "scale1", "scale2"]
         with pytest.raises(ValueError, match="spatial extent"):
-            read_images(Mosaics((layer,), None), options=make_raster_options([64]))
+            read_images(Mosaics(_STAINS, (layer,), None), options=make_raster_options([64]))
 
     @pytest.mark.parametrize("fail", [False, True])
     def test_task_resources_close_on_success_and_failure(
         self, tmp_path: Path, mocker: MockerFixture, *, fail: bool
     ) -> None:
         layer, _ = _write_layer(tmp_path, 0)
-        image = read_images(Mosaics((layer,), None), options=NATIVE_CHUNKS)["mosaic_z0"]
+        image = read_images(Mosaics(_STAINS, (layer,), None), options=NATIVE_CHUNKS)["mosaic_z0"]
         assert isinstance(image, DataArray)
-        with tifffile.TiffFile(layer.channels[0].path) as source:
+        with tifffile.TiffFile(layer.files[0]) as source:
             mocker.patch.object(tiff_dask.tifffile, "TiffFile", return_value=source)
             if fail:
                 mocker.patch.object(tiff_dask, "read_single_tile", side_effect=RuntimeError("injected"))
@@ -163,5 +168,4 @@ class TestReadImages:
                     image.data[:1, :4, :6].compute(scheduler="synchronous")
             else:
                 image.data[:1, :4, :6].compute(scheduler="synchronous")
-            assert source.filehandle.closed
             assert source.filehandle.closed

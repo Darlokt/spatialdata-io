@@ -46,7 +46,7 @@ https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_tran
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pyarrow as pa
@@ -57,13 +57,6 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-
-type Artifact = Literal["count matrix", "cell metadata", "cell boundaries", "transcripts"]
-
-COUNTS: Artifact = "count matrix"
-METADATA: Artifact = "cell metadata"
-BOUNDARIES: Artifact = "cell boundaries"
-TRANSCRIPTS: Artifact = "transcripts"
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 GEOMETRY_REPRESENTATION_DTYPE = pd.CategoricalDtype(["union_footprint", "source_components"])
@@ -82,7 +75,17 @@ _METADATA_FLOATS = frozenset(
         "solidity",
     }
 )
-_TRANSCRIPT_OPTIONAL = ("global_z", "cell_id", "fov", "barcode_id", "transcript_id")
+# Project in output order. Only XY requires conversion to NumPy for PointsModel.
+_TRANSCRIPT_TYPES = {
+    "gene": pa.string(),
+    "transcript_id": pa.string(),
+    "global_x": pa.float64(),
+    "global_y": pa.float64(),
+    "global_z": pa.float64(),
+    "fov": pa.uint64(),
+    "barcode_id": pa.uint64(),
+    "cell_id": pa.string(),
+}
 # Integer metadata that VPT can print as decimals; preserve all digits until checked conversion.
 _METADATA_INTEGERS = frozenset({"fov", "transcript_count"})
 OUTPUT_ANNOTATIONS = ("region", "slide", "dataset_id", "cells_region")
@@ -100,13 +103,13 @@ def _validate_columns(columns: Sequence[str], *, first_empty: bool = False) -> N
         raise ReaderFormatError(message)
 
 
-def count_columns(columns: Sequence[str]) -> tuple[str, ...]:
-    """Return the ordered features that follow the positional cell-identity column."""
+def count_types(columns: Sequence[str]) -> pa.Schema:
+    """Declare the positional cell ID and ordered unsigned count features."""
     _validate_columns(columns, first_empty=True)
     if not columns[1:]:
         message = "Expected a cell index followed by count features. Found no count features."
         raise ReaderFormatError(message)
-    return tuple(columns[1:])
+    return pa.schema([(columns[0], pa.string()), *((name, pa.uint64()) for name in columns[1:])])
 
 
 def blank_columns(features: Sequence[str]) -> tuple[bool, ...]:
@@ -125,17 +128,6 @@ def validate_cell_ids(identifiers: pd.Series, *, allow_unassigned: bool = False)
         raise ReaderFormatError(message)
 
 
-def count_types(columns: Sequence[str]) -> pa.Schema:
-    """Declare exact textual cell identities and source-ordered unsigned counts."""
-    features = count_columns(columns)
-    return pa.schema([(columns[0], pa.string()), *((name, pa.uint64()) for name in features)])
-
-
-def metadata_types(columns: Sequence[str]) -> dict[str, pa.DataType]:
-    """Parse physical fields as float64 and preserve nullable integer spellings for validation."""
-    return {name: pa.float64() if name in _METADATA_FLOATS else pa.string() for name in metadata_columns(columns)}
-
-
 def require_finite(series: pd.Series, name: str) -> None:
     """Validate required finite physical values after typed ingestion."""
     column = pa.array(series)
@@ -144,13 +136,14 @@ def require_finite(series: pd.Series, name: str) -> None:
         raise ReaderFormatError(message)
 
 
-def metadata_columns(columns: Sequence[str]) -> tuple[str, ...]:
+def metadata_types(columns: Sequence[str]) -> dict[str, pa.DataType]:
     """Require named identities and centroids and keep every additional annotation."""
     _validate_columns(columns)
     if not {"EntityID", "center_x", "center_y"}.issubset(columns):
         message = f"Expected EntityID, center_x and center_y metadata. Found columns {list(columns)!r}."
         raise ReaderFormatError(message)
-    return tuple(columns)
+    # Preserve nullable integer spellings as text until checked conversion.
+    return {name: pa.float64() if name in _METADATA_FLOATS else pa.string() for name in columns}
 
 
 def normalize_metadata(frame: pd.DataFrame) -> pd.DataFrame:
@@ -314,26 +307,13 @@ def normalize_boundary_levels(levels: pa.Array) -> pa.Array:
     return heights
 
 
-def validate_transcript_columns(columns: Sequence[str]) -> tuple[str, ...]:
+def transcript_types(columns: Sequence[str]) -> dict[str, pa.DataType]:
     """Return the projected coordinate, feature and supported annotation fields."""
     _validate_columns(columns, first_empty=True)
     if not {"gene", "global_x", "global_y"}.issubset(columns):
         message = f"Expected gene, global_x and global_y transcript fields. Found columns {list(columns)!r}."
         raise ReaderFormatError(message)
-    return ("gene", "global_x", "global_y", *(column for column in _TRANSCRIPT_OPTIONAL if column in columns))
-
-
-def transcript_types(columns: Sequence[str]) -> dict[str, pa.DataType]:
-    """Declare the projected transcript fields without decoding textual identities."""
-    types: dict[str, pa.DataType] = {}
-    for name in validate_transcript_columns(columns):
-        if name in {"global_x", "global_y", "global_z"}:
-            types[name] = pa.float64()
-        elif name in {"fov", "barcode_id"}:
-            types[name] = pa.uint64()
-        else:
-            types[name] = pa.string()
-    return types
+    return {name: kind for name, kind in _TRANSCRIPT_TYPES.items() if name in columns}
 
 
 def validate_transcript_fields(frame: pd.DataFrame) -> None:

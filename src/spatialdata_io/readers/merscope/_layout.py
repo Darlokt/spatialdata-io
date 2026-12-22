@@ -19,15 +19,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from itertools import islice, product
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
-from spatialdata_io.readers._utils.paths.artifacts import (
-    ArtifactFile,
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
-from spatialdata_io.readers.merscope._schemas import BOUNDARIES, COUNTS, METADATA, TRANSCRIPTS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,15 +33,21 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _MOSAIC_NAME = re.compile(r"mosaic_(?P<stain>.+)_z(?P<z>[0-9]+)\.tif")
-_TRANSFORM_FILE = "images/micron_to_mosaic_pixel_transform.csv"
-_SEGMENTATIONS = ("cellpose", "cellpose2", "watershed")
+_COUNTS_FILE = "cell_by_gene.csv"
+_METADATA_FILE = "cell_metadata.csv"
+_TRANSCRIPTS_FILE = "detected_transcripts.csv"
+_BOUNDARIES_FILE = "cell_boundaries.parquet"
+_VPT_FILES = {f"{method}_micron_space.parquet": method for method in ("cellpose", "cellpose2", "watershed")}
+
 _ROOT_CONTEXT = SourceIdentity("merscope", "region root")
 _VPT_CONTEXT = SourceIdentity("merscope", "VPT directory")
-_CHANNEL_CONTEXT = SourceIdentity("merscope", "mosaic channel")
-_COUNTS_CONTEXT = SourceIdentity("merscope", COUNTS)
-_TRANSCRIPT_CONTEXT = SourceIdentity("merscope", TRANSCRIPTS)
-_BOUNDARY_CONTEXT = SourceIdentity("merscope", BOUNDARIES)
-_MOSAIC_CONTEXT = SourceIdentity("merscope", "mosaic image grid")
+COUNTS = SourceIdentity("merscope", "count matrix")
+METADATA = SourceIdentity("merscope", "cell metadata")
+TRANSCRIPTS = SourceIdentity("merscope", "transcripts")
+BOUNDARIES = SourceIdentity("merscope", "cell boundaries")
+MOSAIC_GRID = SourceIdentity("merscope", "mosaic image grid")
+CHANNEL = SourceIdentity("merscope", "mosaic channel")
+TRANSFORM = SourceIdentity("merscope", "micron-to-mosaic transform")
 
 
 Element = Literal["table", "cell_boundaries", "cell_boundary_slices", "transcripts", "mosaics"]
@@ -93,25 +96,18 @@ class TranscriptSource:
 
 
 @dataclass(frozen=True, slots=True)
-class MosaicChannel:
-    """One stain's single-plane TIFF."""
-
-    stain: str
-    path: ArtifactFile
-
-
-@dataclass(frozen=True, slots=True)
 class MosaicLayer:
-    """One z plane with its stains in lexical order."""
+    """One z plane in the common stain order."""
 
     z: int
-    channels: tuple[MosaicChannel, ...]
+    files: tuple[ArtifactFile, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class Mosaics:
     """Selected mosaic planes and the optional micron-to-mosaic calibration beside them."""
 
+    stains: tuple[str, ...]
     layers: tuple[MosaicLayer, ...]
     transform: ArtifactFile | None
 
@@ -145,126 +141,101 @@ class MerscopeLayout:
 
 
 def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
-    """Preserve the logical segmentation method even for staged files."""
-    candidates = [
-        (candidate, kind)
-        for kind in _SEGMENTATIONS
-        if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet")) is not None
-    ]
-    require_unique_path([path for path, _ in candidates], search_path=analysis.path)
-    return candidates[0]
+    """Use the logical filename to identify the segmentation even for staged files."""
+    candidates: dict[Path, ArtifactFile] = {
+        analysis.path / name: path for name in _VPT_FILES if (path := analysis.optional_file(name)) is not None
+    }
+    selected = require_unique_path(candidates, search_path=analysis.path)
+    return candidates[selected], _VPT_FILES[selected.name]
 
 
 def _mosaics(
     root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None, *, optional: bool
 ) -> Mosaics | None:
-    """Require one file per selected stain and numeric plane, sorting stains lexically.
-
-    A plane number identifies the same plane regardless of zero padding.
-    With no stain selection, every chosen plane must supply the union
-    of available stains. A caller can specify plane order independently
-    of channel order.
-    """
+    """Determine the complete grid from logical filenames before resolving only selected TIFFs."""
     with reading(SourceIdentity("merscope", "images")):
         directory = root.directory("images")
-    files: dict[tuple[str, int], ArtifactFile] = {}
-    available_layers: set[int] = set()
+    with reading(MOSAIC_GRID, directory):
+        files: dict[tuple[str, int], Path] = {}
+        available: set[int] = set()
+        for entry in list_directory(directory):
+            if (match := _MOSAIC_NAME.fullmatch(entry.name)) is None:
+                continue
+            stain, z = match["stain"], int(match["z"])
+            # Stain selection must not hide a plane missing that stain.
+            available.add(z)
+            if (z_layers is not None and z not in z_layers) or (stains is not None and stain not in stains):
+                continue
+            if (stain, z) in files:
+                message = f"Expected one file per stain/z pair. Found multiple files for stain/z {(stain, z)!r}."
+                raise ReaderFormatError(message)
+            files[stain, z] = entry
 
-    with reading(_MOSAIC_CONTEXT, directory):
-        entries = list_directory(directory)
-    for entry in entries:
-        match = _MOSAIC_NAME.fullmatch(entry.name)
-        if match is None:
-            continue
-        stain, z = match["stain"], int(match["z"])
-        available_layers.add(z)
-        if (z_layers is not None and z not in z_layers) or (stains is not None and stain not in stains):
-            continue
-        key = (stain, z)
-        if key in files:
-            message = f"Expected one file per stain/z pair. Found multiple files for stain/z {key!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _MOSAIC_CONTEXT, directory)
-            raise failure
-        with reading(_CHANNEL_CONTEXT):
-            files[key] = root.file(entry)
+        if not available:
+            if optional:
+                return None
+            message = "Expected mosaic_<stain>_z<index>.tif files. Found no supported mosaic files."
+            raise ReaderFormatError(message)
 
-    if not available_layers:
-        if optional:
-            return None
-        message = "Expected mosaic_<stain>_z<index>.tif files. Found no supported mosaic files."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _MOSAIC_CONTEXT, directory)
-        raise failure
+        planes = z_layers or tuple(sorted(available))
+        channels = tuple(sorted(stains or {stain for stain, _ in files}))
+        if not channels:
+            message = f"Expected mosaics at layers {planes!r}. Found available layers {sorted(available)!r}."
+            raise ReaderFormatError(message)
+        missing = list(islice((pair for pair in product(channels, planes) if pair not in files), 10))
+        if missing:
+            message = (
+                f"Expected every requested plane for every stain. Found missing stain/z pairs including {missing!r}."
+            )
+            raise ReaderFormatError(message)
 
-    channels = sorted({stain for stain, _ in files} if stains is None else stains)
-    selected = tuple(sorted(available_layers)) if z_layers is None else z_layers
-    if not channels:
-        message = (
-            f"Expected mosaics at the requested layers {selected!r}. "
-            f"Found available mosaic layers {sorted(available_layers)!r}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _MOSAIC_CONTEXT, directory)
-        raise failure
-
-    missing = [(stain, z) for z in selected for stain in channels if (stain, z) not in files]
-    if missing:
-        message = f"Expected every requested plane for every stain. Found missing stain/z pairs {missing!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _MOSAIC_CONTEXT, directory)
-        raise failure
-
-    layers = tuple(MosaicLayer(z, tuple(MosaicChannel(stain, files[stain, z]) for stain in channels)) for z in selected)
-    with reading(SourceIdentity("merscope", "micron-to-mosaic transform")):
-        transform = root.optional_file(
-            _TRANSFORM_FILE,
-        )
-    return Mosaics(layers, transform)
+    with reading(CHANNEL):
+        layers = tuple(MosaicLayer(z, tuple(root.file(files[stain, z]) for stain in channels)) for z in planes)
+    with reading(TRANSFORM):
+        transform = root.optional_file(directory / "micron_to_mosaic_pixel_transform.csv")
+    return Mosaics(channels, layers, transform)
 
 
-def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool) -> frozenset[Element]:
-    """Keep instrument events and mosaics distinct from VPT cell products."""
+def _available(root: DatasetRoot, vpt: DatasetRoot | None) -> frozenset[Element]:
+    """Require both table filenames since the count header can serve transcripts alone."""
     with reading(_ROOT_CONTEXT, root.path):
         instrument = {path.name for path in list_directory(root.path)}
-    names = instrument
-    if analysis is not root:
-        with reading(_VPT_CONTEXT, analysis.path):
-            names = {path.name for path in list_directory(analysis.path)}
+    if vpt is None:
+        names = instrument
+        polygons = _BOUNDARIES_FILE in names
+    else:
+        with reading(_VPT_CONTEXT, vpt.path):
+            names = {path.name for path in list_directory(vpt.path)}
+        polygons = not names.isdisjoint(_VPT_FILES)
 
     products: set[Element] = set()
-    if {"cell_by_gene.csv", "cell_metadata.csv"} <= names:
+    if {_COUNTS_FILE, _METADATA_FILE} <= names:
         products.add("table")
-    if "detected_transcripts.csv" in names or "detected_transcripts.csv" in instrument:
+    if _TRANSCRIPTS_FILE in names or _TRANSCRIPTS_FILE in instrument:
         products.add("transcripts")
-
-    polygons = (
-        "cell_boundaries.parquet" in names
-        if analysis is root
-        else any(f"{kind}_micron_space.parquet" in names for kind in _SEGMENTATIONS)
-    )
-    if polygons or require_planes:
+    if polygons:
         products.add("cell_boundaries")
     if "images" in instrument:
         products.add("mosaics")
-
     return frozenset(products)
 
 
-def _require_products(root: DatasetRoot, products: frozenset[Element], images: Mosaics | None) -> None:
-    """Reject an all-elements discovery with neither a non-mosaic product nor a resolved mosaic."""
-    if not products.difference({"mosaics"}) and images is None:
-        message = "Expected a supported MERSCOPE product. Found no available elements."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _ROOT_CONTEXT, root.path)
-        raise failure
+def _transcripts(root: DatasetRoot, vpt: DatasetRoot | None, tables: TableFiles | None) -> TranscriptSource:
+    """Only absent VPT events permit fallback, always paired with the original count header."""
+    with reading(TRANSCRIPTS):
+        reassigned = vpt.optional_file(_TRANSCRIPTS_FILE) if vpt is not None else None
+        events = reassigned or root.file(_TRANSCRIPTS_FILE)
+    with reading(COUNTS):
+        if vpt is not None and reassigned is None:
+            return TranscriptSource(events, root.file(_COUNTS_FILE), "original")
+        counts = tables.counts if tables is not None else (vpt or root).file(_COUNTS_FILE)
+        return TranscriptSource(events, counts, "current")
 
 
 def discover_layout(  # noqa: PLR0913 - Only normalized product and source choices enter discovery.
     path: str | Path,
     *,
-    elements: frozenset[Element],
-    discover_all: bool = False,
+    elements: frozenset[Element] | Literal["all"],
     slide_id: str | None = None,
     region_id: str | None = None,
     vpt_directory: str | Path | None = None,
@@ -285,56 +256,28 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     acquisition = Acquisition(slide_id or root.path.parent.name or None, region_id or root.path.name or None)
 
     with reading(_VPT_CONTEXT):
-        analysis = root if vpt_directory is None else root.caller_root(vpt_directory)
-
-    if discover_all:
-        elements = _available(root, analysis, require_planes=bool(boundary_z_layers))
+        vpt = None if vpt_directory is None else root.caller_root(vpt_directory)
+    analysis = vpt or root
+    selected = _available(root, vpt) if elements == "all" else elements
 
     tables = None
-    if "table" in elements:
-        with reading(_COUNTS_CONTEXT):
-            counts_file = analysis.file("cell_by_gene.csv")
-        with reading(SourceIdentity("merscope", METADATA)):
-            metadata_file = analysis.file("cell_metadata.csv")
-        tables = TableFiles(
-            counts_file,
-            metadata_file,
-        )
+    if "table" in selected:
+        with reading(COUNTS):
+            counts = analysis.file(_COUNTS_FILE)
+        with reading(METADATA):
+            tables = TableFiles(counts, analysis.file(_METADATA_FILE))
 
     boundaries = None
-    if "cell_boundaries" in elements or boundary_z_layers:
-        with reading(_BOUNDARY_CONTEXT):
-            file, method = (
-                (root.file("cell_boundaries.parquet"), "instrument")
-                if vpt_directory is None
-                else _vpt_boundaries(analysis)
-            )
-        boundaries = BoundarySource(
-            file,
-            method,
-            "cell_boundaries" in elements,
-            None if discover_all and not boundary_z_layers else boundary_z_layers,
-        )
+    if "cell_boundaries" in selected or boundary_z_layers:
+        with reading(BOUNDARIES):
+            file, method = (root.file(_BOUNDARIES_FILE), "instrument") if vpt is None else _vpt_boundaries(vpt)
+        layers = None if elements == "all" and not boundary_z_layers else boundary_z_layers
+        boundaries = BoundarySource(file, method, "cell_boundaries" in selected, layers)
 
-    transcripts = None
-    if "transcripts" in elements:
-        name = "detected_transcripts.csv"
-        with reading(_TRANSCRIPT_CONTEXT):
-            current = root.file(name) if vpt_directory is None else analysis.optional_file(name)
-        if current is None:
-            with reading(_TRANSCRIPT_CONTEXT):
-                original = root.file(name)
-            with reading(_COUNTS_CONTEXT):
-                vocabulary = root.file("cell_by_gene.csv")
-            transcripts = TranscriptSource(original, vocabulary, "original")
-        else:
-            with reading(_COUNTS_CONTEXT):
-                vocabulary = tables.counts if tables is not None else analysis.file("cell_by_gene.csv")
-            transcripts = TranscriptSource(current, vocabulary, "current")
-
-    images = _mosaics(root, mosaic_z_layers, stains, optional=discover_all) if "mosaics" in elements else None
-    if discover_all:
-        _require_products(root, elements, images)
-    return MerscopeLayout(
-        root, acquisition, "vpt" if vpt_directory is not None else "instrument", tables, images, boundaries, transcripts
-    )
+    transcripts = _transcripts(root, vpt, tables) if "transcripts" in selected else None
+    images = _mosaics(root, mosaic_z_layers, stains, optional=elements == "all") if "mosaics" in selected else None
+    if not (tables or boundaries or transcripts or images):
+        with reading(_ROOT_CONTEXT, root.path):
+            message = "Expected a supported MERSCOPE product. Found no available elements."
+            raise ReaderFormatError(message)
+    return MerscopeLayout(root, acquisition, "vpt" if vpt else "instrument", tables, images, boundaries, transcripts)

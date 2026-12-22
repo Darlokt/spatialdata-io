@@ -328,6 +328,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   can export them even when the ROI has no images or pixel size. Re-read the
   original ROI to restore this metadata in previously saved stores.
 
+- MERSCOPE keeps plane annotations out of cell footprints even when
+  `elements="all"` finds no occupied indexed planes.
+
 - MERSCOPE checks original boundary owners before filtering and validates
   heights only on selected planes. Metadata `fov` and `transcript_count`
   preserve exact unsigned integers, including decimal spellings such as `12.0`.

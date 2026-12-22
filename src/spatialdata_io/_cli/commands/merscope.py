@@ -18,22 +18,18 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
     from spatialdata_io.readers.merscope._layout import Element
 
-    class _MerscopeOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _MerscopeOptions(TypedDict, closed=True):
         """Describe the values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         slide_id: str | None
         region_id: str | None
         vpt_directory: Path | None
-        boundary_z_layers: tuple[int, ...]
         invalid_geometries: Literal["keep", "drop", "raise"]
-        mosaic_z_layers: tuple[int, ...]
-        stains: tuple[str, ...]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
@@ -91,26 +87,25 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def merscope_command(input_path: Path, output_path: Path, **options: Unpack[_MerscopeOptions]) -> None:
+def merscope_command(  # noqa: PLR0913 - Separate repeatable selectors and writer options from reader arguments.
+    input_path: Path,
+    output_path: Path,
+    *,
+    boundary_z_layers: tuple[int, ...],
+    mosaic_z_layers: tuple[int, ...],
+    stains: tuple[str, ...],
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    **options: Unpack[_MerscopeOptions],
+) -> None:
     """Read MERSCOPE, then write the requested SpatialData store."""
     from spatialdata_io.readers.merscope import merscope  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = merscope(
         input_path,
-        elements=options["elements"],
-        slide_id=options["slide_id"],
-        region_id=options["region_id"],
-        vpt_directory=options["vpt_directory"],
-        boundary_z_layers=options["boundary_z_layers"] or None,
-        invalid_geometries=options["invalid_geometries"],
-        mosaic_z_layers=options["mosaic_z_layers"] or None,
-        stains=options["stains"] or None,
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
+        boundary_z_layers=boundary_z_layers or None,
+        mosaic_z_layers=mosaic_z_layers or None,
+        stains=stains or None,
+        **options,
     )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

@@ -18,21 +18,21 @@ https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_h
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import dask.array as da
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
+from spatialdata_io.readers.merscope._layout import CHANNEL, MOSAIC_GRID
 from spatialdata_io.readers.merscope._transforms import read_transform
 
 if TYPE_CHECKING:
-    import numpy as np
     from dask.array import Array
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
@@ -42,25 +42,19 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.merscope._layout import Mosaics
 
 _IMAGE_AXES = ("c", "y", "x")
-_CHANNEL_CONTEXT = SourceIdentity("merscope", "mosaic channel")
-_GRID_CONTEXT = SourceIdentity("merscope", "mosaic image grid")
 
 
 def _read_channel(path: ArtifactFile) -> Array:
     """Require a single numeric YX plane after removing singleton axes."""
-    with reading(_CHANNEL_CONTEXT, path):
-        metadata = inspect_tiff(path)
-    with reading(_CHANNEL_CONTEXT, metadata.path):
-        selection = select_level(metadata, None, 0)
-    raster = read_tiff(selection, identity=_CHANNEL_CONTEXT)
-    with reading(_CHANNEL_CONTEXT, raster.path):
+    with reading(CHANNEL, path):
+        selection = select_level(inspect_tiff(path), None, 0)
+    raster = read_tiff(selection, identity=CHANNEL)
+    with reading(CHANNEL, path):
         array = normalize_yx_plane(raster)
-    if array.dtype.kind not in {"u", "i", "f"}:
-        message = f"Expected real integer or floating-point grayscale pixels. Found {array.dtype!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CHANNEL_CONTEXT, path)
-        raise failure
-    return array
+        if array.dtype.kind not in {"u", "i", "f"}:
+            message = f"Expected real integer or floating-point grayscale pixels. Found {array.dtype!s}."
+            raise ReaderFormatError(message)
+        return array
 
 
 def read_images(mosaics: Mosaics, *, options: RasterOptions) -> dict[str, DataArray | DataTree]:
@@ -76,29 +70,28 @@ def read_images(mosaics: Mosaics, *, options: RasterOptions) -> dict[str, DataAr
 
     images: dict[str, DataArray | DataTree] = {}
 
-    reference: tuple[tuple[int, ...], np.dtype[np.generic]] | None = None
+    reference: Array | None = None
     for layer in mosaics.layers:
-        arrays = [_read_channel(channel.path) for channel in layer.channels]
-        for channel, array in zip(layer.channels, arrays, strict=True):
+        arrays = []
+        for path in layer.files:
+            array = _read_channel(path)
             if reference is None:
-                # TIFF inspection provides finite integer dimensions; Dask's
-                # general Array annotation also permits unknown NaN dimensions.
-                reference = (cast("tuple[int, ...]", array.shape), array.dtype)
-            elif (array.shape, array.dtype) != reference:
-                message = (
-                    f"Expected common shape {reference[0]} and dtype {reference[1]}. "
-                    f"Found YX shape {array.shape} and dtype {array.dtype}."
-                )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, _GRID_CONTEXT, channel.path)
-                raise failure
+                reference = array
+            elif array.shape != reference.shape or array.dtype != reference.dtype:
+                with reading(MOSAIC_GRID, path):
+                    message = (
+                        f"Expected common shape {reference.shape} and dtype {reference.dtype}. "
+                        f"Found YX shape {array.shape} and dtype {array.dtype}."
+                    )
+                    raise ReaderFormatError(message)
+            arrays.append(array)
 
         image = da.stack(arrays, axis=0)
         scale_factors = options.image_scale_factors(image, element="a MERSCOPE mosaic")
         images[f"mosaic_z{layer.z}"] = Image2DModel.parse(
             image,
             dims=_IMAGE_AXES,
-            c_coords=[channel.stain for channel in layer.channels],
+            c_coords=list(mosaics.stains),
             rgb=False,
             scale_factors=scale_factors,
             chunks=options.image_chunks(),

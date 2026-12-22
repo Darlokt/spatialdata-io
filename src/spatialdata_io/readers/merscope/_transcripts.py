@@ -23,6 +23,8 @@ https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_tran
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -33,23 +35,17 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
-from spatialdata_io.readers.merscope._schemas import (
-    COUNTS,
-    STRING_DTYPE,
-    TRANSCRIPTS,
-    transcript_types,
-    validate_transcript_fields,
-)
+from spatialdata_io.readers.merscope._counts import read_count_schema
+from spatialdata_io.readers.merscope._layout import COUNTS, TRANSCRIPTS
+from spatialdata_io.readers.merscope._schemas import transcript_types, validate_transcript_fields
 
 if TYPE_CHECKING:
     import dask.dataframe as dd
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.merscope._layout import TranscriptSource
-
-_CONTEXT = SourceIdentity("merscope", TRANSCRIPTS)
 
 
 def normalize_transcript_partition(
@@ -65,21 +61,18 @@ def normalize_transcript_partition(
     ``cell_population`` is the unique Arrow-string index of current cells;
     assigned events must belong to it. ``None`` skips the check.
     """
-    with reading(_CONTEXT, path):
+    with reading(TRANSCRIPTS, path):
         validate_transcript_fields(frame)
         frame["gene"] = categorize_features(frame["gene"], features)
-        for column, axis in (("global_x", "x"), ("global_y", "y")):
-            # PointsModel requires native NumPy coordinate columns.
-            frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)
-        for column in ("global_z", "fov", "barcode_id"):
-            if column in frame:
-                frame["z_raw" if column == "global_z" else column] = frame.pop(column)
-        if "cell_id" in frame:
-            identifiers = frame.pop("cell_id")
-            if assignment == "current" and cell_population is not None:
-                _validate_assignments(identifiers, cell_population)
-            frame["original_cell_id" if assignment == "original" else "cell_id"] = identifiers
-        return frame
+        # PointsModel requires native NumPy coordinate columns.
+        for axis in ("global_x", "global_y"):
+            frame[axis] = frame[axis].to_numpy(dtype=np.float64)
+        names = {"global_x": "x", "global_y": "y", "global_z": "z_raw"}
+        if assignment == "original":
+            names["cell_id"] = "original_cell_id"
+        elif cell_population is not None:
+            _validate_assignments(frame["cell_id"], cell_population)
+        return frame.rename(columns=names)
 
 
 def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index) -> None:
@@ -91,53 +84,48 @@ def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index) -> 
         raise ReaderFormatError(message)
 
 
-def project_transcripts(path: ArtifactFile) -> dd.DataFrame:
-    """Bind the event projection without reading transcript records."""
-    with reading(_CONTEXT, path):
-        names = csv_header(path)
+@dataclass(frozen=True, slots=True)
+class TranscriptProjection:
+    """Keep the lazy events paired with their validated vocabulary until cell owners are known."""
+
+    source: TranscriptSource
+    counts: pa.Schema
+    frame: dd.DataFrame
+
+
+def project_transcripts(source: TranscriptSource) -> TranscriptProjection:
+    """Check both headers before reading cell data or decoding any events."""
+    counts = read_count_schema(source.vocabulary)
+    with reading(TRANSCRIPTS, source.path):
+        names = csv_header(source.path)
         schema = pa.schema(transcript_types(names))
-    return read_csv_blocks(path, header=names, schema=schema, identity=_CONTEXT)
+    frame = read_csv_blocks(source.path, header=names, schema=schema, identity=TRANSCRIPTS)
+    return TranscriptProjection(source, counts, frame)
 
 
-def build_transcripts(
-    source: TranscriptSource,
-    dataframe: dd.DataFrame,
-    *,
-    features: tuple[str, ...],
-    cell_population: pd.Index | None,
-) -> dd.DataFrame:
+def build_transcripts(events: TranscriptProjection, cell_population: pd.Index | None = None) -> dd.DataFrame:
     """Use the event vocabulary and check current assignments only when owners are known.
 
     The feature panel comes from the count file paired with these events.
     Only current assignments can provide the points instance key. Original
     instrument IDs alongside VPT cells remain independent annotations.
     """
-    path = source.path
-    vocabulary = pd.Index(features)
-    population = None if cell_population is None else pd.Index(cell_population, dtype=STRING_DTYPE)
-
-    meta = normalize_transcript_partition(
-        make_meta(dataframe).copy(),
-        features=vocabulary,
-        path=path,
-        assignment=source.assignment,
-        cell_population=population,
-    )
-
-    normalized = dataframe.map_partitions(
+    source = events.source
+    linked = source.assignment == "current" and "cell_id" in events.frame.columns
+    normalize = partial(
         normalize_transcript_partition,
-        features=vocabulary,
-        path=path,
+        features=pd.Index(events.counts.names[1:]),
+        path=source.path,
         assignment=source.assignment,
-        cell_population=population,
-        meta=meta,
+        cell_population=cell_population if linked else None,
     )
+    normalized = events.frame.map_partitions(normalize, meta=normalize(make_meta(events.frame).copy()))
 
-    with reading(SourceIdentity("merscope", COUNTS), source.vocabulary):
+    with reading(COUNTS, source.vocabulary):
         return parse_transcript_points(
             normalized,
             axes="xy",
             feature_key="gene",
-            instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
+            instance_key="cell_id" if linked else None,
             transformations={"global": Identity()},
         )

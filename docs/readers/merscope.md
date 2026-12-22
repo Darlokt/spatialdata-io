@@ -276,7 +276,9 @@ from z0. Holes and disconnected components are preserved. Footprints of
 different cells can overlap after projection.
 
 Each plane retains occupied source rows in file order. Several rows can share
-an owner. Null-index rows contribute only to footprints. The reader checks
+an owner. Null-index rows contribute only to footprints. When all indices
+are missing, `elements="all"` returns footprints without any plane shapes.
+Only plane shapes carry `ZIndex` and `ZLevel`. The reader checks
 every `ZIndex` and validates supplied `ZLevel` heights only on requested
 planes. Heights may be missing. A stack index gives no physical depth.
 

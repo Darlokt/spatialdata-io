@@ -26,7 +26,6 @@ from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.merscope._counts import read_count_schema
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.merscope._images import read_images
 from spatialdata_io.readers.merscope._layout import Element, MerscopeLayout, discover_layout
@@ -38,6 +37,10 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
+
+
+_DEFAULT_RASTER = make_raster_options()
+_DEFAULT_ELEMENTS = frozenset[Element](("table", "cell_boundaries", "transcripts", "mosaics"))
 
 
 def _validate_identity(slide_id: str | None, region_id: str | None) -> None:
@@ -53,45 +56,36 @@ def _validate_identity(slide_id: str | None, region_id: str | None) -> None:
             raise ValueError(message)
 
 
-def _validate_z_layers(
-    z_layers: Sequence[int], *, parameter: Literal["boundary_z_layers", "mosaic_z_layers"]
-) -> tuple[int, ...]:
-    """Return the requested unique nonnegative plane indexes in caller order."""
-    if isinstance(z_layers, str | bytes) or not isinstance(z_layers, Sequence):
-        message = f"{parameter} must be an ordered sequence of nonnegative integer indexes."
-        raise TypeError(message)
-    planes = tuple(z_layers)
-    if any(isinstance(z, bool) or not isinstance(z, int) for z in planes):
-        message = f"{parameter} must contain integer indexes."
-        raise TypeError(message)
-    if not planes or any(z < 0 for z in planes):
-        message = f"{parameter} must contain nonnegative integer indexes."
-        raise ValueError(message)
-    if len(set(planes)) != len(planes):
-        message = f"{parameter} cannot contain duplicate indexes."
-        raise ValueError(message)
-    if parameter == "boundary_z_layers" and any(z >= 2**64 for z in planes):
-        message = "boundary_z_layers must contain indexes representable as uint64."
-        raise ValueError(message)
-    return planes
-
-
-def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
-    """Normalize the requested channels for discovery."""
-    if stains is None:
+def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> tuple[T, ...] | None:
+    """Preserve plane order and reject duplicate or empty filters before discovery."""
+    if items is None:
         return None
-    if isinstance(stains, str | bytes) or not isinstance(stains, Sequence):
-        message = "stains must be a sequence of stain names or None."
+    if isinstance(items, str | bytes) or not isinstance(items, Sequence):
+        message = f"{name} must be an ordered sequence."
         raise TypeError(message)
-    if any(not isinstance(stain, str) for stain in stains):
-        message = "stains must contain strings."
+    values = tuple(items)
+    if any(isinstance(value, bool) or not isinstance(value, kind) for value in values):
+        message = f"{name} must contain {kind.__name__} values."
         raise TypeError(message)
-
-    selected_stains = frozenset(stains)
-    if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
-        message = "stains must contain one or more unique, nonempty names."
+    if not values or len(set(values)) != len(values):
+        message = f"{name} must be nonempty and contain distinct values."
         raise ValueError(message)
-    return selected_stains
+    return values
+
+
+def _planes(
+    name: Literal["boundary_z_layers", "mosaic_z_layers"], items: Sequence[int] | None
+) -> tuple[int, ...] | None:
+    """Only boundary indexes must fit the Parquet uint64 domain."""
+    planes = _selection(name, items, int)
+    if planes is not None:
+        if min(planes) < 0:
+            message = f"{name} must contain nonnegative indexes."
+            raise ValueError(message)
+        if name == "boundary_z_layers" and max(planes) >= 2**64:
+            message = "boundary_z_layers must contain indexes representable as uint64."
+            raise ValueError(message)
+    return planes
 
 
 def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, options: RasterOptions) -> SpatialData:
@@ -104,15 +98,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
     """
     images = {} if layout.images is None else read_images(layout.images, options=options)
 
-    source = layout.transcripts
-    events = None
-    shared_counts = None
-    if source is not None:
-        vocabulary = read_count_schema(source.vocabulary)
-        events = (source, project_transcripts(source.path), tuple(vocabulary.names[1:]))
-        if source.assignment == "current":
-            shared_counts = vocabulary
-
+    events = None if layout.transcripts is None else project_transcripts(layout.transcripts)
     boundary = layout.boundaries
     cells = None
     if layout.tables is not None:
@@ -120,7 +106,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
             layout.tables,
             layout.acquisition,
             linked=boundary is not None and boundary.footprints,
-            shared_counts=shared_counts,
+            shared_counts=events.counts if events is not None and events.source.assignment == "current" else None,
         )
     population = None if cells is None else cells.observations.index
 
@@ -140,16 +126,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
             population = footprints.source_ids
         shapes.update((f"cell_boundaries_z{plane}", slices) for plane, slices in geometry.planes.items())
 
-    points = {}
-    if events is not None:
-        source, projected, features = events
-        points["transcripts"] = build_transcripts(
-            source,
-            projected,
-            features=features,
-            cell_population=population if source.assignment == "current" else None,
-        )
-
+    points = {} if events is None else {"transcripts": build_transcripts(events, population)}
     tables = {} if cells is None else {"table": build_table(cells, footprints)}
     result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
     result.attrs["merscope"] = layout.metadata()
@@ -161,7 +138,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
             "mosaic_pixels, separate from the global micrometre frame of vector data."
         )
 
-    if source is not None and source.assignment == "original":
+    if events is not None and events.source.assignment == "original":
         warn_user(
             "merscope: VPT detected_transcripts.csv is absent. Using instrument transcripts and their "
             "feature vocabulary. Any original_cell_id values refer to the instrument segmentation."
@@ -170,9 +147,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
     return result
 
 
-def _check_available(
-    layout: MerscopeLayout, policy: InvalidGeometryPolicy, *, require_mosaics: bool, vpt: bool
-) -> None:
+def _check_available(layout: MerscopeLayout, policy: InvalidGeometryPolicy, *, require_mosaics: bool) -> None:
     """Require a consumer for explicit filters after discovery."""
     if require_mosaics and layout.images is None:
         message = "Mosaic options require mosaics."
@@ -180,7 +155,7 @@ def _check_available(
     if policy != "keep" and layout.boundaries is None:
         message = "invalid_geometries requires cell boundaries."
         raise ValueError(message)
-    if vpt and not (layout.tables or layout.boundaries or layout.transcripts):
+    if layout.analysis == "vpt" and not (layout.tables or layout.boundaries or layout.transcripts):
         message = "vpt_directory requires a cell or transcript product."
         raise ValueError(message)
 
@@ -364,55 +339,47 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     >>> mosaics.images["mosaic_z0"].c.values.tolist()
     ['Cyto', 'DAPI']
     """
-    selection = select_elements(elements, get_args(Element))
-    if selection is None:
-        selected = frozenset[Element](("table", "cell_boundaries", "transcripts", "mosaics"))
-    else:
-        selected = frozenset[Element](get_args(Element)) if selection == "all" else selection
-
+    selected = select_elements(elements, get_args(Element)) or _DEFAULT_ELEMENTS
     _validate_identity(slide_id, region_id)
-    if vpt_directory is not None:
-        if not isinstance(vpt_directory, str | Path):
-            message = "vpt_directory must be a path or None."
-            raise TypeError(message)
-        if selected == {"mosaics"}:
+    if vpt_directory is not None and not isinstance(vpt_directory, str | Path):
+        message = "vpt_directory must be a path or None."
+        raise TypeError(message)
+
+    planes = _planes("boundary_z_layers", boundary_z_layers)
+    policy = validate_invalid_geometry_policy(invalid_geometries)
+    layers = _planes("mosaic_z_layers", mosaic_z_layers)
+    channels = _selection("stains", stains, str)
+    if channels and "" in channels:
+        message = "stains must contain nonempty names."
+        raise ValueError(message)
+    options = make_raster_options(scale_factors, chunks)
+    require_mosaics = layers is not None or channels is not None or options != _DEFAULT_RASTER
+
+    if selected != "all":
+        if vpt_directory is not None and selected == {"mosaics"}:
             message = "vpt_directory requires a cell or transcript product."
             raise ValueError(message)
-
-    if selection != "all" and ("cell_boundary_slices" in selected) != (boundary_z_layers is not None):
-        message = "Select cell_boundary_slices and boundary_z_layers together."
-        raise ValueError(message)
-    planes = () if boundary_z_layers is None else _validate_z_layers(boundary_z_layers, parameter="boundary_z_layers")
-    policy = validate_invalid_geometry_policy(invalid_geometries)
-    if policy != "keep" and not planes and "cell_boundaries" not in selected:
-        message = "invalid_geometries requires cell_boundaries or cell_boundary_slices."
-        raise ValueError(message)
-
-    layers = None if mosaic_z_layers is None else _validate_z_layers(mosaic_z_layers, parameter="mosaic_z_layers")
-    channels = _validate_stains(stains)
-    options = make_raster_options(scale_factors, chunks)
-    require_mosaics = (
-        layers is not None
-        or channels is not None
-        or options.scale_factors != DEFAULT_SCALE_FACTORS
-        or options.chunks != DEFAULT_CHUNKS
-    )
-    if require_mosaics and "mosaics" not in selected:
-        message = "mosaic_z_layers, stains and nondefault scale_factors or chunks require mosaics."
-        raise ValueError(message)
+        if ("cell_boundary_slices" in selected) != (planes is not None):
+            message = "Select cell_boundary_slices and boundary_z_layers together."
+            raise ValueError(message)
+        if policy != "keep" and selected.isdisjoint({"cell_boundaries", "cell_boundary_slices"}):
+            message = "invalid_geometries requires cell_boundaries or cell_boundary_slices."
+            raise ValueError(message)
+        if require_mosaics and "mosaics" not in selected:
+            message = "mosaic_z_layers, stains and nondefault scale_factors or chunks require mosaics."
+            raise ValueError(message)
 
     layout = discover_layout(
         path,
         elements=selected,
-        discover_all=selection == "all",
         slide_id=slide_id,
         region_id=region_id,
         vpt_directory=vpt_directory,
-        boundary_z_layers=planes,
+        boundary_z_layers=planes or (),
         mosaic_z_layers=layers,
-        stains=channels,
+        stains=frozenset(channels) if channels else None,
         path_policy=path_policy,
     )
-    if selection == "all":
-        _check_available(layout, policy, require_mosaics=require_mosaics, vpt=vpt_directory is not None)
+    if selected == "all":
+        _check_available(layout, policy, require_mosaics=require_mosaics)
     return _read_products(layout, policy, options)

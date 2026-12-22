@@ -57,9 +57,8 @@ class TestDiscoverLayout:
         assert inferred.acquisition.dataset_id == f"{tmp_path.parent.name}_{tmp_path.name}"
         assert inferred.images is not None
         assert [layer.z for layer in inferred.images.layers] == [0, 2]
-        assert [[channel.stain for channel in layer.channels] for layer in inferred.images.layers] == [
-            ["Cyto", "DAPI"]
-        ] * 2
+        assert inferred.images.stains == ("Cyto", "DAPI")
+        assert [path.name for path in inferred.images.layers[0].files] == ["mosaic_Cyto_z0.tif", "mosaic_DAPI_z0.tif"]
         assert inferred.tables is not None
         assert inferred.tables.counts == tmp_path.resolve() / "cell_by_gene.csv"
         assert inferred.tables.metadata == tmp_path.resolve() / "cell_metadata.csv"
@@ -79,7 +78,7 @@ class TestDiscoverLayout:
             discover_layout(tmp_path, elements=_MOSAICS, stains=frozenset(["unknown"]))
         layout = discover_layout(tmp_path, elements=_MOSAICS, mosaic_z_layers=(0,), stains=frozenset(["DAPI", "Cyto"]))
         assert layout.images is not None
-        assert [channel.stain for channel in layout.images.layers[0].channels] == ["Cyto", "DAPI"]
+        assert layout.images.stains == ("Cyto", "DAPI")
 
     def test_unselected_planes_are_neither_resolved_nor_checked_for_aliases(self, tmp_path: Path) -> None:
         _standard(tmp_path)
@@ -90,9 +89,8 @@ class TestDiscoverLayout:
         (directory / "mosaic_Other_z2.tif").touch()
         layout = discover_layout(tmp_path, elements=_MOSAICS, mosaic_z_layers=(0,))
         assert layout.images is not None
-        assert [(layer.z, [channel.stain for channel in layer.channels]) for layer in layout.images.layers] == [
-            (0, ["Cyto", "DAPI"])
-        ]
+        assert [layer.z for layer in layout.images.layers] == [0]
+        assert layout.images.stains == ("Cyto", "DAPI")
 
     @pytest.mark.parametrize("profile", ["cellpose", "watershed"])
     @pytest.mark.parametrize("current", [False, True])
@@ -292,3 +290,9 @@ def test_relaxed_vpt_link_keeps_logical_segmentation(tmp_path: Path) -> None:
         path.parent, elements=frozenset(("cell_boundaries",)), vpt_directory="vpt", path_policy="relaxed"
     )
     assert layout.metadata()["segmentation"] == "watershed"
+
+
+def test_stain_filter_does_not_remove_planes_with_only_other_stains(tmp_path: Path) -> None:
+    _files(tmp_path, "images/mosaic_RNA_z0_probe_z010.tif", "images/mosaic_DAPI_z2.tif")
+    with pytest.raises(ReaderFormatError, match=r"missing stain/z pairs .*'RNA_z0_probe', 2"):
+        discover_layout(tmp_path, elements=_MOSAICS, stains=frozenset({"RNA_z0_probe"}))

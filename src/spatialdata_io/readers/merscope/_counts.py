@@ -20,14 +20,14 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
-from spatialdata_io.readers.merscope._schemas import COUNTS, STRING_DTYPE, count_types, validate_cell_ids
+from spatialdata_io.readers.merscope._layout import COUNTS
+from spatialdata_io.readers.merscope._schemas import STRING_DTYPE, count_types, validate_cell_ids
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_COUNTS_CONTEXT = SourceIdentity("merscope", COUNTS)
 # A native batch can span the current block and the preceding partial record.
 # At two source bytes per count, its uint64 value payload is at most eight
 # times this block target; parser allocations, dense copies and CSR are extra.
@@ -38,7 +38,7 @@ _PARSE = pacsv.ParseOptions(newlines_in_values=True)
 
 def read_count_schema(path: ArtifactFile) -> pa.Schema:
     """Validate the positional ID and ordered features without reading any expression."""
-    with reading(_COUNTS_CONTEXT, path):
+    with reading(COUNTS, path):
         return count_types(csv_header(path))
 
 
@@ -48,7 +48,7 @@ def read_counts(path: ArtifactFile, types: pa.Schema) -> tuple[sparse.csr_array,
     blocks: list[sparse.csr_array] = []
 
     with (
-        reading(_COUNTS_CONTEXT, path),
+        reading(COUNTS, path),
         open_csv_stream(path) as handle,
         pacsv.open_csv(
             handle,
@@ -65,7 +65,7 @@ def read_counts(path: ArtifactFile, types: pa.Schema) -> tuple[sparse.csr_array,
             # float storage; stacking promotes blocks exactly when needed.
             blocks.append(count_batch_to_csr(batch.select(range(1, batch.num_columns))))
 
-    with reading(_COUNTS_CONTEXT, path):
+    with reading(COUNTS, path):
         if not blocks:
             message = "Expected a nonempty count population. Found no cells."
             raise ReaderFormatError(message)

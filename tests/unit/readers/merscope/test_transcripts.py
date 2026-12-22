@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-_FEATURES = ("GeneB", "Gene,A", "Undetected")
 _POPULATION = pd.Index(["9007199254740993"])
 
 
@@ -63,18 +62,16 @@ class TestReadTranscripts:
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=256))
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            points = build_transcripts(
-                source, project_transcripts(source.path), features=_FEATURES, cell_population=_POPULATION
-            )
+            points = build_transcripts(project_transcripts(source), _POPULATION)
 
         tasks.assert_not_called()
         assert points.npartitions > 1
         assert not points.known_divisions
         assert points["gene"].cat.known
-        assert points["gene"].cat.categories.tolist() == list(_FEATURES)
+        assert points["gene"].cat.categories.tolist() == ["GeneB", "Gene,A", "Undetected"]
         assert points.dtypes["x"] == np.dtype(np.float64)
         assert points.dtypes["y"] == np.dtype(np.float64)
-        assert set(points.columns) == {"gene", "x", "y", "z_raw", "cell_id", "fov", "barcode_id", "transcript_id"}
+        assert list(points.columns) == ["gene", "transcript_id", "x", "y", "z_raw", "fov", "barcode_id", "cell_id"]
         assert get_transformation(points, to_coordinate_system="global") == Identity()
 
         restored = pickle.loads(pickle.dumps(points))  # noqa: S301, RUF100 - Test-owned path-backed graph.
@@ -95,9 +92,7 @@ class TestReadTranscripts:
             f"GeneB,1,2,0.0,007,{2**64 - 1},{2**64 - 1},007\n",
             encoding="utf-8",
         )
-        points = build_transcripts(
-            source, project_transcripts(source.path), features=_FEATURES, cell_population=pd.Index(["007"])
-        )
+        points = build_transcripts(project_transcripts(source), pd.Index(["007"]))
         result = points.compute()
         assert result["cell_id"].tolist() == ["007"]
         assert result["transcript_id"].tolist() == ["007"]
@@ -113,13 +108,13 @@ class TestReadTranscripts:
     def test_bad_integer_index_fails_lazily(self, tmp_path: Path) -> None:
         source = _write_source(tmp_path / "transcripts.csv")
         source.path.write_text("gene,global_x,global_y,fov\nGeneB,1,2,2.0\n", encoding="utf-8")
-        points = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+        points = build_transcripts(project_transcripts(source))
         with pytest.raises(ReaderFormatError):
             points.compute()
 
     def test_original_assignments_are_explicit_annotations(self, tmp_path: Path) -> None:
         source = _write_source(tmp_path / "transcripts.csv", assignment="original")
-        points = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+        points = build_transcripts(project_transcripts(source), pd.Index(["unrelated"]))
         result = points.compute()
         assert "cell_id" not in result
         assert result["original_cell_id"].tolist() == ["9007199254740993"] * 39 + ["-1"]
@@ -127,7 +122,7 @@ class TestReadTranscripts:
     def test_header_only_input_has_typed_empty_points_without_optional_annotations(self, tmp_path: Path) -> None:
         source = _write_source(tmp_path / "transcripts.csv")
         source.path.write_text("gene,global_x,global_y\n", encoding="utf-8")
-        points = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+        points = build_transcripts(project_transcripts(source))
         assert set(points.columns) == {"gene", "x", "y"}
         assert points.compute().empty
 
@@ -137,9 +132,7 @@ class TestReadTranscripts:
     ) -> None:
         source = _write_source(tmp_path / "transcripts.csv", assignment=assignment)
         source.path.write_text('gene,global_x,global_y\nGeneB,1.5,2.5\n"Gene,A",3.5,4.5\n', encoding="utf-8")
-        points = build_transcripts(
-            source, project_transcripts(source.path), features=_FEATURES, cell_population=_POPULATION
-        )
+        points = build_transcripts(project_transcripts(source), _POPULATION)
         assert set(points.columns) == {"gene", "x", "y"}
         # SpatialData attaches metadata dynamically; Dask stubs type attrs as a method.
         attributes = cast("dict[str, dict[str, str]]", points.attrs)
@@ -157,9 +150,7 @@ class TestReadTranscripts:
     ) -> None:
         source = _write_source(tmp_path / "transcripts.csv", last_gene=gene, last_cell=cell)
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=256))
-        points = build_transcripts(
-            source, project_transcripts(source.path), features=_FEATURES, cell_population=_POPULATION
-        )
+        points = build_transcripts(project_transcripts(source), _POPULATION)
         assert points.npartitions > 1
         first = points.partitions[0].compute()
         assert set(first["gene"]) == {"GeneB"}
@@ -172,7 +163,7 @@ class TestReadTranscripts:
         source.path.write_bytes(b'"gene,global_x,global_y\n')
         parser = mocker.spy(transcript_module, "read_csv_blocks")
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
-            _ = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+            project_transcripts(source)
         parser.assert_not_called()
 
     def test_projection_cannot_hide_bad_record_width(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -180,7 +171,7 @@ class TestReadTranscripts:
         with source.path.open("a", encoding="utf-8") as output:
             output.write("40,GeneB,1,2\n")
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=256))
-        points = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+        points = build_transcripts(project_transcripts(source))
         assert not points.partitions[0].compute().empty
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
             points.partitions[-1].compute()
@@ -192,7 +183,7 @@ class TestReadTranscripts:
             encoding="utf-8",
         )
         parser = mocker.spy(csv_blocks, "_read_block")
-        points = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
+        points = build_transcripts(project_transcripts(source))
         parser.assert_not_called()
         result = points.compute()
         assert "ignored" not in result
@@ -202,9 +193,7 @@ class TestReadTranscripts:
         root = tmp_path / "[region]*?"
         root.mkdir()
         source = _write_source(root / "transcripts.csv")
-        result = build_transcripts(
-            source, project_transcripts(source.path), features=_FEATURES, cell_population=None
-        ).compute()
+        result = build_transcripts(project_transcripts(source)).compute()
         assert len(result) == 40
 
 
@@ -227,7 +216,7 @@ class TestNormalizeTranscriptPartition:
             dtype=STRING_DTYPE,
         )
         types = transcript_types(frame.columns.tolist())
-        frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
+        frame = pa.Table.from_pandas(frame[list(types)]).cast(pa.schema(types)).to_pandas(types_mapper=pd.ArrowDtype)
         result = normalize_transcript_partition(
             frame,
             features=pd.Index(["A", "B", "Blank-1"]),
@@ -251,7 +240,7 @@ class TestNormalizeTranscriptPartition:
     def test_invalid(self, tmp_path: Path, column: str, value: str) -> None:
         frame = pd.DataFrame({"gene": ["A"], "global_x": ["1"], "global_y": ["2"], column: [value]}, dtype=STRING_DTYPE)
         types = transcript_types(frame.columns.tolist())
-        frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
+        frame = pa.Table.from_pandas(frame[list(types)]).cast(pa.schema(types)).to_pandas(types_mapper=pd.ArrowDtype)
         with pytest.raises(ReaderFormatError):
             normalize_transcript_partition(
                 frame,

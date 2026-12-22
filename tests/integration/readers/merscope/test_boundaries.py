@@ -371,3 +371,17 @@ class TestOriginalPopulations:
             result = merscope(fixture.root, elements=("transcripts", complete))
             with pytest.raises(ReaderFormatError, match="unknown assigned cells"):
                 result.points["transcripts"].compute()
+
+
+def test_unindexed_boundaries_have_the_same_footprints_in_all_mode(tmp_path: Path) -> None:
+    fixture = write_merscope_dataset(tmp_path)
+    boundaries = gpd.read_parquet(fixture.boundaries)
+    boundaries["ZIndex"] = pd.array([None] * len(boundaries), dtype="UInt64")
+    boundaries.to_parquet(fixture.boundaries)
+
+    expected = merscope(fixture.root, elements=("cell_boundaries",))
+    discovered = merscope(fixture.root, elements="all")
+    assert list(discovered.shapes) == ["cell_boundaries"]
+    footprints = discovered.shapes["cell_boundaries"]
+    assert_array_equal(footprints.geometry.area, [19, 4, 4])
+    pd.testing.assert_frame_equal(footprints, expected.shapes["cell_boundaries"])
