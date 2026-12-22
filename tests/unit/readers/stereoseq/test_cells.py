@@ -12,7 +12,7 @@ from scipy.sparse import csr_array, sparray, spmatrix
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.stereoseq import _cells, _schemas
+from spatialdata_io.readers.stereoseq import _cells, _counts, _schemas
 from spatialdata_io.readers.stereoseq._cells import read_cells
 from spatialdata_io.readers.stereoseq._metadata import inspect_cells
 from tests._assertions import require_csr
@@ -304,7 +304,7 @@ class TestReadCells:
 
     def test_bounded_reads_never_densify(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
-        mocker.patch.object(_schemas, "EXPRESSION_BUFFER_BYTES", 4)
+        mocker.patch.object(_counts, "EXPRESSION_BUFFER_BYTES", 4)
         mocker.patch.object(csr_array, "toarray", side_effect=AssertionError("densified"))
         getitem = h5py.Dataset.__getitem__
         sizes: list[int] = []

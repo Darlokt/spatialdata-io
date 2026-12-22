@@ -29,10 +29,10 @@ from spatialdata_io.readers._utils.errors import SourceIdentity, reading, warn_u
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.stereoseq._analysis import population_stem, read_analyses
+from spatialdata_io.readers.stereoseq._analysis import read_analyses
 from spatialdata_io.readers.stereoseq._cells import read_cells
 from spatialdata_io.readers.stereoseq._geometry import make_points, make_polygons
-from spatialdata_io.readers.stereoseq._layout import Element, discover_layout
+from spatialdata_io.readers.stereoseq._layout import CellRole, Element, RasterRole, discover_layout, population_stem
 from spatialdata_io.readers.stereoseq._rasters import read_image, read_mask
 from spatialdata_io.readers.stereoseq._square import SquareCounts, read_square
 from spatialdata_io.readers.stereoseq._tables import analysis_table, finalize_positions, link_table, select_cells
@@ -51,17 +51,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.stereoseq._layout import CountRole, Population, StereoseqLayout
 
 
-def _choice[T: str](value: T, name: str, choices: tuple[T, ...]) -> T:
-    """Check a string option against its supported values."""
-    if not isinstance(value, str):
-        message = f"{name} must be one of {list(choices)}; found {type(value).__name__}."
-        raise TypeError(message)
-    if value not in choices:
-        message = f"{name} must be one of {list(choices)}; found {value!r}."
-        raise ValueError(message)
-    return value
-
-
 def _sequence[T](values: Sequence[T], name: str) -> tuple[T, ...]:
     """Freeze a public sequence option after rejecting bare strings and scalars."""
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
@@ -70,31 +59,26 @@ def _sequence[T](values: Sequence[T], name: str) -> tuple[T, ...]:
     return tuple(values)
 
 
-def _dataset_id(value: str | None) -> str | None:
+def _validate_dataset_id(value: str | None) -> None:
     """Validate a sample selector; it selects files and never names elements."""
     if value is None:
-        return None
+        return
     if not isinstance(value, str):
         message = f"dataset_id must be a string; found {type(value).__name__}."
         raise TypeError(message)
     if not value or value in {".", ".."} or any(character in value for character in "/\\\0"):
         message = "dataset_id must be a nonempty sample filename component."
         raise ValueError(message)
-    return value
 
 
 def _bin_selection(
-    values: Sequence[int] | Literal["all"] | None, *, selected: bool, discover_all: bool
+    values: Sequence[int] | Literal["all"] | None, elements: frozenset[Element] | Literal["all"]
 ) -> tuple[int, ...] | Literal["all"]:
     """Normalize the requested bins to sorted distinct positive sizes or the all-bins selector."""
-    if discover_all and values is None:
-        return "all"
-    if selected != (values is not None):
+    if elements != "all" and ("bins" in elements) != (values is not None):
         message = "Select bins and supply bin_sizes together."
         raise ValueError(message)
-    if values is None:
-        return ()
-    if isinstance(values, str) and values == "all":
+    if values is None or (isinstance(values, str) and values == "all"):
         return "all"
 
     bins = _sequence(values, "bin_sizes")
@@ -108,16 +92,16 @@ def _bin_selection(
     return tuple(sorted(bins))
 
 
-def _path(value: str | Path, name: str) -> str | Path:
+def _path(value: str | Path, name: str) -> Path:
     """Check the type of an artifact option before resolving it against the root."""
     if not isinstance(value, (str, Path)):
         message = f"{name} must contain filesystem paths; found {type(value).__name__}."
         raise TypeError(message)
-    return value
+    return Path(value)
 
 
 def _paths(
-    elements: frozenset[Element],
+    elements: frozenset[Element] | Literal["all"],
     square: str | Path | None,
     cells: str | Path | None,
     adjusted: str | Path | None,
@@ -138,47 +122,29 @@ def _paths(
     for role, option, file in options:
         if file is None:
             continue
-        if role not in elements:
+        if elements != "all" and role not in elements:
             message = f"{option} requires {role}."
             raise ValueError(message)
-        overrides[role] = Path(_path(file, option))
+        overrides[role] = _path(file, option)
 
-    files = (
-        ()
-        if analyses is None
-        else tuple(Path(_path(f, "analysis_files")) for f in _sequence(analyses, "analysis_files"))
-    )
-    if (
-        ("analyses" in elements) != (analyses is not None)
-        or (analyses is not None and not files)
-        or len(set(files)) != len(files)
-    ):
-        message = "Select analyses and supply distinct, nonempty analysis_files together."
+    files = () if analyses is None else tuple(_path(f, "analysis_files") for f in _sequence(analyses, "analysis_files"))
+    if elements != "all" and ("analyses" in elements) != (analyses is not None):
+        message = "Select analyses and supply analysis_files together."
+        raise ValueError(message)
+    if analyses is not None and (not files or len(set(files)) != len(files)):
+        message = "analysis_files must contain distinct, nonempty paths."
         raise ValueError(message)
     return overrides, files
 
 
-def _check_available(layout: StereoseqLayout, *, require_bins: bool, require_cells: bool, require_raster: bool) -> None:
-    """Enforce explicit resolution, geometry and raster choices after discovery."""
-    if require_bins and layout.square is None:
-        message = "bin_sizes requires an available square GEF."
-        raise ValueError(message)
-    if require_cells and not layout.cells:
+def _check_products(*, cells: bool, images: bool, polygons: bool, raster: RasterOptions) -> None:
+    """Check explicit products before I/O, or the available products after discovery."""
+    if polygons and not cells:
         message = "Polygon cell_geometry requires cells or adjusted_cells."
         raise ValueError(message)
-    if not layout.images and require_raster:
+    if not images and (raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS):
         message = "Non-default scale_factors and chunks require a raster product."
         raise ValueError(message)
-
-
-def _products(elements: Sequence[Element] | Literal["all"] | None, *, analyses: bool) -> frozenset[Element]:
-    """Limit analysis discovery to caller-provided files."""
-    selection = select_elements(elements, get_args(Element))
-    if selection == "all":
-        selected = frozenset[Element](e for e in get_args(Element) if e != "analyses" or analyses)
-    else:
-        selected = selection or frozenset[Element](("cells",))
-    return selected
 
 
 def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
@@ -326,58 +292,62 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     >>> list(both.tables)
     ['bin_1_table', 'bin_50_table']
     """
-    selected = _products(elements, analyses=analysis_files is not None)
-    serial = _dataset_id(dataset_id)
-    bins = _bin_selection(bin_sizes, selected="bins" in selected, discover_all=elements == "all")
+    selected = select_elements(elements, get_args(Element)) or frozenset[Element]({"cells"})
+    _validate_dataset_id(dataset_id)
+    bins = _bin_selection(bin_sizes, selected)
     overrides, files = _paths(selected, square_counts_file, cell_counts_file, adjusted_cell_counts_file, analysis_files)
 
-    _choice(cell_geometry, "cell_geometry", ("centroid", "polygon"))
-    policy = validate_invalid_geometry_policy(invalid_geometries)
-    if cell_geometry == "polygon" and selected.isdisjoint({"cells", "adjusted_cells"}):
-        message = "Polygon cell_geometry requires cells or adjusted_cells."
+    if not isinstance(cell_geometry, str):
+        message = f"cell_geometry must be a string, found {type(cell_geometry).__name__}."
+        raise TypeError(message)
+    if cell_geometry not in ("centroid", "polygon"):
+        message = f"cell_geometry must be 'centroid' or 'polygon', found {cell_geometry!r}."
         raise ValueError(message)
-    if cell_geometry != "polygon" and policy != "keep":
+    polygons = cell_geometry == "polygon"
+    policy = validate_invalid_geometry_policy(invalid_geometries)
+    if not polygons and policy != "keep":
         message = "invalid_geometries requires polygon cell_geometry."
         raise ValueError(message)
 
     raster = make_raster_options(scale_factors, chunks)
-    custom_raster = raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
-    if selected.issubset({"bins", "cells", "adjusted_cells", "analyses"}) and custom_raster:
-        message = "Non-default scale_factors and chunks require a raster product."
-        raise ValueError(message)
+    if selected != "all":
+        _check_products(
+            cells=not selected.isdisjoint(get_args(CellRole)),
+            images=not selected.isdisjoint(get_args(RasterRole)),
+            polygons=polygons,
+            raster=raster,
+        )
 
     layout = discover_layout(
         path,
         elements=selected,
-        discover_all=elements == "all",
-        dataset_id=serial,
+        dataset_id=dataset_id,
         bins=bins,
         overrides=overrides,
         analysis_files=files,
-        borders=cell_geometry == "polygon",
+        borders=polygons,
         path_policy=path_policy,
     )
 
-    if elements == "all":
-        _check_available(
-            layout,
-            require_bins=bin_sizes is not None,
-            require_cells=cell_geometry == "polygon",
-            require_raster=custom_raster,
-        )
+    if selected == "all":
+        if bin_sizes is not None and layout.square is None:
+            message = "bin_sizes requires an available square GEF."
+            raise ValueError(message)
+        _check_products(cells=bool(layout.cells), images=bool(layout.images), polygons=polygons, raster=raster)
 
     return _assemble(layout, policy, raster)
 
 
 def _assemble(layout: StereoseqLayout, policy: InvalidGeometryPolicy, raster: RasterOptions) -> SpatialData:
     """Reconcile selected populations before constructing elements in the shared chip frame."""
-    squares = read_square(layout.square) if layout.square is not None else ()
-    cells = tuple(read_cells(source) for source in layout.cells)
-    populations: dict[Population, SquareCounts | CellCounts] = {s.bin_size: s for s in squares}
-    populations.update((c.source.population, c) for c in cells)
+    populations: dict[Population, SquareCounts | CellCounts] = {}
+    if layout.square is not None:
+        populations.update((s.bin_size, s) for s in read_square(layout.square))
+    for source in layout.cells:
+        populations[source.population] = read_cells(source)
 
     # A contour drop must never hide an analysis row with an unknown owner.
-    analyses, pitch = read_analyses(layout.analyses, counts=populations, resolution=layout.pitch)
+    analyses, pitch = read_analyses(layout.analyses, counts=populations, pitch_nm=layout.pitch)
 
     frame = transformations(pitch)
     points, shapes, tables = _raw_elements(populations, frame, policy)
@@ -387,9 +357,7 @@ def _assemble(layout: StereoseqLayout, policy: InvalidGeometryPolicy, raster: Ra
         index = analysis.table.obs_names
         points[target] = make_points(analysis.coordinates, index, transformations=frame)
         sums: list[SparseDuplicateSummary] = []
-        tables[analysis.name + "_table"] = analysis_table(
-            analysis, target, from_gef=analysis.population in populations, duplicate_sums=sums
-        )
+        tables[analysis.name + "_table"] = analysis_table(analysis, target, duplicate_sums=sums)
         if sums:
             duplicates.append((analysis.source.file, sums))
 
@@ -434,33 +402,27 @@ def _raw_elements(
         table = product.table
         table.obsm["spatial"] = product.coordinates
 
-        if isinstance(product, SquareCounts):
-            target = name + "_points"
-            index = pd.RangeIndex(table.n_obs)
-            points[target] = make_points(product.coordinates, index, transformations=frame)
-            position = "source_bin_reference_position"
+        square = isinstance(product, SquareCounts)
+        index = pd.RangeIndex(table.n_obs) if square else pd.Index(product.cell_ids)
+        if not square and product.borders is not None:
+            target = name + "_boundaries"
+            with reading(SourceIdentity("stereoseq", "cell borders", source.version), source.file):
+                geometry = make_polygons(
+                    product.coordinates, product.borders, index, policy=policy, transformations=frame
+                )
+            shapes[target] = geometry
+            index = geometry.index
+            with reading(context, source.file):
+                table = select_cells(table, index)
         else:
-            index = pd.Index(product.cell_ids)
-            position = "vendor_cell_center"
-            if product.borders is None:
-                target = name + "_centroids"
-                points[target] = make_points(product.coordinates, index, transformations=frame)
-            else:
-                target = name + "_boundaries"
-                with reading(SourceIdentity("stereoseq", "cell borders", source.version), source.file):
-                    geometry = make_polygons(
-                        product.coordinates, product.borders, index, policy=policy, transformations=frame
-                    )
-                shapes[target] = geometry
-                index = geometry.index
-                with reading(context, source.file):
-                    table = select_cells(table, index)
+            target = name + ("_points" if square else "_centroids")
+            points[target] = make_points(product.coordinates, index, transformations=frame)
 
         with reading(context, source.file):
             finalize_positions(
                 table,
                 source.grid.resolution,
-                position,
+                population,
                 calibration=f"GEF resolution = {source.grid.resolution} nm per grid unit",
             )
             tables[name + "_table"] = link_table(table, target, index)

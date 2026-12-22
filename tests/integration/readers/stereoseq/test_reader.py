@@ -723,3 +723,26 @@ def test_all_rejects_bin_sizes_for_cell_only_export(tmp_path: Path) -> None:
 def test_docstring_stereoseq(tmp_path: Path, run_docstring: RunDocstring) -> None:
     write_dataset(tmp_path / "task", products=("square",), profile="id_and_name")
     run_docstring(stereoseq)
+
+
+def test_all_respects_explicit_sources_and_discovers_only_their_chip(tmp_path: Path) -> None:
+    f = write_dataset(tmp_path, family="outs", products=("analysis", "square", "registered"))
+    raw = f.square.with_name("sample.raw.gef")
+    write_square_gef(raw, bins=(1,))
+    f.square.write_bytes(b"overridden")
+    f.cells.with_name("other.cellbin.gef").touch()
+    (f.image_directory / "other_HE_mask.tif").touch()
+    result = stereoseq(tmp_path, elements="all", square_counts_file=raw, analysis_files=(f.analysis,))
+    assert list(result.tables) == ["bin_1_table", "cell_analysis_r0_5_table"]
+    assert list(result.images) == ["HE_registered_image"]
+    assert not result.labels
+
+
+def test_all_requires_products_for_requested_options(tmp_path: Path) -> None:
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        stereoseq(tmp_path, elements="all")
+    write_dataset(tmp_path, family="outs", products=("square",))
+    with pytest.raises(ValueError, match="cell_geometry"):
+        stereoseq(tmp_path, elements="all", cell_geometry="polygon")
+    with pytest.raises(ValueError, match="chunks"):
+        stereoseq(tmp_path, elements="all", chunks=32)

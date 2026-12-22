@@ -310,7 +310,10 @@ Different selected sizes must refer to distinct HDF5 groups. When present, `bin_
 
 Provenance includes the reader and package version. The inferred or selected chip appears in `sdata.attrs["stereoseq"]["dataset_id"]` when known. A common positive integer `version` on all selected count GEFs supplies the file-format version `gef-<n>`. Directory names do not establish the SAW release. Missing or conflicting versions omit the format version, and conflicting declared versions warn. Image-only and analysis-only reads omit it even if a companion GEF calibrates images.
 
-Protein, H5MU/OMNI and microorganism products are outside this reader's scope. Protein-qualified files cannot stand in for transcriptomic inputs.
+Protein, H5MU/OMNI and microorganism products are outside this reader's scope.
+The reader treats a `.protein` token immediately before a GEF or analysis
+product suffix as a protein qualifier. Earlier tokens remain part of the
+chip serial.
 
 When a GEF declares its `omics` attribute, it must be the UTF-8 text `Transcriptomics`. Historical GEFs without that attribute remain supported through their validated transcriptomic field contract.
 
@@ -375,7 +378,9 @@ The analysis base name is `cell_analysis`, `adjusted_cell_analysis` or `bin_<N>_
 
 Compact filenames keep the full chip stem. Numbered stained names put the
 stain before the first underscore. In `outs` and flat exports it follows
-the last underscore. Invalid stain names are sanitized with a warning
+the last underscore. A distance mask requires both a chip serial and a
+stain. Empty serial or stain fields fail. Invalid characters in stain names
+are sanitized with a warning
 (`sample_H&E_regist.tif` gives `H_E_registered_image`). Resulting names
 must remain unique even ignoring letter case.
 

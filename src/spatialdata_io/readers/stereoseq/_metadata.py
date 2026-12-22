@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.stereoseq._layout import CellRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,11 +67,10 @@ class CellSource:
     """An original or expanded population with its validated storage profile."""
 
     file: ArtifactFile
-    population: Literal["cells", "adjusted_cells"]
+    population: CellRole
     grid: Grid
     version: str | None
     features: _schemas.FeatureSchema
-    columns: tuple[str, ...]
     borders: bool
 
 
@@ -174,7 +174,7 @@ def inspect_square(
 
 def inspect_cells(
     path: ArtifactFile,
-    population: Literal["cells", "adjusted_cells"],
+    population: CellRole,
     *,
     dataset_id: str | None = None,
     borders: bool = False,
@@ -184,7 +184,7 @@ def inspect_cells(
         _identity(handle, dataset_id=dataset_id, cell=True)
         group = _schemas.require_group(handle, "cellBin")
         cells = _schemas.require_dataset(group, "cell")
-        columns = _schemas.cell_schema(cells)
+        _schemas.cell_schema(cells)
         genes = _schemas.require_dataset(group, "gene")
         features = _schemas.feature_schema(genes, kind="cell")
         expression = _schemas.require_dataset(group, "cellExp")
@@ -197,7 +197,7 @@ def inspect_cells(
 
         if borders:
             _schemas.border_schema(group, len(cells))
-        return CellSource(path, population, _grid(handle, "offset"), version, features, columns, borders)
+        return CellSource(path, population, _grid(handle, "offset"), version, features, borders)
 
 
 def image_pitch(path: ArtifactFile, *, dataset_id: str, cell: bool) -> int:

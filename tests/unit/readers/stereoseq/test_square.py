@@ -13,7 +13,7 @@ from scipy.sparse import csr_array, sparray, spmatrix
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.stereoseq import _schemas, _square
+from spatialdata_io.readers.stereoseq import _counts, _schemas, _square
 from spatialdata_io.readers.stereoseq._metadata import inspect_square
 from spatialdata_io.readers.stereoseq._square import read_square
 from tests._assertions import require_csr
@@ -216,7 +216,7 @@ class TestReadSquare:
 
     def test_bounded_slices_and_no_densification(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
-        mocker.patch.object(_schemas, "EXPRESSION_BUFFER_BYTES", 18)
+        mocker.patch.object(_counts, "EXPRESSION_BUFFER_BYTES", 18)
         mocker.patch.object(csr_array, "toarray", side_effect=AssertionError("densified"))
         getitem = h5py.Dataset.__getitem__
         sizes: list[int] = []
@@ -358,33 +358,6 @@ class TestReadSquareAggregation:
             (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
             assert isinstance(result.table.X, csr_array)
             assert int(result.table.X.data[0]) == sum(values)
-
-
-class TestReadRecords:
-    """Retain the source integer domain in one native destination per payload."""
-
-    @pytest.mark.parametrize("byteorder", ["<", ">"])
-    @pytest.mark.parametrize("width", [1, 2, 4, 8])
-    def test_native_destinations_preserve_unsigned_extremes(self, tmp_path: Path, byteorder: str, width: int) -> None:
-        maximum = 2 ** (8 * width) - 1
-        count_dtype = f"{byteorder}u{width}"
-        with h5py.File(tmp_path / "s.gef", "w") as handle:
-            expression = handle.create_dataset(
-                "expression",
-                data=np.array(
-                    [(-(2**31), 2**32 - 1, maximum)],
-                    dtype=[("x", ">i4"), ("y", ">u4"), ("count", count_dtype)],
-                ),
-            )
-            exons = handle.create_dataset("exon", data=np.array([maximum], dtype=count_dtype))
-            coordinates, counts, exon_counts = _square._read_records(expression, exons)
-        assert counts.dtype == np.dtype(f"u{width}")
-        assert counts.dtype.isnative
-        assert int(counts[0]) == maximum
-        assert exon_counts is not None
-        assert exon_counts.dtype == counts.dtype
-        assert int(exon_counts[0]) == maximum
-        assert_array_equal(coordinates, [[-(2**31), 2**32 - 1]])
 
 
 class TestAggregateCounts:

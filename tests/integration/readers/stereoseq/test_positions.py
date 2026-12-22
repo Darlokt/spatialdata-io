@@ -63,9 +63,11 @@ class TestStereoseqPositions:
             )
         assert not tasks
         expression_guard.assert_not_called()
-        for table in result.tables.values():
+        for name, table in result.tables.items():
             assert isinstance(table.X, csr_array)
             declaration = cast("PositionsMetadata", table.uns[POSITIONS_KEY])["coordinates"]
+            position = "source_bin_reference_position" if name.startswith("bin_") else "vendor_cell_center"
+            assert declaration["spatial"]["position"] == declaration["spatial_grid"]["position"] == position
             assert declaration["spatial"]["axes"] == ["x", "y"]
             assert declaration["spatial"]["units"] == "micrometer"
             assert declaration["spatial_grid"]["units"] == "grid"
@@ -114,6 +116,9 @@ class TestStereoseqPositions:
         assert numeric_array(table.obsm["spatial_grid"]).dtype == numeric_array(source.obsm["spatial"]).dtype
         np.testing.assert_array_equal(table.obsm["spatial"], [[15, 20]])
         assert table.obs_names.equals(source.obs_names)
+        calibration = cast("PositionsMetadata", table.uns[POSITIONS_KEY])["coordinates"]["spatial"]["calibration"]
+        expected = "Matching raw GEF cells resolution" if with_raw else "H5AD uns/resolution"
+        assert calibration == {"global": f"{expected} = 500 nm per grid unit"}
         assert_equal(table.raw, source.raw, exact=True)
         np.testing.assert_array_equal(table.obsm["X_pca"], source.obsm["X_pca"])
         assert fixture.analysis.read_bytes() == original_bytes

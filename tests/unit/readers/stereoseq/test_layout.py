@@ -129,13 +129,22 @@ class TestDiscoverLayout:
         layout = _discover(tmp_path, "analyses", files=(linked,))
         analysis = layout.analyses[0]
         assert analysis.file.samefile(stored)
-        assert (layout.dataset_id, analysis.population, analysis.resolution) == ("chip.2", 50, "0_50")
+        assert (layout.dataset_id, analysis.population, analysis.clustering_resolution) == ("chip.2", 50, "0_50")
         alias = tmp_path / "chip.2.bin50_0.5.h5ad"
         alias.symlink_to(stored)
         with pytest.raises(ReaderFormatError, match="duplicate source"):
             _discover(tmp_path, "analyses", files=(linked, alias))
 
-    @pytest.mark.parametrize("filename", ["chip.h5ad", "chip.cellbin_nan.h5ad", "chip.protein.cellbin_1.h5ad"])
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "chip.h5ad",
+            "chip.cellbin_nan.h5ad",
+            "chip.protein.cellbin_1.h5ad",
+            "chip.protein.adjusted.cell.cluster.h5ad",
+            "chip.protein.bin50_1.spatial.cluster.h5ad",
+        ],
+    )
     def test_rejects_non_rna_or_unknown_analysis_names(self, tmp_path: Path, filename: str) -> None:
         path = tmp_path / filename
         path.touch()
@@ -148,8 +157,10 @@ class TestDiscoverLayout:
         layout = _discover(tmp_path, "registered_images", dataset_id="chip")
         assert [x.name for x in layout.images] == ["A_registered_image", "b_registered_image"]
         (tmp_path / "chip_B_regist.tif").touch()
-        with pytest.raises(ReaderFormatError, match="duplicate image"):
+        with pytest.raises(ReaderFormatError, match="duplicate image") as caught:
             _discover(tmp_path, "registered_images", dataset_id="chip")
+        assert "chip_B_regist.tif" in str(caught.value)
+        assert any("chip_b_regist.tif" in note for note in caught.value.__notes__)
 
     def test_masks_have_independent_sources(self, tmp_path: Path) -> None:
         target = tmp_path / "pixels.tif"
@@ -176,3 +187,40 @@ class TestDiscoverLayout:
         assert any(f.cells.name in note for note in caught.value.__notes__)
         with pytest.raises(ReaderFormatError, match="pitch"):
             _discover(tmp_path, "registered_images")
+
+    def test_only_the_modality_next_to_the_analysis_suffix_is_reserved(self, tmp_path: Path) -> None:
+        path = tmp_path / "chip.protein.cellbin_v2.cellbin_0.5.h5ad"
+        path.touch()
+        assert _discover(tmp_path, "analyses", files=(path,)).dataset_id == "chip.protein.cellbin_v2"
+
+    @pytest.mark.parametrize("filename", ["chip__mask_edm_dis_5.tif", "_HE_mask_edm_dis_5.tif"])
+    def test_distance_masks_need_both_serial_and_stain(self, tmp_path: Path, filename: str) -> None:
+        (tmp_path / filename).touch()
+        with pytest.raises(ReaderFormatError, match=r"stain|serial") as caught:
+            _discover(tmp_path, "distance_masks")
+        assert any(filename in note for note in caught.value.__notes__)
+
+    def test_numbered_directories_contribute_only_their_own_products(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="numbered", products=("cells", "registered"))
+        (fixture.cells.parent / "HE_other_regist.tif").touch()
+        (fixture.image_directory / "other.cellbin.gef").touch()
+        layout = _discover(tmp_path, "cells", "registered_images")
+        assert layout.dataset_id == "sample"
+        assert [image.name for image in layout.images] == ["HE_registered_image"]
+
+    def test_raw_counts_identify_unnamed_images_without_calibrating_them(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="outs", products=("expression",))
+        fixture.square.parent.mkdir()
+        (fixture.square.parent / "sample.raw.gef").touch()
+        layout = _discover(tmp_path, "expression_image")
+        assert layout.dataset_id == "sample"
+        assert layout.pitch is None
+        (fixture.square.parent / "second.raw.gef").touch()
+        with pytest.raises(ReaderFormatError, match="unnamed"):
+            _discover(tmp_path, "expression_image", dataset_id="sample")
+
+    def test_explicit_square_rejects_unknown_qualifiers(self, tmp_path: Path) -> None:
+        path = write_square_gef(tmp_path / "chip.region.unknown.gef")
+        with pytest.raises(ReaderFormatError, match="qualifier") as caught:
+            _discover(tmp_path, "bins", overrides={"bins": path}, dataset_id="chip")
+        assert any(path.name in note for note in caught.value.__notes__)

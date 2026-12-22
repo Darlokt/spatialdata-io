@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
+    from spatialdata_io.readers.stereoseq._layout import Population
     from spatialdata_io.readers.stereoseq._metadata import Grid
     from spatialdata_io.readers.stereoseq._schemas import FeatureSchema
 
@@ -72,6 +73,14 @@ def feature_annotations(records: npt.NDArray[np.void], schema: FeatureSchema) ->
     return frame
 
 
+def finalize_counts(counts: csr_array, exons: csr_array | None) -> tuple[csr_array, csr_array | None]:
+    """Choose one exact floating dtype for the GEF counts and their optional exon layer."""
+    if exons is None:
+        return finalize_count_arrays((counts,))[0], None
+    counts, exons = finalize_count_arrays((counts, exons))
+    return counts, exons
+
+
 def count_table(
     obs: pd.DataFrame, var: pd.DataFrame, counts: csr_array, exons: csr_array | None, grid: Grid
 ) -> ad.AnnData:
@@ -96,19 +105,18 @@ def select_cells(table: ad.AnnData, retained: pd.Index) -> ad.AnnData:
         message = "Expected selected targets in source order. Found inconsistent retained cells."
         raise ReaderFormatError(message)
     table = table[keep].copy()
-    layers = ("exon",) if "exon" in table.layers else ()
-    completed = finalize_count_arrays(
-        (cast("csr_array", table.X), *(cast("csr_array", table.layers[name]) for name in layers)),
-    )
-    table.X = completed[0]
-    table.layers.update(zip(layers, completed[1:], strict=True))
+    # GEF tables own canonical CSR arrays in both expression slots.
+    counts, exons = finalize_counts(cast("csr_array", table.X), cast("csr_array | None", table.layers.get("exon")))
+    table.X = counts
+    if exons is not None:
+        table.layers["exon"] = exons
     return table
 
 
 def finalize_positions(
     table: ad.AnnData,
     pitch_nm: int,
-    position: str,
+    population: Population,
     *,
     calibration: str,
 ) -> None:
@@ -125,6 +133,7 @@ def finalize_positions(
     native = cast("npt.NDArray[np.integer | np.floating]", table.obsm["spatial"])
     physical = physical_positions(native, pitch_nm)
 
+    position = "source_bin_reference_position" if isinstance(population, int) else "vendor_cell_center"
     physical_description: FixedFrame = {
         "axes": ["x", "y"],
         "units": "micrometer",
@@ -178,7 +187,7 @@ def link_table(
 
 
 def analysis_table(
-    analysis: AnalysisResult, target: str, *, from_gef: bool, duplicate_sums: list[SparseDuplicateSummary]
+    analysis: AnalysisResult, target: str, *, duplicate_sums: list[SparseDuplicateSummary]
 ) -> ad.AnnData:
     """Calibrate and link an analysis, normalizing X and its recognized expression layers.
 
@@ -186,18 +195,13 @@ def analysis_table(
     supplies the pitch. Preserve other layers and report duplicate sums
     to the caller for one warning per analysis file.
     """
-    source = analysis.source
-    population = analysis.population
-    with reading(ANALYSIS_CONTEXT, source.file):
+    with reading(ANALYSIS_CONTEXT, analysis.source.file):
+        origin = f"Matching raw GEF {analysis.population} resolution" if analysis.matched_gef else "H5AD uns/resolution"
         finalize_positions(
             analysis.table,
-            analysis.resolution,
-            "vendor_cell_center" if population in ("cells", "adjusted_cells") else "source_bin_reference_position",
-            calibration=(
-                f"Matching raw GEF {population} resolution = {analysis.resolution} nm per grid unit"
-                if from_gef
-                else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
-            ),
+            analysis.pitch_nm,
+            analysis.population,
+            calibration=f"{origin} = {analysis.pitch_nm} nm per grid unit",
         )
 
         normalize_owned_anndata(

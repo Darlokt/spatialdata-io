@@ -68,7 +68,7 @@ class TestFinalizePositions:
         finalize_positions(
             table,
             500,
-            "vendor_cell_center",
+            "cells",
             calibration="Known 500 nm grid",
         )
 
@@ -115,7 +115,7 @@ class TestFinalizePositions:
             finalize_positions(
                 table,
                 500,
-                "vendor_cell_center",
+                "cells",
                 calibration="Known 500 nm grid",
             )
         assert table.obsm["spatial"] is native

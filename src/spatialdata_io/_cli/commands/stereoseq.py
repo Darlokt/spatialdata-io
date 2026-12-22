@@ -24,21 +24,18 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
     from spatialdata_io.readers.stereoseq._layout import Element
 
-    class _StereoseqOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _StereoseqOptions(TypedDict, closed=True):
         """Values produced by the command's explicit option parsers."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
-        bin_sizes: tuple[int, ...] | Literal["all"]
         square_counts_file: Path | None
         cell_counts_file: Path | None
         adjusted_cell_counts_file: Path | None
-        analysis_files: tuple[Path, ...]
         cell_geometry: Literal["centroid", "polygon"]
         invalid_geometries: Literal["keep", "drop", "raise"]
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -117,27 +114,18 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def stereoseq_command(input_path: Path, output_path: Path, **options: Unpack[_StereoseqOptions]) -> None:
+def stereoseq_command(  # noqa: PLR0913 - Separate repeated options and writer settings from reader arguments.
+    input_path: Path,
+    output_path: Path,
+    *,
+    bin_sizes: tuple[int, ...] | Literal["all"],
+    analysis_files: tuple[Path, ...],
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    **options: Unpack[_StereoseqOptions],
+) -> None:
     """Read one Stereo-seq chip and write a SpatialData Zarr store."""
     from spatialdata_io.readers.stereoseq import stereoseq  # noqa: PLC0415, RUF100 - Keep command help lightweight.
 
-    result = stereoseq(
-        input_path,
-        elements=options["elements"],
-        dataset_id=options["dataset_id"],
-        bin_sizes=options["bin_sizes"] or None,
-        square_counts_file=options["square_counts_file"],
-        cell_counts_file=options["cell_counts_file"],
-        adjusted_cell_counts_file=options["adjusted_cell_counts_file"],
-        analysis_files=options["analysis_files"] or None,
-        cell_geometry=options["cell_geometry"],
-        invalid_geometries=options["invalid_geometries"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = stereoseq(input_path, bin_sizes=bin_sizes or None, analysis_files=analysis_files or None, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

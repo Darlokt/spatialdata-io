@@ -278,7 +278,7 @@ class TestReadMask:
         with pytest.raises(ReaderFormatError, match="Axis 's' has length 3") as caught:
             read_mask(ImageSource(ArtifactFile(path), "mask", "labels"), raster=DEFAULT_OPTIONS, transformations=FRAME)
         assert any(str(path) in note for note in caught.value.__notes__)
-        assert "Y and X axes with only singleton other axes" in str(caught.value)
+        assert type(caught.value.__cause__) is ValueError
 
     def test_rejects_floating_point(self, tmp_path: Path) -> None:
         path = tmp_path / "sample_mask.tif"

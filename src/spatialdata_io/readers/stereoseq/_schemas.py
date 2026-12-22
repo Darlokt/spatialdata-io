@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from anndata import AnnData
 
 
-EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024
+CELL_COLUMNS = ("id", "offset", "geneCount", "expCount", "dnbCount", "area", "cellTypeID", "clusterID")
 ANALYSIS_CONTEXT = SourceIdentity("stereoseq", "analysis table")
 EXPRESSION_LAYERS = ("exon", "counts", "log1p")
 
@@ -77,7 +77,6 @@ class FeatureSchema:
 
     identity: str
     name: str | None
-    count: str
     columns: tuple[str, ...]
 
 
@@ -90,7 +89,7 @@ class AnalysisSchema:
     bin_size: int | None
     resolution: int | None
     sample_id: str | None
-    cell_ids: tuple[str, ...] | None
+    cell_ids: pd.Index | None
 
 
 def require_group(parent: h5py.Group, name: str) -> h5py.Group:
@@ -192,38 +191,39 @@ def feature_schema(dataset: h5py.Dataset, *, kind: Literal["square", "cell"]) ->
 
     columns: tuple[str, ...]
     if kind == "square":
-        count, columns = "count", ("offset", "count")
+        columns = ("offset", "count")
     else:
         alternatives = [name for name in ("cellCount", "cellcount") if name in names]
         if len(alternatives) != 1:
             message = f"{dataset.name}. Expected exactly one cellCount or cellcount field. Found {names!s}."
             raise ReaderFormatError(message)
-        count = alternatives[0]
-        columns = ("offset", count, "expCount", "maxMIDcount")
+        columns = ("offset", alternatives[0], "expCount", "maxMIDcount")
 
     for name in columns:
         integer_dtype(_field(dataset, name), f"{dataset.name}/{name}")
-    return FeatureSchema(identity, label, count, columns)
+    return FeatureSchema(identity, label, columns)
 
 
 def expression_schema(dataset: h5py.Dataset, *, kind: Literal["square", "cell"]) -> None:
     """Validate primitive expression fields without positional interpretation."""
     integer_dtype(_field(dataset, "count"), f"{dataset.name}/count")
     if kind == "square":
-        for name in ("x", "y"):
-            integer_dtype(_field(dataset, name), f"{dataset.name}/{name}", signed=True, widths=(4,))
+        _grid_fields(dataset)
     else:
         integer_dtype(_field(dataset, "geneID"), f"{dataset.name}/geneID", widths=(2, 4))
 
 
-def cell_schema(dataset: h5py.Dataset) -> tuple[str, ...]:
+def cell_schema(dataset: h5py.Dataset) -> None:
     """Validate the native cell IDs, positions, spans and annotations."""
-    columns = ("id", "offset", "geneCount", "expCount", "dnbCount", "area", "cellTypeID", "clusterID")
-    for name in columns:
+    for name in CELL_COLUMNS:
         integer_dtype(_field(dataset, name), f"{dataset.name}/{name}")
+    _grid_fields(dataset)
+
+
+def _grid_fields(dataset: h5py.Dataset) -> None:
+    """Square sites and cell centres use independently signed or unsigned 32-bit axes."""
     for name in ("x", "y"):
         integer_dtype(_field(dataset, name), f"{dataset.name}/{name}", signed=True, widths=(4,))
-    return columns
 
 
 def cell_type_names(group: h5py.Group) -> h5py.Dataset | None:
@@ -437,38 +437,29 @@ def _analysis_metadata(table: AnnData) -> tuple[Literal["bins", "cell_bins"] | N
     if bin_type is not None and (not isinstance(bin_type, str) or bin_type not in ("bins", "cell_bins")):
         message = f"uns/bin_type. Expected 'bins' or 'cell_bins'. Found {bin_type!r}."
         raise ReaderFormatError(message)
-    normalized_type: Literal["bins", "cell_bins"] | None = None
-    if bin_type == "bins":
-        normalized_type = "bins"
-    elif bin_type == "cell_bins":
-        normalized_type = "cell_bins"
-
     bin_size = _analysis_integer(metadata["bin_size"], "uns/bin_size") if "bin_size" in metadata else None
     resolution = _analysis_integer(metadata["resolution"], "uns/resolution") if "resolution" in metadata else None
-    return normalized_type, bin_size, resolution
+    return bin_type, bin_size, resolution
 
 
 def _analysis_sample(table: AnnData) -> str | None:
     """Read the native chip serial while preserving arbitrary sample labels."""
     metadata = cast("dict[str, object]", table.uns)
-    sample: str | None = None
-    if "sn" in metadata:
-        serials = metadata["sn"]
-        if not isinstance(serials, pd.DataFrame) or "sn" not in serials or len(serials) != 1:
-            message = f"uns/sn. Expected one native single-sample sn row. Found {serials!r}."
-            raise ReaderFormatError(message)
-        serial: object = serials["sn"].iloc[0]
-        if not isinstance(serial, str) or not serial:
-            message = f"uns/sn. Expected a nonempty sample identifier. Found {serial!r}."
-            raise ReaderFormatError(message)
-        sample = serial
-    # orig.ident is the converter's arbitrary sample_id label, not the chip serial.
-    return sample
+    if "sn" not in metadata:
+        # orig.ident is an arbitrary converter label and cannot establish the chip serial.
+        return None
+    serials = metadata["sn"]
+    if not isinstance(serials, pd.DataFrame) or "sn" not in serials or len(serials) != 1:
+        message = f"uns/sn. Expected one native single-sample sn row. Found {serials!r}."
+        raise ReaderFormatError(message)
+    serial: object = serials["sn"].iloc[0]
+    if not isinstance(serial, str) or not serial:
+        message = f"uns/sn. Expected a nonempty sample identifier. Found {serial!r}."
+        raise ReaderFormatError(message)
+    return serial
 
 
-def _analysis_identities(
-    obs: pd.DataFrame, coordinates: npt.NDArray[np.int64], *, cell: bool
-) -> tuple[str, ...] | None:
+def _analysis_identities(obs: pd.DataFrame, coordinates: npt.NDArray[np.int64], *, cell: bool) -> pd.Index | None:
     """Validate packed or explicitly reindexed observations and optional semantic IDs.
 
     Stereopy names an observation ``str((x << 32) | y)``; a reindexed table
@@ -493,14 +484,14 @@ def _analysis_identities(
             )
             raise ReaderFormatError(message)
 
-    cell_ids: tuple[str, ...] | None = None
+    cell_ids: pd.Index | None = None
     if cell and "id" in obs:
         ids = obs["id"].to_numpy()
         if ids.dtype.kind not in "iu" or np.any(ids < 0):
             message = f"obs/id. Expected nonnegative exact integer cell IDs. Found {ids.dtype!s}."
             raise ReaderFormatError(message)
-        cell_ids = tuple(ids.astype(str).tolist())
-        if len(set(cell_ids)) != len(cell_ids):
+        cell_ids = pd.Index(ids.astype(str))
+        if not cell_ids.is_unique:
             message = "obs/id. Expected unique source cell IDs. Found duplicate cell IDs."
             raise ReaderFormatError(message)
     return cell_ids

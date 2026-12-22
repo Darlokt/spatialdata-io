@@ -45,6 +45,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
 from spatialdata_io.readers.stereoseq import _schemas
+from spatialdata_io.readers.stereoseq._layout import population_stem
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -71,41 +72,34 @@ class AnalysisResult:
     source: AnalysisSource
     name: str
     population: Population
-    resolution: int
+    pitch_nm: int
+    matched_gef: bool
 
 
 def read_analyses(
     sources: tuple[AnalysisSource, ...],
     *,
     counts: Mapping[Population, SquareCounts | CellCounts],
-    resolution: int | None,
+    pitch_nm: int | None,
 ) -> tuple[tuple[AnalysisResult, ...], int | None]:
-    """Return analyses in output-name order with one common physical pitch.
-
-    Returns the analyses and the common pitch in nm, starting from the raw
-    products' ``resolution`` when known.
-    """
-    results: list[AnalysisResult] = []
-    names: set[str] = set()
+    """Return analyses in output-name order with one common physical pitch."""
+    results: dict[str, AnalysisResult] = {}
     for source in sources:
         analysis = read_analysis(source, counts=counts)
         with reading(_schemas.ANALYSIS_CONTEXT, source.file):
-            if resolution is not None and analysis.resolution != resolution:
+            if pitch_nm is not None and analysis.pitch_nm != pitch_nm:
                 message = (
-                    f"coordinate frame. Expected common grid pitch {resolution} nm. "
-                    f"Found analysis pitch {analysis.resolution} nm."
+                    f"coordinate frame. Expected common grid pitch {pitch_nm} nm. "
+                    f"Found analysis pitch {analysis.pitch_nm} nm."
                 )
                 raise ReaderFormatError(message)
-            resolution = analysis.resolution
-            if analysis.name in names:
-                message = (
-                    f"analysis. Expected distinct normalized analysis products. "
-                    f"Found duplicate analysis name {analysis.name!r}."
-                )
+            if analysis.name in results:
+                previous = results[analysis.name].source.file
+                message = f"Found duplicate analysis name {analysis.name!r}, already supplied by {previous}."
                 raise ReaderFormatError(message)
-        names.add(analysis.name)
-        results.append(analysis)
-    return tuple(sorted(results, key=lambda product: product.name)), resolution
+        pitch_nm = analysis.pitch_nm
+        results[analysis.name] = analysis
+    return tuple(results[name] for name in sorted(results)), pitch_nm
 
 
 def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareCounts | CellCounts]) -> AnalysisResult:
@@ -135,20 +129,20 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
 
         population = _population(source, schema)
         matching = counts.get(population)
-        physical_resolution = schema.resolution
-        identities = _analysis_keys(schema, population)
-
+        _match_sites(schema, population, matching)
+        pitch_nm = schema.resolution
         if matching is not None:
-            _match_counts(table, schema.coordinates, matching, source, identities)
-            if physical_resolution is not None and physical_resolution != matching.source.grid.resolution:
+            if np.any(matching.table.var_names.get_indexer(table.var_names) < 0):
+                message = f"analysis features. Found features absent from selected GEF {matching.source.file}."
+                raise ReaderFormatError(message)
+            pitch_nm = matching.source.grid.resolution
+            if schema.resolution is not None and schema.resolution != pitch_nm:
                 message = (
-                    f"physical pitch. Expected matching GEF pitch {matching.source.grid.resolution} nm. "
-                    f"Found {physical_resolution!s}."
+                    f"physical pitch. Expected {pitch_nm} nm from {matching.source.file}. Found {schema.resolution} nm."
                 )
                 raise ReaderFormatError(message)
-            physical_resolution = matching.source.grid.resolution
 
-        if physical_resolution is None:
+        if pitch_nm is None:
             message = (
                 "coordinate units. Expected native uns['resolution'] pitch in nm or matching GEF. "
                 "Found missing physical resolution."
@@ -156,8 +150,8 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
             raise ReaderFormatError(message)
 
         analysis_name = f"{population_stem(population)}_analysis"
-        if source.resolution is not None:
-            analysis_name = f"{analysis_name}_r{source.resolution}"
+        if source.clustering_resolution is not None:
+            analysis_name = f"{analysis_name}_r{source.clustering_resolution}"
 
         return AnalysisResult(
             table=table,
@@ -166,15 +160,9 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
             source=source,
             name=analysis_name,
             population=population,
-            resolution=physical_resolution,
+            pitch_nm=pitch_nm,
+            matched_gef=matching is not None,
         )
-
-
-def population_stem(population: Population) -> str:
-    """Spell a population consistently for raw and derived products."""
-    if isinstance(population, int):
-        return f"bin_{population}"
-    return "cell" if population == "cells" else "adjusted_cell"
 
 
 def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Population:
@@ -187,7 +175,7 @@ def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Popu
                 "Found missing historical square-bin identity."
             )
             raise ReaderFormatError(message)
-        population = schema.bin_size
+        return schema.bin_size
     if isinstance(population, int):
         if schema.bin_type == "cell_bins" or (schema.bin_size is not None and schema.bin_size != population):
             message = (
@@ -201,85 +189,44 @@ def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Popu
     return population
 
 
-def _analysis_keys(schema: _schemas.AnalysisSchema, population: Population) -> pd.MultiIndex | tuple[str, ...]:
-    """Choose unique analysis keys even when no corresponding GEF was requested.
+def _match_sites(
+    schema: _schemas.AnalysisSchema, population: Population, matching: SquareCounts | CellCounts | None
+) -> None:
+    """Require unique analysis sites and exactly one raw match per selected observation.
 
-    Square sites are identified by XY. Different cells can share a
-    centroid only when the analysis supplies unique semantic cell IDs.
-    In both cases the keys follow the original H5AD row order.
+    Distinct cell IDs can disambiguate coincident centres. Without IDs,
+    XY must be unique within the analysis even when no GEF is selected.
     """
     if schema.cell_ids is not None:
-        return schema.cell_ids
-
-    coordinates = _coordinate_index(schema.coordinates)
-    if coordinates.is_unique:
-        return coordinates
-
-    if isinstance(population, int):
-        message = "analysis coordinates. Expected one observation per square site. Found repeated square coordinates."
-        raise ReaderFormatError(message)
-    message = (
-        "analysis coordinates. Expected distinct semantic cell IDs for coincident centres. "
-        "Found repeated cell coordinates."
-    )
-    raise ReaderFormatError(message)
-
-
-def _match_counts(
-    table: AnnData,
-    analysis_xy: npt.NDArray[np.int64],
-    matching: SquareCounts | CellCounts,
-    source: AnalysisSource,
-    identities: pd.MultiIndex | tuple[str, ...],
-) -> None:
-    """Require feature and site membership, using cell IDs to disambiguate coincident centres.
-
-    An analysis can omit raw observations or reorder them. Compare XY
-    at the corresponding cell IDs when available. With coordinates alone,
-    reject ambiguity only at sites used in this analysis. No matching
-    operation changes either table.
-    """
-    coordinates = matching.coordinates
-    if isinstance(identities, tuple):
-        # Integer centroids may coincide. Explicit semantic cell IDs identify
-        # filtered cells independently; coordinates then verify that association.
-        positions = matching.table.obs_names.get_indexer(pd.Index(identities))
-        if np.any(positions < 0) or not np.array_equal(coordinates[positions], analysis_xy):
+        if matching is None:
+            return
+        positions = matching.table.obs_names.get_indexer(schema.cell_ids)
+        if np.any(positions < 0) or not np.array_equal(matching.coordinates[positions], schema.coordinates):
             message = (
                 f"analysis cell IDs/coordinates. Expected GEF cell-ID membership with exact coordinate agreement. "
-                f"Found mismatched cell IDs or coordinates among {len(identities)} observations."
+                f"Found mismatched cell IDs or coordinates against {matching.source.file}."
             )
             raise ReaderFormatError(message)
-    else:
-        raw_index = _coordinate_index(coordinates)
+        return
 
-        if isinstance(source.population, str) and not raw_index.is_unique:
-            # A filtered analysis may omit every ambiguous site. Only lookups
-            # that actually hit one of those sites require semantic IDs.
-            repeated = raw_index.duplicated(keep=False)
-            if identities.isin(raw_index[repeated]).any():
-                message = (
-                    "GEF coordinates. Expected one raw match per selected centre. "
-                    "Found ambiguous source centroids without semantic analysis cell IDs."
-                )
-                raise ReaderFormatError(message)
-            raw_index = raw_index[~repeated]
-
-        positions = raw_index.get_indexer(identities)
-        if np.any(positions < 0):
+    sites = pd.MultiIndex.from_arrays(tuple(schema.coordinates.T))
+    if not sites.is_unique:
+        if isinstance(population, int):
             message = (
-                "analysis coordinates. Expected exact source-coordinate membership. "
-                "Found coordinates absent from selected GEF."
+                "analysis coordinates. Expected one observation per square site. Found repeated square coordinates."
             )
-            raise ReaderFormatError(message)
-
-    if np.any(matching.table.var_names.get_indexer(table.var_names) < 0):
-        message = (
-            "analysis features. Expected source feature-identity membership. Found features absent from selected GEF."
-        )
+        else:
+            message = "analysis coordinates. Expected distinct cell IDs for repeated cell coordinates."
         raise ReaderFormatError(message)
 
-
-def _coordinate_index(coordinates: npt.NDArray[np.int64]) -> pd.MultiIndex:
-    """Index exact coordinate pairs without packing or converting them to floats."""
-    return pd.MultiIndex.from_arrays((coordinates[:, 0], coordinates[:, 1]))
+    if matching is None:
+        return
+    # get_indexer_for returns -1 for each miss and one entry per match.
+    # Only coincident centroids actually selected by the analysis expand the result.
+    positions = pd.MultiIndex.from_arrays(tuple(matching.coordinates.T)).get_indexer_for(sites)
+    if len(positions) > len(sites):
+        message = f"Found ambiguous source centroids in {matching.source.file} without analysis cell IDs."
+        raise ReaderFormatError(message)
+    if np.any(positions < 0):
+        message = f"analysis coordinates. Found coordinates absent from selected GEF {matching.source.file}."
+        raise ReaderFormatError(message)

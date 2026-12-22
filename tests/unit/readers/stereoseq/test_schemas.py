@@ -102,7 +102,7 @@ class TestFeatureSchema:
             dataset = handle.create_dataset("cellBin/gene", data=values)
             schema = _schemas.feature_schema(dataset, kind="cell")
 
-            assert schema.count == "cellcount"
+            assert schema.columns == ("offset", "cellcount", "expCount", "maxMIDcount")
 
 
 class TestIntegerDtype:
@@ -334,7 +334,8 @@ class TestValidateAnalysisTable:
         assert result.bin_type == "cell_bins"
         assert result.bin_size == 1
         assert result.resolution == 500
-        assert result.cell_ids == ("90", "7")
+        assert result.cell_ids is not None
+        assert result.cell_ids.tolist() == ["90", "7"]
         assert result.sample_id is None
         assert result.coordinates.dtype == np.int64
         np.testing.assert_array_equal(result.coordinates, [[20, 10], [9, 13]])

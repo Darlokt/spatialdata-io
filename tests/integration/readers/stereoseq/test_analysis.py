@@ -78,8 +78,10 @@ class TestStereoseqAnalysisResolution:
     def test_independent_analyses_require_distinct_keys_and_a_common_pitch(self, tmp_path: Path) -> None:
         first = write_analysis(tmp_path / "sample.cellbin_1E+3.h5ad")
         second = write_analysis(tmp_path / "sample.cellbin_1e3.h5ad")
-        with pytest.raises(ReaderFormatError, match="duplicate analysis"):
+        with pytest.raises(ReaderFormatError, match="duplicate analysis") as caught:
             stereoseq(tmp_path, elements=("analyses",), analysis_files=(first, second))
+        assert first.name in str(caught.value)
+        assert any(second.name in note for note in caught.value.__notes__)
         second = second.rename(tmp_path / "sample.cellbin_0.50.h5ad")
         table = ad.read_h5ad(second)
         table.uns["resolution"] = 715
@@ -154,7 +156,7 @@ class TestStereoseqAnalysisExpression:
     """Imported duplicates retain exact values and the declared numerical dtype."""
 
     def test_one_warning_per_imported_file_naming_its_slots(self, tmp_path: Path) -> None:
-        paths = [write_analysis(tmp_path / f"sample.cellbin_{resolution}.h5ad") for resolution in ("0.5", "0.6")]
+        paths = [write_analysis(tmp_path / f"sample.cellbin_{resolution}.h5ad") for resolution in ("0.6", "0.5")]
         for path in paths:
             source = ad.read_h5ad(path)
             expression = sparse.csr_array(
@@ -170,7 +172,7 @@ class TestStereoseqAnalysisExpression:
         for path in paths:
             assert any(path.name in message and "X" in message and "counts" in message for message in messages)
         assert {warning.filename for warning in reported} == {__file__}
-        assert len(result.tables) == 2
+        assert list(result.tables) == ["cell_analysis_r0_5_table", "cell_analysis_r0_6_table"]
         for table in result.tables.values():
             assert isinstance(table.X, sparse.csr_array)
             assert table.X.dtype == require_csr(table.layers["counts"]).dtype == np.dtype(np.float32)

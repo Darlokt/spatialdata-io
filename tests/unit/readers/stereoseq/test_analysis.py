@@ -155,7 +155,7 @@ class TestReadAnalysis:
         raw = _counts(tmp_path)
         result = read_analysis(_source(path), counts={"cells": raw})
         assert result.name == "cell_analysis_r0_50"
-        assert result.resolution == 500
+        assert result.pitch_nm == 500
         assert result.table.obs_names.tolist() == original.obs_names.tolist()
         assert result.table.var_names.tolist() == ["g_a", "g_z"]
         assert isinstance(result.table.X, csr_matrix)
@@ -173,7 +173,7 @@ class TestReadAnalysis:
         _analysis(path)
         result = read_analysis(_source(path, resolution=None), counts={})
         assert result.name == "cell_analysis"
-        assert result.resolution == 500
+        assert result.pitch_nm == 500
 
     def test_resolves_historical_square_population_from_native_metadata(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.spatial.cluster.h5ad"
@@ -199,7 +199,7 @@ class TestReadAnalysis:
         table = _analysis(path)
         del table.uns["resolution"]
         table.write_h5ad(path)
-        assert read_analysis(_source(path), counts={"cells": _counts(tmp_path)}).resolution == 500
+        assert read_analysis(_source(path), counts={"cells": _counts(tmp_path)}).pitch_nm == 500
 
     def test_reindexed_source_names_preserved(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_1.h5ad"
@@ -253,7 +253,7 @@ class TestReadAnalysis:
         elif case == "cell_as_square":
             source = AnalysisSource(ArtifactFile(path), 50, None, "sample")
         elif case == "square_as_cell":
-            table.uns.update(bin_type="bins", bin_size=50)
+            table.uns.update(bin_type="bins", bin_size=1)
         elif case == "untyped_cell_size":
             del table.uns["bin_type"]
             table.uns["bin_size"] = 50
@@ -301,7 +301,7 @@ class TestReadAnalysis:
         np.testing.assert_array_equal(uns["Spatialdata_io_positions_1"], [1, 2])
         assert (uns["bin_type"], uns["bin_size"], uns["resolution"]) == ("cell_bins", 1, 500)
         assert uns["sn"]["sn"].tolist() == ["sample"]
-        assert result.resolution == 500
+        assert result.pitch_nm == 500
 
     def test_valid_uns_keys_are_untouched_without_warning(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"

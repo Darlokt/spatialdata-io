@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, normalize_yx_plane
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -43,7 +43,6 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from dask.array import Array
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
@@ -57,17 +56,7 @@ def _read(source: ImageSource) -> TiffRaster:
     context = SourceIdentity("stereoseq", source.name)
     with reading(context, source.file):
         metadata = inspect_tiff(source.file)
-    with reading(context, metadata.path):
         return read_tiff(select_level(metadata, None, 0), identity=context)
-
-
-def _normalize(lazy: TiffRaster, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str) -> Array:
-    """Explain the required product dimensions when the TIFF axes cannot be normalized."""
-    try:
-        return normalize_raster_axes(lazy.data, axes, target_axes=target, add_missing=("c",) if "c" in target else ())
-    except ValueError as error:
-        message = f"Expected {expected}. Found {error!s}."
-        raise ReaderFormatError(message) from error
 
 
 def read_image(
@@ -79,12 +68,11 @@ def read_image(
     # Interleaved samples and scientific channels both become the channel axis.
     axes = tuple("c" if axis == "s" else axis for axis in declared)
     with reading(SourceIdentity("stereoseq", source.name), source.file):
-        data = _normalize(
-            lazy,
-            axes,
-            target=("c", "y", "x"),
-            expected="Y and X axes with at most one channel or samples axis and only singleton other axes",
-        )
+        try:
+            data = normalize_raster_axes(lazy.data, axes, target_axes=("c", "y", "x"), add_missing=("c",))
+        except ValueError as error:
+            message = f"Expected a single CYX image with only singleton extra axes. Found {error!s}."
+            raise ReaderFormatError(message) from error
 
     scale_factors = raster.image_scale_factors(data, element=f"Stereo-seq image {source.name!r}")
 
@@ -106,7 +94,7 @@ def read_mask(
     lazy = _read(source)
     # Masks have no channel semantics; a non-singleton C or S axis fails.
     with reading(SourceIdentity("stereoseq", source.name), source.file):
-        data = _normalize(lazy, lazy.axes, target=("y", "x"), expected="Y and X axes with only singleton other axes")
+        data = normalize_yx_plane(lazy)
         if data.dtype.kind not in "biu":
             message = f"Expected a boolean or integer mask. Found {data.dtype} pixels."
             raise ReaderFormatError(message)

@@ -24,11 +24,11 @@ import pandas as pd
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
+from spatialdata_io.readers.stereoseq._counts import read_records
 from spatialdata_io.readers.stereoseq._metadata import open_gef
-from spatialdata_io.readers.stereoseq._tables import arrow_column, count_table, feature_annotations
+from spatialdata_io.readers.stereoseq._tables import arrow_column, count_table, feature_annotations, finalize_counts
 
 if TYPE_CHECKING:
     import anndata as ad
@@ -78,41 +78,19 @@ def _read_expression(
     Unsorted indices are valid. Both sparse outputs keep the same axes
     and use a common precision based on their completed counts.
     """
-    # Sparse numerical consumers require native byte order. Assignment converts
-    # each bounded source slice directly into its final integer destination.
-    counts = np.empty(len(expression), dtype=expression.dtype["count"].newbyteorder("="))
     feature_indices = np.empty(len(expression), dtype=np.int64)
-    exon_values = None if exons is None else np.empty(len(expression), dtype=exons.dtype.newbyteorder("="))
-
-    record_bytes = expression.dtype.itemsize + (0 if exons is None else exons.dtype.itemsize)
-    records_per_slice = max(1, _schemas.EXPRESSION_BUFFER_BYTES // record_bytes)
-
-    for start in range(0, len(expression), records_per_slice):
-        stop = min(start + records_per_slice, len(expression))
-        block = expression[start:stop]
-        counts[start:stop] = block["count"]
-        feature_indices[start:stop] = block["geneID"]
-
-        if np.any(feature_indices[start:stop] >= feature_count):
-            message = f"{expression.name}. Expected indices below {feature_count}. Found out-of-range feature index."
-            raise ReaderFormatError(message)
-        if exons is not None and exon_values is not None:
-            exon_values[start:stop] = exons[start:stop]
+    counts, exon_values = read_records(expression, exons, geneID=feature_indices)
+    if feature_indices.max(initial=-1) >= feature_count:
+        message = f"{expression.name}. Expected indices below {feature_count}. Found out-of-range feature index."
+        raise ReaderFormatError(message)
 
     # Each layer owns index buffers before sorting: counts and exons may arrive
     # unsorted, and mutating a shared index would break the other layer's values.
-    exon_indices = None if exon_values is None else feature_indices.copy()
-    matrix = _canonical_native(counts, feature_indices, cell_indptr, feature_count)
     exon_matrix = None
-    if exon_values is not None and exon_indices is not None:
-        exon_matrix = csr_array((exon_values, exon_indices, cell_indptr.copy()), shape=matrix.shape)
-        exon_matrix.sort_indices()
-        exon_matrix = as_csr_array(exon_matrix)
-
-    completed = finalize_count_arrays(
-        (matrix,) if exon_matrix is None else (matrix, exon_matrix),
-    )
-    return completed[0], None if exon_matrix is None else completed[1]
+    if exon_values is not None:
+        exon_matrix = _canonical_native(exon_values, feature_indices.copy(), cell_indptr.copy(), feature_count)
+    matrix = _canonical_native(counts, feature_indices, cell_indptr, feature_count)
+    return finalize_counts(matrix, exon_matrix)
 
 
 def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
@@ -141,7 +119,7 @@ def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
 
     # Native IDs establish the observation order for both the table and contours.
     observations = pd.DataFrame(index=pd.Index([str(identity) for identity in ids]))
-    for name in source.columns:
+    for name in _schemas.CELL_COLUMNS:
         observations[name] = (
             pd.Categorical(cells[name].astype(cells.dtype[name].newbyteorder("="), copy=False))
             if name in {"cellTypeID", "clusterID"}

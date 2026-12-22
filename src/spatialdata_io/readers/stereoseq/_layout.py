@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_element_name
@@ -71,16 +71,15 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.stereoseq._metadata import image_pitch, inspect_cells, inspect_square, reconcile_counts
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.stereoseq._metadata import CellSource, SquareSource
 
-Element = Literal[
-    "bins",
-    "cells",
-    "adjusted_cells",
-    "analyses",
+CellRole = Literal["cells", "adjusted_cells"]
+CountRole = Literal["bins", CellRole]
+RasterRole = Literal[
     "registered_images",
     "cell_masks",
     "tissue_masks",
@@ -88,30 +87,34 @@ Element = Literal[
     "expression_image",
     "expression_tissue_mask",
 ]
+Element = Literal[CountRole, "analyses", RasterRole]
 type Family = Literal["compact_numbered", "numbered", "outs", "flat"]
-type CountRole = Literal["bins", "cells", "adjusted_cells"]
-type Population = int | Literal["cells", "adjusted_cells"]
+type Population = int | CellRole
 
 _LAYOUT = SourceIdentity("stereoseq", "dataset layout")
-_COUNT_ROLES: tuple[CountRole, ...] = ("bins", "cells", "adjusted_cells")
-_UNNAMED = {"expression_image", "expression_tissue_mask"}
-_SQUARE_DIRS: dict[Family, tuple[str, ...]] = {
-    "compact_numbered": ("02.count", "04.tissuecut"),
-    "numbered": ("03.count", "05.tissuecut"),
-    "outs": ("feature_expression",),
-    "flat": (),
+_COUNT_ROLES: tuple[CountRole, ...] = get_args(CountRole)
+_RASTERS: frozenset[RasterRole] = frozenset(get_args(RasterRole))
+_CELL_ROLES: tuple[CellRole, ...] = get_args(CellRole)
+_UNNAMED: dict[str, RasterRole] = {
+    "bin1_img.tif": "expression_image",
+    "bin1_img_tissue_cut.tif": "expression_tissue_mask",
 }
-_CELL_DIRS: dict[Family, tuple[str, ...]] = {
-    "compact_numbered": ("041.cellcut",),
-    "numbered": ("051.cellcut",),
-    "outs": ("feature_expression",),
-    "flat": (),
-}
-_IMAGE_DIRS: dict[Family, tuple[str, ...]] = {
-    "compact_numbered": ("03.register", "04.tissuecut"),
-    "numbered": ("04.register", "05.tissuecut"),
-    "outs": ("image",),
-    "flat": (),
+
+# The same rules select directories to list and products to accept in each.
+_DIRECTORIES: dict[Family, dict[str, frozenset[Element]]] = {
+    "compact_numbered": {
+        "02.count": frozenset({"bins"}),
+        "03.register": _RASTERS,
+        "04.tissuecut": frozenset[Element]({"bins", *_RASTERS}),
+        "041.cellcut": frozenset(_CELL_ROLES),
+    },
+    "numbered": {
+        "03.count": frozenset({"bins"}),
+        "04.register": _RASTERS,
+        "05.tissuecut": frozenset[Element]({"bins", *_RASTERS}),
+        "051.cellcut": frozenset[Element]({*_CELL_ROLES, "distance_masks"}),
+    },
+    "outs": {"feature_expression": frozenset(_COUNT_ROLES), "image": _RASTERS},
 }
 _SUFFIXES: tuple[tuple[str, CountRole], ...] = (
     (".adjusted.cellbin.gef", "adjusted_cells"),
@@ -120,10 +123,15 @@ _SUFFIXES: tuple[tuple[str, CountRole], ...] = (
     (".raw.gef", "bins"),
     (".gef", "bins"),
 )
-_IMAGE_SUFFIXES: tuple[tuple[str, Element, str], ...] = (
+_IMAGE_SUFFIXES: tuple[tuple[str, RasterRole, str], ...] = (
     ("_regist.tif", "registered_images", "registered_image"),
     ("_tissue_cut.tif", "tissue_masks", "tissue_mask"),
     ("_mask.tif", "cell_masks", "cell_mask"),
+)
+_HISTORICAL_ANALYSES: tuple[tuple[str, CellRole | None], ...] = (
+    (".adjusted.cell.cluster.h5ad", "adjusted_cells"),
+    (".cell.cluster.h5ad", "cells"),
+    (".spatial.cluster.h5ad", None),
 )
 _DECIMAL = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 _BIN_ANALYSIS = re.compile(
@@ -149,22 +157,23 @@ class RasterName:
 
     path: Path
     serial: str | None
-    role: Element
+    role: RasterRole
     key: str
+    stain: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class AnalysisSource:
     """Hold filename evidence; historical names may omit bin or clustering resolution.
 
-    ``resolution`` is the filename's clustering resolution as an element-name
+    ``clustering_resolution`` is the filename's clustering resolution as an element-name
     fragment: ``.`` becomes ``_``, ``+`` is dropped and ``E`` is lowercased
     (``0.50`` gives ``0_50``, ``1E+3`` gives ``1e3``).
     """
 
     file: ArtifactFile
     population: Population | None
-    resolution: str | None
+    clustering_resolution: str | None
     sample_id: str
 
 
@@ -191,47 +200,46 @@ class StereoseqLayout:
     version: str | None
 
 
+def population_stem(population: Population) -> str:
+    """Spell a population consistently for raw and derived products."""
+    if isinstance(population, int):
+        return f"bin_{population}"
+    return "cell" if population == "cells" else "adjusted_cell"
+
+
 def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:
     """Parse exact documented filename forms, retaining unknown historical facts."""
     name = logical.name
-    if re.search(r"\.protein\.(?:bin\d+_|cellbin_|(?:adjusted\.)?(?:cell|spatial)\.cluster\.)", name):
-        message = "Expected a transcriptomic H5AD. Found protein analysis."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, logical)
-        raise failure
+    population: Population | None
+    resolution = None
+    with reading(_LAYOUT, logical):
+        if match := _BIN_ANALYSIS.fullmatch(name):
+            sample = match["sample"]
+            population = int(match["bin"])
+        elif match := _CELL_ANALYSIS.fullmatch(name):
+            sample = match["sample"]
+            population = "adjusted_cells" if match["adjusted"] else "cells"
+        else:
+            for suffix, role in _HISTORICAL_ANALYSES:
+                if name.endswith(suffix) and name != suffix:
+                    population = role
+                    sample = name.removesuffix(suffix)
+                    break
+            else:
+                message = f"Expected a documented square/cell clustering H5AD filename. Found {name!r}."
+                raise ReaderFormatError(message)
+
+        if sample.endswith(".protein"):
+            message = "Expected a transcriptomic H5AD. Found protein analysis."
+            raise ReaderFormatError(message)
+        if match:
+            resolution = match["resolution"].replace(".", "_").replace("+", "").lower()
+
     with reading(SourceIdentity("stereoseq", "analysis")):
-        file = root.caller_file(logical)
-
-    match = _BIN_ANALYSIS.fullmatch(name)
-    if match:
-        return AnalysisSource(file, int(match["bin"]), _resolution_name(match["resolution"]), match["sample"])
-
-    match = _CELL_ANALYSIS.fullmatch(name)
-    if match:
-        population: Literal["cells", "adjusted_cells"] = "adjusted_cells" if match["adjusted"] else "cells"
-        return AnalysisSource(file, population, _resolution_name(match["resolution"]), match["sample"])
-
-    historical: tuple[tuple[str, Literal["cells", "adjusted_cells"] | None], ...] = (
-        (".adjusted.cell.cluster.h5ad", "adjusted_cells"),
-        (".cell.cluster.h5ad", "cells"),
-        (".spatial.cluster.h5ad", None),
-    )
-    for suffix, historical_population in historical:
-        if name.endswith(suffix) and name != suffix:
-            return AnalysisSource(file, historical_population, None, name.removesuffix(suffix))
-
-    message = f"Expected a documented square/cell clustering H5AD filename. Found analysis filename {name!r}."
-    failure = ReaderFormatError(message)
-    add_source_note(failure, _LAYOUT, file)
-    raise failure
+        return AnalysisSource(root.caller_file(logical), population, resolution, sample)
 
 
-def _resolution_name(value: str) -> str:
-    """Turn the regex-validated filename resolution into an element-name fragment."""
-    return value.replace(".", "_").replace("+", "").lower()
-
-
-def _count_name(path: Path, *, dataset_id: str | None = None, explicit: bool = False) -> CountName | None:
+def _count_name(path: Path, *, dataset_id: str | None = None) -> CountName | None:
     """Keep dotted serials intact unless a qualified export is explicitly requested."""
     for suffix, role in _SUFFIXES:
         if not path.name.endswith(suffix):
@@ -239,13 +247,11 @@ def _count_name(path: Path, *, dataset_id: str | None = None, explicit: bool = F
         serial = path.name.removesuffix(suffix)
         if not serial or serial.endswith(".protein"):
             return None
-        if explicit and suffix == ".gef" and dataset_id and serial.startswith(dataset_id + "."):
+        if suffix == ".gef" and dataset_id and serial.startswith(dataset_id + "."):
             qualifier = serial[len(dataset_id) + 1 :]
             if not re.fullmatch(r"[^.]+(?:\.raw)?\.label|[^.]+", qualifier):
                 message = f"Expected a stain or region[.raw].label qualifier. Found {qualifier}."
-                failure = ReaderFormatError(message)
-                add_source_note(failure, _LAYOUT, path)
-                raise failure
+                raise ReaderFormatError(message)
             return CountName(path, dataset_id, role, qualified=True)
         return CountName(path, serial, role)
     return None
@@ -253,10 +259,8 @@ def _count_name(path: Path, *, dataset_id: str | None = None, explicit: bool = F
 
 def _raster_name(path: Path, family: Family) -> RasterName | None:
     """Split the one stain token at the documented end of a named TIFF."""
-    if path.name == "bin1_img.tif":
-        return RasterName(path, None, "expression_image", "expression_image")
-    if path.name == "bin1_img_tissue_cut.tif":
-        return RasterName(path, None, "expression_tissue_mask", "expression_tissue_mask")
+    if unnamed := _UNNAMED.get(path.name):
+        return RasterName(path, None, unnamed, unnamed)
     if match := _DISTANCE_MASK.fullmatch(path.name):
         stem, role, key = match["stem"], "distance_masks", f"distance_mask_{match['distance']}"
     else:
@@ -273,105 +277,97 @@ def _raster_name(path: Path, family: Family) -> RasterName | None:
         stain, serial = stem.split("_", 1)
     else:
         serial, stain = stem.rsplit("_", 1)
-    return RasterName(path, serial, role, f"{stain}_{key}")
+    return RasterName(path, serial, role, key, stain)
 
 
-def _directories(family: Family, counts: set[CountRole], images: set[Element]) -> set[str]:
-    """Restrict structural discovery to locations serving this selection."""
-    names = set(_SQUARE_DIRS[family] if "bins" in counts else ())
-    if counts.intersection({"cells", "adjusted_cells"}) or (family == "numbered" and "distance_masks" in images):
-        names.update(_CELL_DIRS[family])
-    if images:
-        names.update(_IMAGE_DIRS[family])
-    return names
-
-
-def _inventory(
-    root: DatasetRoot, counts: set[CountRole], images: set[Element]
-) -> tuple[list[CountName], list[RasterName]]:
-    """List each participating directory once. Do not follow unselected entries.
-
-    Consider the directories required by the selection when identifying
-    the layout family. Reject competing layouts before collecting any
-    product names. Explicit paths alone can bypass directory discovery.
-    """
-    if not counts and not images:
-        return [], []
+def _producer_files(root: DatasetRoot, needed: set[Element]) -> Iterator[tuple[Path, Family, frozenset[Element]]]:
+    """List each participating producer once, preserving logical names through aliases."""
+    if not needed:
+        return
 
     entries = {p.name: p for p in list_directory(root.path)}
-
-    families: tuple[Family, ...] = ("compact_numbered", "numbered", "outs")
-    relevant = [f for f in families if entries.keys() & _directories(f, counts, images)]
+    directories = {
+        family: {name for name, products in rules.items() if not needed.isdisjoint(products)}
+        for family, rules in _DIRECTORIES.items()
+    }
+    relevant = [family for family, names in directories.items() if names & entries.keys()]
     if "outs" in entries:
         relevant.append("outs")
-    with reading(_LAYOUT, root.path):
-        if len(relevant) > 1:
-            message = f"Expected one SAW layout family. Found conflicting families {relevant}."
-            raise ReaderFormatError(message)
-        family: Family = relevant[0] if relevant else "flat"
-        if "outs" in entries:
-            base = root.directory("outs")
-            entries = {p.name: p for p in list_directory(base)}
+    if len(relevant) > 1:
+        message = f"Expected one SAW layout family. Found conflicting families {relevant}."
+        raise ReaderFormatError(message)
+    family: Family = relevant[0] if relevant else "flat"
+    if "outs" in entries:
+        entries = {p.name: p for p in list_directory(root.directory("outs"))}
 
-        files: list[Path] = []
-        if family == "flat":
-            files.extend(entries.values())
-        for name in sorted(entries.keys() & _directories(family, counts, images)):
-            directory = root.directory(entries[name])
-            # The producer directory name identifies the population even through an alias.
-            files.extend(entries[name] / p.name for p in list_directory(directory))
-    return _candidates(files, family)
+    if family == "flat":
+        allowed = frozenset[Element](get_args(Element))
+        for path in entries.values():
+            yield path, family, allowed
+        return
 
-
-def _candidates(files: list[Path], family: Family) -> tuple[list[CountName], list[RasterName]]:
-    """Match count and raster names only in directories used by their layout family."""
-    counts = []
-    images = []
-    for path in files:
-        if name := _count_name(path):
-            allowed = _SQUARE_DIRS if name.role == "bins" else _CELL_DIRS
-            if family == "flat" or path.parent.name in allowed[family]:
-                counts.append(name)
-        elif (image := _raster_name(path, family)) and (
-            family == "flat"
-            or path.parent.name in _IMAGE_DIRS[family]
-            or (family == "numbered" and path.parent.name == "051.cellcut" and image.role == "distance_masks")
-        ):
-            images.append(image)
-    return counts, images
+    for name in sorted(directories[family] & entries.keys()):
+        entry = entries[name]
+        for path in list_directory(root.directory(entry)):
+            yield entry / path.name, family, _DIRECTORIES[family][name]
 
 
-def _images(
-    root: DatasetRoot, names: list[RasterName], roles: set[Element], serial: str | None
-) -> tuple[ImageSource, ...]:
+def _chip_sources(
+    root: DatasetRoot, explicit: set[str], missing: set[CountRole], images: set[RasterRole], *, calibrate: bool
+) -> tuple[str | None, dict[CountRole, list[Path]], list[RasterName]]:
+    """Identify the chip before resolving the selected names or inspecting any payload."""
+    needed = set[Element](missing)
+    needed.update(images)
+    if calibrate or not images.isdisjoint(_UNNAMED.values()):
+        needed.update(_COUNT_ROLES)
+
+    local: set[str] = set()
+    candidates: list[CountName] = []
+    rasters: list[RasterName] = []
+    for path, family, allowed in _producer_files(root, needed):
+        if (count := _count_name(path)) and count.role in allowed:
+            local.add(count.serial)
+            # Raw and flat GEFs identify local chips but require explicit paths for counts.
+            if family != "flat" and not path.name.endswith(".raw.gef"):
+                candidates.append(count)
+        elif (image := _raster_name(path, family)) and image.role in allowed:
+            if image.serial is not None:
+                local.add(image.serial)
+            if image.role in images:
+                rasters.append(image)
+
+    inferred = {c.serial for c in candidates if c.role in missing}
+    serial = _owner(explicit, inferred, rasters, local)
+    paths: dict[CountRole, list[Path]] = {}
+    for count in candidates:
+        if count.serial == serial:
+            paths.setdefault(count.role, []).append(count.path)
+    return serial, paths, [r for r in rasters if r.serial in (None, serial)]
+
+
+def _images(root: DatasetRoot, names: list[RasterName], required: set[RasterRole]) -> tuple[ImageSource, ...]:
     """Choose one deterministic key per stain, role and expansion distance."""
     selected: dict[str, ImageSource] = {}
-    found: set[Element] = set()
     for name in names:
-        if name.role not in roles or (name.serial is not None and name.serial != serial):
-            continue
-        if name.role == "distance_masks" and name.key.startswith("distance_mask_"):
-            message = "Expected a stain and positive distance. Found distance mask without stain."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, name.path)
-            raise failure
-        key = sanitize_element_name(name.key, source="stereoseq: the image name from its file name", parameter=None)
-        if key.lower() in selected:
-            message = f"Expected one image per stain/role/distance. Found duplicate image {key!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, name.path)
-            raise failure
+        with reading(_LAYOUT, name.path):
+            if name.serial == "" or name.stain == "" or (name.role == "distance_masks" and name.stain is None):
+                message = "Expected a chip serial and a nonempty stain for stained images and distance masks."
+                raise ReaderFormatError(message)
+            raw = f"{name.stain}_{name.key}" if name.stain else name.key
+            key = sanitize_element_name(raw, source="stereoseq: the image name from its file name", parameter=None)
+            if key.lower() in selected:
+                previous = selected[key.lower()].file
+                message = f"Found duplicate image {key!r}, already supplied by {previous}."
+                raise ReaderFormatError(message)
         with reading(SourceIdentity("stereoseq", name.role)):
             file = root.file(name.path)
         selected[key.lower()] = ImageSource(
             file, key, "image" if name.role in ("registered_images", "expression_image") else "labels"
         )
-        found.add(name.role)
-    if missing := roles - found:
-        message = f"Expected every selected raster product. Found missing image products {sorted(missing)}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, root.path)
-        raise failure
+    with reading(_LAYOUT, root.path):
+        if missing := required.difference(r.role for r in names):
+            message = f"Expected every selected raster product. Found missing image products {sorted(missing)}."
+            raise ReaderFormatError(message)
     return tuple(sorted(selected.values(), key=lambda item: item.name))
 
 
@@ -393,28 +389,23 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
     """Require each explicit GEF filename to identify the requested population."""
     result = {}
     for role, path in files.items():
-        name = _count_name(path, dataset_id=dataset_id, explicit=True)
-        if name is None or name.role != role:
-            message = f"Expected a transcriptomic {role} GEF with matching population suffix. Found {path.name}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, path)
-            raise failure
+        with reading(_LAYOUT, path):
+            name = _count_name(path, dataset_id=dataset_id)
+            if name is None or name.role != role:
+                message = f"Expected a transcriptomic {role} GEF with matching population suffix. Found {path.name}."
+                raise ReaderFormatError(message)
         result[role] = name
     return result
 
 
-def _companion_pitch(root: DatasetRoot, names: list[CountName], serial: str) -> int | None:
-    """Check the pitch of matching non-raw GEFs in producer directories using metadata alone."""
+def _companion_pitch(root: DatasetRoot, paths: dict[CountRole, list[Path]], serial: str) -> int | None:
+    """Check all matching companion pitches using metadata alone."""
     pitch = None
-    context = SourceIdentity("stereoseq", "image calibration")
     for role in _COUNT_ROLES:
-        paths = [
-            n.path for n in names if n.role == role and n.serial == serial and not n.path.name.endswith(".raw.gef")
-        ]
-        if not paths:
+        if role not in paths:
             continue
-        with reading(context):
-            file = root.unique_file(paths)
+        with reading(SourceIdentity("stereoseq", "image calibration")):
+            file = root.unique_file(paths[role])
         value = image_pitch(file, dataset_id=serial, cell=role != "bins")
         if pitch is not None and value != pitch:
             message = f"Expected common grid pitch {pitch} nm. Found conflicting pitch {value} nm."
@@ -425,11 +416,34 @@ def _companion_pitch(root: DatasetRoot, names: list[CountName], serial: str) -> 
     return pitch
 
 
+def _owner(explicit: set[str], inferred: set[str], rasters: list[RasterName], local: set[str]) -> str | None:
+    """Prefer explicit chip evidence, then selected counts, then named rasters.
+
+    An unnamed raster needs independent local evidence to share a chip frame.
+    It may remain anonymous in a raster-only export.
+    """
+    if len(explicit) > 1:
+        message = f"Expected one chip for all selected inputs. Found serial disagreement {sorted(explicit)}."
+        raise ReaderFormatError(message)
+    ids = explicit or inferred or {r.serial for r in rasters if r.serial is not None}
+    if any(r.serial is None for r in rasters):
+        if len(local) > 1 or (ids and local != ids):
+            message = (
+                f"Expected one independently established local chip. "
+                f"Found unnamed expression raster with local chips {sorted(local)}."
+            )
+            raise ReaderFormatError(message)
+        ids = local
+    if len(ids) > 1:
+        message = f"Expected dataset_id when more than one sample is present. Found samples {sorted(ids)}."
+        raise ReaderFormatError(message)
+    return next(iter(ids), None)
+
+
 def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     path: str | Path,
     *,
-    elements: frozenset[Element],
-    discover_all: bool = False,
+    elements: frozenset[Element] | Literal["all"],
     dataset_id: str | None,
     bins: tuple[int, ...] | Literal["all"],
     overrides: dict[CountRole, Path],
@@ -446,39 +460,33 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     """
     with reading(SourceIdentity("stereoseq", "dataset root")):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    roles = {r for r in _COUNT_ROLES if r in elements}
-    images = set(elements).difference((*_COUNT_ROLES, "analyses"))
     analyses = tuple(_analysis_source(root, p) for p in analysis_files)
     supplied = _overrides(overrides, dataset_id)
-    missing = roles.difference(supplied)
-
-    calibrate = bool(images) and not roles and not analyses
-    unnamed = bool(images & _UNNAMED)
-    counts, rasters = _inventory(root, set(_COUNT_ROLES) if calibrate or unnamed else missing, images)
-
-    # Flat and raw GEFs may identify the chip but need an override to supply counts.
-    candidates = [c for c in counts if c.path.parent != root.path and not c.path.name.endswith(".raw.gef")]
-    if discover_all:
-        images.intersection_update(r.role for r in rasters)
-        missing.intersection_update(c.role for c in candidates)
-
     explicit = {a.sample_id for a in analyses} | {c.serial for c in supplied.values()}
     if dataset_id is not None:
         explicit.add(dataset_id)
-    serial = _owner(root, explicit, counts=counts, missing=missing, rasters=rasters, images=images)
 
-    if discover_all:
-        roles = set(supplied) | {c.role for c in candidates if c.serial == serial}
-        images.intersection_update(r.role for r in rasters if r.serial is None or r.serial == serial)
-        if not (roles or images or analyses):
+    roles = {role for role in _COUNT_ROLES if elements == "all" or role in elements}
+    images = {role for role in _RASTERS if elements == "all" or role in elements}
+    missing = roles.difference(supplied)
+    with reading(_LAYOUT, root.path):
+        serial, paths, rasters = _chip_sources(
+            root, explicit, missing, images, calibrate=bool(images) and not roles and not analyses
+        )
+
+    targets: dict[CountRole, ArtifactFile] = {}
+    for role in _COUNT_ROLES:
+        with reading(SourceIdentity("stereoseq", role)):
+            if role in supplied:
+                targets[role] = root.caller_file(supplied[role].path)
+            elif role in missing and (elements != "all" or role in paths):
+                targets[role] = root.unique_file(paths.get(role, []))
+
+    selected = _images(root, rasters, set() if elements == "all" else images)
+    if not (targets or selected or analyses):
+        with reading(_LAYOUT, root.path):
             message = "Expected a supported chip product or an explicit source. Found no available elements."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, root.path)
-            raise failure
-        calibrate = bool(images) and not roles and not analyses
-
-    targets = _count_files(root, roles, supplied, counts, serial)
-    selected = _images(root, rasters, images, serial)
+            raise ReaderFormatError(message)
     _distinct((*targets.values(), *(a.file for a in analyses), *(r.file for r in selected)))
 
     square = None
@@ -488,82 +496,12 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
         )
     cells = tuple(
         inspect_cells(targets[role], role, dataset_id=serial, borders=borders)
-        for role in _COUNT_ROLES
-        if role != "bins" and role in targets
+        for role in _CELL_ROLES
+        if role in targets
     )
 
     pitch, version = reconcile_counts(cells if square is None else (square, *cells))
-    if calibrate and serial is not None:
-        pitch = _companion_pitch(root, [c for c in counts if c.path.parent != root.path], serial)
+    if selected and not targets and not analyses and serial is not None:
+        pitch = _companion_pitch(root, paths, serial)
 
     return StereoseqLayout(root, serial, square, cells, analyses, selected, pitch, version)
-
-
-def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
-    root: DatasetRoot,
-    ids: set[str],
-    *,
-    counts: list[CountName],
-    missing: set[CountRole],
-    rasters: list[RasterName],
-    images: set[Element],
-) -> str | None:
-    """Require independent local chip evidence before assigning an unnamed raster to a chip.
-
-    Prefer an explicit serial or one inferred from the requested GEFs.
-    Named rasters can supply a missing serial. An unnamed raster cannot
-    resolve a choice between multiple local chips, even with an explicit
-    serial. It may remain anonymous in a raster-only export.
-    """
-    with reading(_LAYOUT, root.path):
-        if len(ids) > 1:
-            message = f"Expected one chip for all selected inputs. Found serial disagreement {sorted(ids)}."
-            raise ReaderFormatError(message)
-        if not ids:
-            ids = {c.serial for c in counts if c.role in missing and not c.path.name.endswith(".raw.gef")}
-        if not ids:
-            ids = {r.serial for r in rasters if r.role in images and r.serial is not None}
-
-        if images & _UNNAMED:
-            local = {c.serial for c in counts} | {r.serial for r in rasters if r.serial is not None}
-            if len(local) > 1 or (ids and local != ids):
-                message = (
-                    f"Expected one independently established local chip. "
-                    f"Found unnamed expression raster with local chips {sorted(local)}."
-                )
-                raise ReaderFormatError(message)
-            ids = local
-        if len(ids) > 1:
-            message = f"Expected dataset_id when more than one sample is present. Found samples {sorted(ids)}."
-            raise ReaderFormatError(message)
-    return next(iter(ids), None)
-
-
-def _count_files(
-    root: DatasetRoot,
-    roles: set[CountRole],
-    supplied: dict[CountRole, CountName],
-    counts: list[CountName],
-    serial: str | None,
-) -> dict[CountRole, ArtifactFile]:
-    """Resolve explicit sources first and exclude flat and raw GEFs from automatic selection."""
-    targets = {}
-    for role in _COUNT_ROLES:
-        if role not in roles:
-            continue
-        context = SourceIdentity("stereoseq", role)
-        if role in supplied:
-            with reading(context):
-                targets[role] = root.caller_file(supplied[role].path)
-        else:
-            paths = [
-                c.path
-                for c in counts
-                if c.role == role
-                and c.serial == serial
-                and c.path.parent != root.path
-                and not c.path.name.endswith(".raw.gef")
-            ]
-            with reading(context):
-                targets[role] = root.unique_file(paths)
-    return targets
