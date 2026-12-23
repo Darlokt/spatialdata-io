@@ -13,7 +13,7 @@ from shapely.geometry import box
 from spatialdata import read_zarr
 from spatialdata.transformations import Identity, Scale, get_transformation
 
-from spatialdata_io import generic_to_zarr
+from spatialdata_io import __version__, generic_to_zarr
 from spatialdata_io._cli import cli
 from tests.integration.readers.generic._fixtures import write_geojson, write_markers, write_series
 
@@ -92,9 +92,7 @@ def test_staged_conversion_matches_python(tmp_path: Path, runner: CliRunner, mon
         result = read_zarr(work / store)
         assert set(result.images) == {"image"}
         assert set(result.shapes) == {"regions"}
-        assert result.attrs["spatialdata_io_reader"] == "generic"
-        assert result.attrs["spatialdata_io_software_version"]
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs == {"spatialdata_io_reader": "generic", "spatialdata_io_software_version": __version__}
         raster = result.images["image"]
         assert raster.dims == ("c", "y", "x")
         assert raster.dtype == values.dtype

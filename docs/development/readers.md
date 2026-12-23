@@ -124,6 +124,29 @@ other modalities choose a precise name such as `morphology_focus`. For
 repeated products document a deterministic discriminator, for example
 `square_008um` and `square_008um_table`.
 
+### Choose where metadata belongs
+
+Give each fact one owner. For example, an image transform maps pixels into
+a coordinate system. Reader metadata can explain which calibration or
+registration produced that mapping. A table can store positions independently
+of the target its rows annotate.
+
+| Fact | Owner |
+| --- | --- |
+| Reader, package version and known dataset format version | [Shared provenance](implementation/contracts.md#read-metadata-and-attach-provenance) in `sdata.attrs` |
+| Sample, library and run identities, selected source declarations and run summaries | Dataset metadata in `sdata.attrs` |
+| Calibration shared by several products | Acquisition metadata for the corresponding source grid |
+| Processing decisions and diagnostics for one product | Metadata associated with its final element key, including any prefix |
+| Current grid, ordered channel labels and spatial mappings | Native axis coordinates and SpatialData transformations |
+| Cell, feature or event annotations | `obs`, `var`, points or shapes columns aligned to the corresponding rows |
+| Stored positions and their interpretation | Table `obsm` and `uns["spatialdata_io_positions"]` |
+| Table targets and instance IDs | Table `uns["spatialdata_attrs"]` and the referenced `obs` columns |
+
+Keep table-specific reports with the table. For example, [Curio](../readers/curio.md#output)
+records the sample ID on the dataset and the optional analysis reports in
+the bead table's `uns`. Document which fields depend on selection and which
+remain available [when the table is saved separately](../user-guide/spatialdata/saving.md#inspect-import-metadata).
+
 ## Implement one path from layout to result
 
 Start with `_reader.py` and `_layout.py` in the reader package. Split out

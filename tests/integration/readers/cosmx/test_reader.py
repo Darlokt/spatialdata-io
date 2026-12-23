@@ -603,7 +603,7 @@ class TestCosmx:
         restored = read_zarr(output)
         assert not restored.tables
         assert restored.points["transcripts"].compute().empty
-        assert restored.attrs["cosmx"]["transcript_targets"] == list(fixture.features)
+        assert restored.attrs["cosmx"] == {"file_prefix": "Run_1", "transcript_targets": list(fixture.features)}
 
     def test_reserved_dask_category_is_rejected_without_a_scan(self, tmp_path: Path) -> None:
         write_cosmx_dataset(tmp_path, rasters=False)

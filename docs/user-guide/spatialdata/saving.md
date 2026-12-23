@@ -34,6 +34,30 @@ Compare the keys, shapes and coordinate systems with the **Output** section
 of your [reader guide](../../readers/index.md). The summary does not read every
 pixel. For images or labels, inspect a [small window at native resolution](rasters.md#select-the-base-array).
 
+## Inspect import metadata
+
+The CLI writes one Zarr store containing the dataset attributes and any
+selected tables. To identify the reader, package version and source format,
+[inspect the stored attributes](../troubleshooting.md#check-a-saved-result).
+An absent `spatialdata_io_format_version` means the reader did not establish
+a dataset format version.
+
+Other fields depend on the reader and your selection. For example, after a
+[Curio conversion](../../readers/curio.md#output), `stored.attrs["curio"]["sample_id"]`
+identifies the sample. With analysis enabled, the bead table also contains
+the metrics report in `stored.tables["table"].uns["curio_metrics"]`.
+[Saving just that AnnData table](legacy_anndata.md#use-or-save-a-reader-table)
+keeps the report and the table's position descriptions. The dataset
+attributes and spot circles stay in the SpatialData store.
+
+An absent field can mean its source was outside the selection. Treat a
+reported zero or `False` as a value. Reader metadata describes the original
+import. Appending with the Generic converter preserves that provenance.
+After subsetting, renaming or combining datasets, records can still refer
+to the original elements or disappear. Check the current element keys,
+[transformations](coordinates.md) and [table links](tables.md) before
+relying on those records.
+
 ## Check raster units in other tools
 
 When opening a store outside SpatialData, verify the reader's coordinate
@@ -64,4 +88,3 @@ that identify the target and its individual cells.
 
 For another format, use its table key and [check what the rows represent](tables.md).
 Some tables are unlinked and some conversions contain no table at all.
-To check the reader and software versions, [inspect the stored attributes](../troubleshooting.md#check-a-saved-result).

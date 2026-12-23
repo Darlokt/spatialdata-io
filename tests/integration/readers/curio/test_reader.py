@@ -29,6 +29,28 @@ if TYPE_CHECKING:
     from tests.integration._docstrings import RunDocstring
 
 
+def _check_positions(table: ad.AnnData) -> None:
+    assert set(table.obsm) == {"spatial_pixels", "spatial", "X_pca"}
+    np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[-9253.7, 14319.3], [-10400, 1860], [20, -2]])
+    physical = numeric_array(table.obsm["spatial"])
+    assert physical.dtype == np.float64
+    np.testing.assert_allclose(
+        physical, [[-5987.1439, 9264.5871], [-6728.8, 1203.42], [12.94, -1.294]], rtol=0, atol=2e-12
+    )
+    positions = table.uns["spatialdata_io_positions"]
+    assert positions["schema_version"] == 1
+    coords = positions["coordinates"]
+    assert set(coords) == {"spatial", "spatial_pixels"}
+    for description in coords.values():
+        assert list(description["axes"]) == ["x", "y"]
+        assert description["position"] == "source bead reference position"
+    assert coords["spatial"]["frame"] == "global"
+    assert coords["spatial"]["units"] == "micrometer"
+    assert "0.647" in coords["spatial"]["calibration"]["global"]
+    assert coords["spatial_pixels"]["units"] == "pixel"
+    assert coords["spatial_pixels"]["frame"] == "seeker_pixels"
+
+
 def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
     assert table.obs_names.name == "bead_id"
     assert table.obs_names.tolist() == table.obs["bead_id"].tolist() == ["002", "NA", "001"]
@@ -47,20 +69,7 @@ def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
     np.testing.assert_array_equal(table.X.data, [1, 2, 3, 4, 5])
     np.testing.assert_array_equal(table.X.indices, [0, 2, 1, 0, 3])
     np.testing.assert_array_equal(table.X.indptr, [0, 2, 3, 5])
-    assert set(table.obsm) == {"spatial_pixels", "spatial", "X_pca"}
-    np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[-9253.7, 14319.3], [-10400, 1860], [20, -2]])
-    physical = numeric_array(table.obsm["spatial"])
-    assert physical.dtype == np.float64
-    np.testing.assert_allclose(
-        physical, [[-5987.1439, 9264.5871], [-6728.8, 1203.42], [12.94, -1.294]], rtol=0, atol=2e-12
-    )
-    coords = table.uns["spatialdata_io_positions"]["coordinates"]
-    assert list(coords["spatial"]["axes"]) == ["x", "y"]
-    assert coords["spatial"]["frame"] == "global"
-    assert coords["spatial"]["units"] == "micrometer"
-    assert "0.647" in coords["spatial"]["calibration"]["global"]
-    assert coords["spatial_pixels"]["units"] == "pixel"
-    assert coords["spatial_pixels"]["frame"] == "seeker_pixels"
+    _check_positions(table)
 
     if not analysis:
         assert "cluster" not in table.obs
@@ -99,8 +108,7 @@ def _check_result(result: SpatialData, *, analysis: bool) -> None:
     np.testing.assert_array_equal(
         np.column_stack((circles.geometry.x, circles.geometry.y)), table.obsm["spatial_pixels"]
     )
-    transform = get_transformation(circles, "global")
-    assert transform == Scale([0.647, 0.647], axes=("x", "y"))
+    assert get_transformation(circles, get_all=True) == {"global": Scale([0.647, 0.647], axes=("x", "y"))}
     np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
     assert result.attrs == {
         "curio": {"sample_id": "sample"},
@@ -137,18 +145,19 @@ def test_named_index_and_reports_persist(tmp_path: Path, storage: str) -> None:
     assert isinstance(table.X, sparse.csr_array)
     _check_result(result, analysis=True)
     target = tmp_path / storage
-    if storage == "h5ad":
-        table.write_h5ad(target)
-        restored = ad.read_h5ad(target)
-    elif storage == "anndata_zarr":
-        table.write_zarr(target)
-        restored = ad.read_zarr(target)
-    else:
+    if storage == "spatialdata_zarr":
         result.write(target)
         opened = SpatialData.read(target)
         _check_result(opened, analysis=True)
         restored = opened.tables["table"]
-    _check_table(restored, analysis=True)
+    else:
+        if storage == "h5ad":
+            table.write_h5ad(target)
+            restored = ad.read_h5ad(target)
+        else:
+            table.write_zarr(target)
+            restored = ad.read_zarr(target)
+        _check_table(restored, analysis=True)
     for actual in (table, restored):
         assert_equal(actual.raw, original.raw, exact=True)
         for slot in ("layers", "obsp", "varp", "varm"):

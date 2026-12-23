@@ -181,7 +181,34 @@ after assembly. This records `spatialdata_io_reader`,
 Pass `None` for an unknown format version. Keep producer releases and sample
 IDs in reader-specific metadata. Select publishable fields explicitly.
 Exclude commands, paths, credentials and checksums requiring full reads.
-Document how unknown summary fields are handled. [Xenium metadata](../../readers/xenium.md#metadata)
+Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#metadata).
+
+Build [reader metadata](../readers.md#choose-where-metadata-belongs) from
+the validated inputs and calculations already used for the selected products.
+Keep each producer and release with the source that declares them. A file
+schema version alone cannot establish the dataset format. Keep source
+declarations separate from reader choices and fit diagnostics. Reuse the
+typed inputs for calibration and linkage without reading back published JSON.
+
+- Use string keys, lists and finite JSON values. Omit absent sections.
+  Preserve zero, false and valid empty strings. Use `null` where a missing
+  measurement must retain its place in a sequence.
+- Preserve text identifiers exactly. For numeric identifier domains wider
+  than the exact integer range of binary64, validate and sort numerically,
+  then publish the whole field as decimal strings in JSON.
+- Reference only emitted element keys. Identify a calibration-only source
+  by its role. Associate a whole product with an acquisition only when the
+  relationship is established and the acquisition record exists.
+- Keep sampling evidence with its source grid. Name a single frame and its
+  units only for an unambiguous mapping. Pooled tables can identify frames
+  per row. Align channel annotations with the final C coordinates and
+  distinguish original measurements from display names.
+
+Compare the [reopened CLI store](../../user-guide/spatialdata/saving.md#reopen-the-store)
+with an equivalent Python selection. Check generated attributes, channel
+order, target frames per element and each declared position array and frame
+column. AnnData can reopen a list of axis names as an array with the same
+values. Check scientific expectations independently against the fixture.
 
 ## Element and annotation names
 

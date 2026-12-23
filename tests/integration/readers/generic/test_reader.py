@@ -480,6 +480,28 @@ class TestPolygons:
 
 
 class TestPersistence:
+    def test_append_preserves_existing_reader_provenance(self, tmp_path: Path) -> None:
+        regions = write_geojson(tmp_path / "regions.geojson", [box(2, 5, 7, 9)])
+        output = tmp_path / "sample.zarr"
+        host = SpatialData(
+            shapes={"regions": geojson(regions, coordinate_system="slide")},
+            attrs={
+                "spatialdata_io_reader": "original",
+                "spatialdata_io_software_version": "1.2.3",
+                "spatialdata_io_format_version": "4",
+                "original": {"sample_id": "007"},
+            },
+        )
+        host.write(output)
+        path = tmp_path / "markers.ome.tif"
+        write_markers(path)
+        generic_to_zarr(path, output=output, append=True, coordinate_system="slide", data_axes="cyx")
+
+        reopened = read_zarr(output)
+        assert reopened.attrs == host.attrs
+        assert list(reopened.images) == ["image"]
+        assert list(reopened.shapes) == ["regions"]
+
     def test_round_trips_exact_pixels_without_stdout(
         self,
         tmp_path: Path,

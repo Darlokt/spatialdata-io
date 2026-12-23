@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from tests.integration._docstrings import RunDocstring
 
 
+pytest.register_assert_rewrite("tests.integration._elements")
+
+
 @pytest.fixture
 def run_docstring(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
