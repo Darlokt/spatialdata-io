@@ -18,6 +18,7 @@ from spatialdata_io import steinbock
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object, numeric_array
+from tests.integration._coordinates import before_and_after, check_grid
 from tests.integration._elements import check_all_products
 from tests.integration._guides import run_guide
 from tests.integration.readers.steinbock._fixtures import write_project
@@ -240,12 +241,14 @@ def test_renamed_sources_and_mixed_calibration(tmp_path: Path) -> None:
     assert a.obs["spatial_pixel_frame"].tolist() == ["regionprops_a_pixels", "regionprops_a_b"] * 2
     assert "spatial_frame" not in a.obs
     assert set(a.obsm) == {"spatial_pixels"}
-    frames = get_transformation(result.images["fullres_image_a_b"], get_all=True)
-    assert isinstance(frames, dict)
-    assert set(frames) == {"um_a_b"}
-    frames = get_transformation(result.images["fullres_image_a_pixels"], get_all=True)
-    assert isinstance(frames, dict)
-    assert set(frames) == {"pixels_a_pixels"}
+    for data in before_and_after(result, tmp_path / "mixed.zarr"):
+        for raster in (data.images["fullres_image_a_b"], data.labels["cell_labels_a_b"]):
+            assert set(get_transformation(raster, get_all=True)) == {"um_a_b"}
+            check_grid(raster, "um_a_b", first=(0.25, 1.25), spacing=(0.5, 2.5))
+        for raster in (data.images["fullres_image_a_pixels"], data.labels["cell_labels_a_pixels"]):
+            assert set(get_transformation(raster, get_all=True)) == {"pixels_a_pixels"}
+            check_grid(raster, "pixels_a_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        assert set(data.tables["table"].obsm) == {"spatial_pixels"}
 
 
 @pytest.mark.parametrize(
@@ -557,7 +560,11 @@ def test_all_available_products(tmp_path: Path) -> None:
     root.mkdir()
     write_project(root)
     expected = steinbock(root, elements=("table", "cell_labels", "fullres_image"))
-    check_all_products("steinbock", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("steinbock", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        for name, first, pitch in (("a", (0.25, 1.25), (0.5, 2.5)), ("b", (0.5, 1.5), (1, 3))):
+            for raster in (result.images[f"fullres_image_{name}"], result.labels[f"cell_labels_{name}"]):
+                check_grid(raster, f"um_{name}", first=first, spacing=pitch)
 
 
 def test_all_complete_families(tmp_path: Path) -> None:

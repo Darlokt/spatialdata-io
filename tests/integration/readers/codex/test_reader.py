@@ -21,6 +21,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, numeric_array
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
@@ -271,9 +272,10 @@ class TestCodexNativeLayouts:
 
         registration = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
         explicit = codex(tmp_path, pixel_size_um=0.4, image_to_table=registration, scale_factors=())
-        transform = get_transformation(explicit.images["reg001_fullres_image"], to_coordinate_system="global")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.8, 0.8, 1]))
+        for data in before_and_after(result, tmp_path / "montage.zarr"):
+            check_grid(data.images["reg001_fullres_image"], "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        for data in before_and_after(explicit, tmp_path / "aligned.zarr"):
+            check_grid(data.images["reg001_fullres_image"], "global", first=(0.4, 0.4), spacing=(0.8, 0.8))
 
     def test_uploader_uses_sidecar_and_accepts_one_image(self, tmp_path: Path) -> None:
         path, _ = write_uploader_montage(tmp_path, "reg002")
@@ -436,15 +438,13 @@ class TestCodexNativeLayouts:
         assert json_object(separate.attrs, "akoya")["experiment_version"] == version
         assert json_object(separate.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
         assert separate.attrs["spatialdata_io_format_version"] == "5"
-        transform = get_transformation(separate.images["reg001_fullres_image"], to_coordinate_system="image_um")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+        for data in before_and_after(separate, tmp_path / "separate.zarr"):
+            check_grid(data.images["reg001_fullres_image"], "image_um", first=(0.25, 0.25), spacing=(0.5, 0.5))
 
         affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
         aligned = codex(tmp_path, pixel_size_um=0.25, image_to_table=affine)
-        transform = get_transformation(aligned.images["reg001_fullres_image"], to_coordinate_system="global")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+        for data in before_and_after(aligned, tmp_path / "registered.zarr"):
+            check_grid(data.images["reg001_fullres_image"], "global", first=(0.25, 0.25), spacing=(0.5, 0.5))
 
     def test_selected_native_table_verifies_declared_region(self, tmp_path: Path) -> None:
         write_processor_markers(tmp_path, "reg001")
@@ -460,16 +460,16 @@ class TestCodexNativeLayouts:
         assert list(result.tables) == ["reg002_table", "reg001_table"]
         assert list(result.shapes) == ["reg002_cell_circles", "reg001_cell_circles"]
         assert not result.images
-        for region in ("reg001", "reg002"):
-            frame = f"{region}_table_um"
-            element = result.shapes[f"{region}_cell_circles"]
-            transform = get_transformation(element, to_coordinate_system=frame)
-            assert isinstance(transform, BaseTransformation)
-            np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.4, 1]))
-            table = result.tables[f"{region}_table"]
-            assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == frame
-            positions = numeric_array(table.obsm["spatial"])
-            np.testing.assert_allclose(positions, [[8, 0.6], [1, 12], [5.2, 3.2]])
+        for data in before_and_after(result, tmp_path / "tables.zarr"):
+            for region in ("reg001", "reg002"):
+                frame = f"{region}_table_um"
+                element = data.shapes[f"{region}_cell_circles"]
+                xy = np.column_stack((element.geometry.x, element.geometry.y))
+                expected = [[8, 0.6], [1, 12], [5.2, 3.2]]
+                check_mapping(get_transformation(element, frame), xy, expected)
+                table = data.tables[f"{region}_table"]
+                assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == frame
+                np.testing.assert_allclose(numeric_array(table.obsm["spatial"]), expected)
 
 
 def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:

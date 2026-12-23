@@ -14,7 +14,7 @@ import tifffile
 from cloudpickle import dumps, loads
 from spatialdata import read_zarr
 from spatialdata.models import get_channel_names
-from spatialdata.transformations import Affine, Identity, Scale, Sequence, Translation, get_transformation
+from spatialdata.transformations import Affine, Identity, Scale, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io import phenocycler
@@ -22,6 +22,7 @@ from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from tests._assertions import json_object, json_records
+from tests.integration._coordinates import before_and_after, check_grid
 from tests.integration._elements import check_all_products
 from tests.integration.readers.phenocycler._fixtures import (
     CIM_PROFILE,
@@ -181,14 +182,18 @@ class TestPhenocycler:
         write_qptiff(second, stage_position=(1.02, 2.01), resolution=(40000, 40000))
         result = phenocycler(tmp_path, regions=["B_Scan1", "A_Scan1"])
         assert list(result.images) == ["region_001_fullres_image", "region_002_fullres_image"]
-        transform = get_transformation(result.images["region_002_fullres_image"], "global")
-        assert isinstance(transform, Sequence)
-        scale, offset = transform.transformations
-        assert scale == Scale([0.25, 0.25], axes=("x", "y"))
-        assert isinstance(offset, Translation)
-        np.testing.assert_allclose(offset.translation, [10200, 20100])
+        # Centimetre stage positions anchor the outer corners of the two scans.
+        for data in before_and_after(result, tmp_path / "slide.zarr"):
+            check_grid(
+                data.images["region_001_fullres_image"], "global", first=(10000.25, 20000.25), spacing=(0.5, 0.5)
+            )
+            check_grid(
+                data.images["region_002_fullres_image"], "global", first=(10200.125, 20100.125), spacing=(0.25, 0.25)
+            )
         subset = phenocycler(tmp_path, regions=["B_Scan1"])
-        assert get_transformation(subset.images["region_002_fullres_image"], "global") == transform
+        check_grid(
+            subset.images["region_002_fullres_image"], "global", first=(10200.125, 20100.125), spacing=(0.25, 0.25)
+        )
         with pytest.raises(ReaderFormatError, match="incomplete pair"):
             phenocycler(tmp_path, elements=["companion_image"])
         with pytest.raises(ValueError, match="explicit"):
@@ -201,7 +206,9 @@ class TestPhenocycler:
         assert isinstance(preferred, DataArray)
         np.testing.assert_array_equal(ordinary.data.compute(), normal, strict=True)
         np.testing.assert_array_equal(preferred.data.compute(), high, strict=True)
-        assert get_transformation(preferred, get_all=True) == get_transformation(ordinary, get_all=True)
+        for data in before_and_after(pair, tmp_path / "paired.zarr"):
+            for image in data.images.values():
+                check_grid(image, "global", first=(10000.25, 20000.25), spacing=(0.5, 0.5))
         product = phenocycler(tmp_path, elements=["companion_image"], regions=["A_Scan1"])
         assert list(product.images) == ["region_001_companion_image"]
         assert list(json_object(product.attrs, "akoya", "regions", "A_Scan1", "products")) == ["companion_image"]
@@ -212,12 +219,13 @@ class TestPhenocycler:
             tmp_path / "B.qptiff", slide_id="B", resolution_unit="INCH", resolution=(96.0, 96.0), stage_position=(1, 2)
         )
         data = phenocycler(tmp_path)
-        assert get_transformation(data.images["region_001_fullres_image"], get_all=True) == {
-            "region_001_um": Scale([0.5, 0.5], axes=("x", "y"))
-        }
-        assert get_transformation(data.images["region_002_fullres_image"], get_all=True) == {
-            "region_002_pixels": Identity()
-        }
+        for result in before_and_after(data, tmp_path / "independent.zarr"):
+            calibrated = result.images["region_001_fullres_image"]
+            pixels = result.images["region_002_fullres_image"]
+            assert set(get_transformation(calibrated, get_all=True)) == {"region_001_um"}
+            assert set(get_transformation(pixels, get_all=True)) == {"region_002_pixels"}
+            check_grid(calibrated, "region_001_um", first=(0.25, 0.25), spacing=(0.5, 0.5))
+            check_grid(pixels, "region_002_pixels", first=(0.5, 0.5), spacing=(1, 1))
         with pytest.warns(UserWarning, match="phenocycler.*QPTIFF spacing.*image_pixels"):
             single = phenocycler(tmp_path, regions=["B"])
         assert get_transformation(single.images["region_002_fullres_image"], get_all=True) == {
@@ -453,9 +461,8 @@ class TestPhenocycler:
                 "products": {"instance_labels": {"key": key, "labels_to_image": affine.matrix.tolist()}},
             }
         }
-        transform = get_transformation(stored.labels[key], "global")
-        assert not isinstance(transform, dict)
-        np.testing.assert_allclose(transform.to_affine_matrix(xy, xy) @ [5.5, 9.5, 1.0], [10018.5, 20006.5, 1.0])
+        for result in (data, stored):
+            check_grid(result.labels[key], "global", first=(10023.5, 20015.5), spacing=(-1, -1))
 
     @pytest.mark.cli
     def test_cli_rejects_blank_mask_before_discovery(self, tmp_path: Path, runner: CliRunner) -> None:

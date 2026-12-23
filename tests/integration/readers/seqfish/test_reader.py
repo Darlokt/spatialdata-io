@@ -17,7 +17,7 @@ from numpy.testing import assert_array_equal
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Identity, Scale, get_transformation
+from spatialdata.transformations import Identity, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io import seqfish
@@ -26,6 +26,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS, Element
 from tests._assertions import json_object
+from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.seqfish._fixtures import invalidate_first_cell, write_dataset
 
@@ -34,10 +35,37 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
+    from spatialdata import SpatialData
 
     from tests.integration._docstrings import RunDocstring
 
 _ALL: tuple[Element, ...] = (*DEFAULT_ELEMENTS, "cell_circles")
+
+
+def _check_roi(data: SpatialData, name: str, frame: str, index: int) -> None:
+    # DAPI declares 500 nm per column and 0.25 µm per row. GeoJSON uses integer pixel centres.
+    for raster in (data.images[f"dapi_image_{name}"], data.labels[f"cell_labels_{name}"]):
+        check_grid(raster, frame, first=(0, 0), spacing=(0.5, 0.25))
+    boundaries = data.shapes[f"cell_boundaries_{name}"]
+    corners = np.asarray(boundaries.geometry.loc[9].bounds).reshape(2, 2)
+    assert_array_equal(corners, [[2, 1], [4, 3]])
+    check_mapping(get_transformation(boundaries, to_coordinate_system=frame), corners, [[1, 0.25], [2, 0.75]])
+    table = data.tables[f"table_{name}"]
+    assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == frame
+    assert_array_equal(table.obsm["spatial"], [[1.5, 0.5], [4.5, 1.25]])
+    points = data.points[f"transcripts_{name}"]
+    events = points.compute()
+    assert events["cell"].tolist() == [9] * (3 + index) + [2 + index] * 5 + [0]
+    xy = events[["x", "y"]].to_numpy()
+    check_mapping(
+        get_transformation(points, to_coordinate_system=frame), xy[[0, -2, -1]], [[0.9, 0.5], [4.5, 1.25], [0, 0]]
+    )
+    labels = data.labels[f"cell_labels_{name}"]
+    inverse = get_transformation(labels, to_coordinate_system=frame).inverse()
+    matrix = inverse.to_affine_matrix(("x", "y"), ("x", "y"))
+    x, y = np.floor(xy @ matrix[:2, :2].T + matrix[:2, 2]).astype(np.intp).T
+    assert_array_equal(labels.data.compute()[y, x], events["cell"])
+    assert events["name"].cat.categories.tolist() == table.var_names.tolist() == ["GeneB", "GeneA", "Zero"]
 
 
 class TestSeqfish:
@@ -51,13 +79,17 @@ class TestSeqfish:
         assert "spatialdata_io_format_version" not in result.attrs
         assert list(result.tables) == ["table_Roi_1", "table_global"]
         assert list(result.shapes) == ["cell_boundaries_Roi_1", "cell_boundaries_global"]
+        store = tmp_path / "regions.zarr"
+        result.write(store)
+        stored = read_zarr(store)
         for n, name in enumerate(("global", "Roi_1")):
             frame = f"roi_{name}"
             table = result.tables[f"table_{name}"]
             image = result.images[f"dapi_image_{name}"]
             labels = result.labels[f"cell_labels_{name}"]
             shapes = result.shapes[f"cell_boundaries_{name}"]
-            points = result.points[f"transcripts_{name}"]
+            for data in (result, stored):
+                _check_roi(data, name, frame, n)
             assert isinstance(image, DataArray)
             assert isinstance(labels, DataArray)
             assert image.dims == ("c", "y", "x")
@@ -67,23 +99,6 @@ class TestSeqfish:
             assert image.dtype == labels.dtype == np.dtype(np.uint16)
             assert get_table_keys(table) == (f"cell_labels_{name}", "region", "instance_id")
             assert table.obs["instance_id"].tolist() == shapes.index.tolist() == [9, 2 + n]
-            assert_array_equal(table.obsm["spatial"], [[1.5, 0.5], [4.5, 1.25]])
-            assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == frame
-            assert get_transformation(shapes, to_coordinate_system=frame) == Scale([0.25, 0.5], axes=("y", "x"))
-            assert get_transformation(points, to_coordinate_system=frame) == Identity()
-            assert get_transformation(image, to_coordinate_system=frame) == get_transformation(
-                labels, to_coordinate_system=frame
-            )
-            transform = get_transformation(labels, to_coordinate_system=frame)
-            assert not isinstance(transform, dict)
-            matrix = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
-            assert_array_equal(matrix, [[0.5, 0, -0.25], [0, 0.25, -0.125], [0, 0, 1]])
-            events = points.compute()
-            xy = np.column_stack([events["x"], events["y"], np.ones(len(events))])
-            x, y = np.floor(np.linalg.solve(matrix, xy.T)[:2]).astype(np.intp)
-            assert_array_equal(labels.data.compute()[y, x], events["cell"])
-            assert events["cell"].tolist() == [9] * (3 + n) + [2 + n] * 5 + [0]
-            assert events["name"].cat.categories.tolist() == table.var_names.tolist() == ["GeneB", "GeneA", "Zero"]
             assert isinstance(table.X, sparse.csr_array)
             assert_array_equal(table.X.data, [3 + n, 5])
             assert_array_equal(table.X.indices, [0, 1])
@@ -398,7 +413,9 @@ def test_all_available_products(tmp_path: Path) -> None:
     expected = seqfish(
         root, elements=("table", "cell_labels", "dapi_image", "cell_boundaries", "cell_circles", "transcripts")
     )
-    check_all_products("seqfish", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("seqfish", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        _check_roi(result, "Roi1", "global", 0)
 
 
 def test_all_per_roi(tmp_path: Path) -> None:

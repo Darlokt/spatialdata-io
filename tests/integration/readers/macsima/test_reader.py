@@ -14,12 +14,12 @@ import pandas as pd
 import pytest
 from spatialdata import read_zarr
 from spatialdata.models import get_channel_names
-from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io import macsima
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object, json_records
+from tests.integration._coordinates import before_and_after, check_grid, check_pixels
 from tests.integration._elements import check_all_products
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
@@ -45,11 +45,7 @@ if TYPE_CHECKING:
 
 
 def _landmark(result: SpatialData, key: str, frame: str = "global") -> None:
-    image = full_resolution(result.images[key])
-    scale = get_transformation(image, to_coordinate_system=frame)
-    assert isinstance(scale, Scale)
-    matrix = scale.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
-    np.testing.assert_allclose(matrix @ [image.x[4].item(), image.y[2].item(), 1], [0.765, 0.425, 1])
+    check_grid(result.images[key], frame, first=(0.085, 0.085), spacing=(0.17, 0.17))
 
 
 @pytest.mark.parametrize("profile", ["MICS", "ScanType"])
@@ -173,6 +169,14 @@ def test_padded_products_round_trip(tmp_path: Path, runner: CliRunner) -> None:
             ChannelSpec("DAPI", 1, "PE", shape=(10, 14), offset=(-2, -1), extra_annotations={"ScanType": "NewType"}),
         ],
     )
+    # The cycle 2 stain starts five rows lower when cycle 1 participates in the bounding box.
+    for cycles, row, y_um in (([2], 2, 0.425), ([1, 2], 7, 1.275)):
+        selected = macsima(root, elements=("fullres_image",), cycles=cycles)
+        for data in before_and_after(selected, tmp_path / f"cycles-{len(cycles)}.zarr"):
+            _landmark(data, "fullres_image")
+            image = full_resolution(data.images["fullres_image"])
+            assert image.data[-1, row, 4].compute() == planes[0][2, 4]
+            check_pixels(image, "global", [[4, row]], [[0.765, y_um]])
     with pytest.warns(UserWarning, match="zero-padding|NewType") as warnings:
         invoked = runner.invoke(cli, ["macsima", "-i", str(root), "-o", str(output), "--elements", "all"])
     assert invoked.exit_code == 0, invoked.output
@@ -184,9 +188,9 @@ def test_padded_products_round_trip(tmp_path: Path, runner: CliRunner) -> None:
     expected[0, :10, 3:] = planes[1]
     expected[1, 5:, :12] = planes[0]
     products = json_object(restored.attrs, "macsima", "regions", "region_001", "products")
-    for key, data in (("fullres_image", expected), ("nuclei_image", expected[1:])):
+    for key, pixels in (("fullres_image", expected), ("nuclei_image", expected[1:])):
         _landmark(restored, key)
-        np.testing.assert_array_equal(full_resolution(restored.images[key]).data.compute(), data, strict=True)
+        np.testing.assert_array_equal(full_resolution(restored.images[key]).data.compute(), pixels, strict=True)
     full = json_records(json_object(products, "fullres_image")["channels"])
     assert [c["padding_yx"] for c in full] == [[[0, 4], [3, 0]], [[5, 0], [0, 5]]]
     assert full[0]["unrecognized_image_type"] == "NewType"
@@ -202,6 +206,7 @@ def test_table_only_has_no_image_graph(tmp_path: Path, mocker: MockerFixture) ->
     result = macsima(tmp_path, elements=["nuclei_channel_table"], nuclei_marker="CD3")
     assert list(result.tables) == ["nuclei_channel_table"]
     assert not result.images
+    assert not result.coordinate_systems
     assert result.tables["nuclei_channel_table"].var_names.tolist() == ["CD3"]
     read.assert_not_called()
 
@@ -267,8 +272,9 @@ def test_independent_regions_and_releases(tmp_path: Path) -> None:
     result = macsima(tmp_path, layout="multiple_regions", regions=regions)
     assert regions == ["b", "a"]
     assert set(result.coordinate_systems) == {"region_001", "region_002"}
-    for frame in result.coordinate_systems:
-        _landmark(result, f"{frame}_fullres_image", frame)
+    for data in before_and_after(result, tmp_path / "regions.zarr"):
+        for frame in ("region_001", "region_002"):
+            _landmark(data, f"{frame}_fullres_image", frame)
     assert "spatialdata_io_format_version" not in result.attrs
     assert json_object(result.attrs, "macsima", "regions", "region_001")["format_versions"] == []
     second = json_object(result.attrs, "macsima", "regions", "region_002")
@@ -377,6 +383,7 @@ def test_table_only_conversion(tmp_path: Path, runner: CliRunner) -> None:
     assert invoked.exit_code == 0, invoked.output
     result = read_zarr(output)
     assert not result.images
+    assert not result.coordinate_systems
     assert list(result.tables) == ["channel_table"]
     assert result.tables["channel_table"].var_names.tolist() == ["CD3"]
     region = json_object(result.attrs, "macsima", "regions", "region_001")

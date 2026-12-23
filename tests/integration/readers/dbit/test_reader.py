@@ -26,6 +26,7 @@ from spatialdata_io import __version__, dbit
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
+from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.dbit._fixtures import IDS, write_layout
 
@@ -64,6 +65,8 @@ def test_source_order_and_annotations(tmp_path: Path) -> None:
         assert squares.index.tolist() == IDS
         assert squares.index.name == "spot_id"
         np.testing.assert_array_equal(squares.centroid.get_coordinates(), [[0.5, 1.5], [1.5, 0.5]])
+        # B selects the column and A the row. The 1/8 inset changes only the edges.
+        np.testing.assert_array_equal(squares.bounds, [[0.125, 1.125, 0.875, 1.875], [1.125, 0.125, 1.875, 0.875]])
         assert get_transformation(squares, get_all=True) == {"dbit_table_grid": Identity()}
     for table in (result.tables["table"], stored.tables["table"], ad.read_h5ad(tmp_path / "out.h5ad")):
         _check_table(table, source)
@@ -322,17 +325,16 @@ class TestDbitImages:
                 assert meta["image_alignment"] == "grid_extent"
                 image = data.images["tissue_image"]
                 assert isinstance(image, DataTree)
-                assert get_transformation(image, get_all=True) == {frame: Identity()}
+                assert set(get_transformation(image, get_all=True)) == {frame}
+                check_grid(image, frame, first=(0.5, 0.5), spacing=(1, 1))
                 native = next(iter(image["scale0"].data_vars.values()))
                 np.testing.assert_array_equal(
                     native.data.compute(), np.full((4, height, width), marker, dtype=np.uint16), strict=True
                 )
                 squares = data.shapes["spot_squares"]
                 transform = get_transformation(squares, to_coordinate_system=frame)
-                assert transform == Scale([width / 2, height / 2], axes=("x", "y"))
-                assert isinstance(transform, Scale)
-                matrix = transform.to_affine_matrix(("x", "y"), ("x", "y"))
-                np.testing.assert_array_equal(matrix @ [0.5, 1.5, 1], [*landmark, 1])
+                xy = squares.centroid.get_coordinates().to_numpy()
+                check_mapping(transform, xy, [landmark, [width * 0.75, height * 0.25]])
             image_only = dbit(
                 tmp_path,
                 elements=["tissue_image"],
@@ -353,10 +355,14 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
     path.write_bytes(imagecodecs.png_encode(np.arange(height * 10, dtype=np.uint8).reshape(height, 10)))
     default = dbit(tmp_path, dataset_id="_")
     both = dbit(tmp_path, dataset_id="_", elements=["tissue_image", "spots"])
-    for data in (default, both):
+    store = tmp_path / "independent.zarr"
+    both.write(store)
+    for data in (default, both, sd.read_zarr(store)):
         assert set(data.coordinate_systems) == {"dbit___grid", "dbit___image_pixels"}
         assert get_transformation(data.shapes["spot_squares"], get_all=True) == {"dbit___grid": Identity()}
-        assert get_transformation(data.images["tissue_image"], get_all=True) == {"dbit___image_pixels": Identity()}
+        image = data.images["tissue_image"]
+        assert set(get_transformation(image, get_all=True)) == {"dbit___image_pixels"}
+        check_grid(image, "dbit___image_pixels", first=(0.5, 0.5), spacing=(1, 1))
         assert json_object(data.attrs, "dbit")["image_alignment"] == "unregistered"
         assert data.tables["table"].obs_names.tolist() == IDS
     path.rename(tmp_path / "pixels")

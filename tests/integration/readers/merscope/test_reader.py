@@ -23,6 +23,7 @@ from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import Identity, get_transformation
+from xarray import DataArray
 
 from spatialdata_io import __version__
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
@@ -31,6 +32,7 @@ from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.merscope import merscope
 from tests._assertions import json_object
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping, check_pixels
 from tests.integration._elements import check_all_products
 from tests.integration.readers.merscope._fixtures import MerscopeFixture, write_merscope_dataset
 
@@ -42,7 +44,6 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from dask.dataframe import DataFrame
     from pytest_mock import MockerFixture
-    from spatialdata.transformations import BaseTransformation
 
     from tests.integration._docstrings import RunDocstring
 
@@ -134,11 +135,7 @@ class TestProfiles:
         np.testing.assert_array_equal(boundaries.geometry.area.to_numpy(), [19, 4, 4])
         points = result.points["transcripts"]
         for element in (boundaries, points):
-            transform = cast("BaseTransformation", get_transformation(element, to_coordinate_system="global"))
-            np.testing.assert_array_equal(
-                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
-                np.eye(3),
-            )
+            check_mapping(get_transformation(element, "global"), [[2, 2], [10, 1], [21, 1]], [[2, 2], [10, 1], [21, 1]])
         materialized = points.compute()
         assert materialized["gene"].tolist() == ["GeneB", "GeneA", "Blank-1", "ZeroGene"]
         assert materialized["gene"].cat.categories.tolist() == ["GeneB", "Blank-1", "GeneA", "ZeroGene"]
@@ -328,8 +325,10 @@ class TestCoordinates:
         (fixture.root / "images" / "micron_to_mosaic_pixel_transform.csv").unlink()
         with pytest.warns(UserWarning, match="merscope.*micron_to_mosaic_pixel_transform.*mosaic_pixels"):
             result = merscope(fixture.root)
-        for image in result.images.values():
-            assert get_transformation(image, get_all=True) == {"mosaic_pixels": Identity()}
+        for data in before_and_after(result, tmp_path / "uncalibrated.zarr"):
+            for image in data.images.values():
+                assert get_transformation(image, get_all=True) == {"mosaic_pixels": Identity()}
+                check_grid(image, "mosaic_pixels", first=(0.5, 0.5), spacing=(1, 1))
         for element in (result.shapes["cell_boundaries"], result.points["transcripts"]):
             assert get_transformation(element, get_all=True) == {"global": Identity()}
         positions = result.tables["table"].uns["spatialdata_io_positions"]["coordinates"]["spatial"]
@@ -731,7 +730,9 @@ def test_all_without_mosaic_files(tmp_path: Path, *, calibration: bool) -> None:
     with pytest.raises(ReaderFormatError, match="no supported mosaic"):
         merscope(root, elements=("mosaics",))
     if calibration:
-        check_all_products("merscope", root, tmp_path / "products.zarr", expected)
+        stored = check_all_products("merscope", root, tmp_path / "products.zarr", expected)
+        for data in (expected, stored):
+            np.testing.assert_array_equal(data.tables["table"].obsm["spatial"], [[2, 2], [10, 1], [21, 1]])
 
 
 def test_control_panel_keeps_transcript_vocabulary(tmp_path: Path) -> None:
@@ -769,7 +770,17 @@ def test_all_available_products(tmp_path: Path) -> None:
         elements=("table", "transcripts", "mosaics", "cell_boundaries", "cell_boundary_slices"),
         boundary_z_layers=(0, 2),
     )
-    check_all_products("merscope", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("merscope", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        for image in result.images.values():
+            # The export maps µm to pixels as (2x + y/4 + 10, 3y - 7).
+            assert isinstance(image, DataArray)
+            check_pixels(image, "global", [[0, 0], [1, 0], [4, 3]], [[-5.0625, 2.5], [-4.5625, 2.5], [-3.1875, 3.5]])
+        points = result.points["transcripts"]
+        events = points.compute()
+        xy = events[["x", "y"]].to_numpy(dtype=np.float64)
+        check_mapping(get_transformation(points, "global"), xy, [[2, 2], [10, 1], [21, 1], [8, 6]])
+        np.testing.assert_array_equal(events["z_raw"], [0, 2, 2, 0])
 
 
 def test_all_events_without_cell_metadata(tmp_path: Path) -> None:

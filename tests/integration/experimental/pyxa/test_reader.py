@@ -19,6 +19,7 @@ from xarray import DataArray
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
+from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic, write_planes
 
@@ -131,10 +132,8 @@ class TestPyxa:
             assert image.dims == ("c", "z", "y", "x")
             assert image.dtype == np.uint8
             np.testing.assert_array_equal(image.to_numpy().ravel(), np.arange(41, 77, dtype=np.uint8))
-            transform = get_transformation(image, to_coordinate_system="global")
-            assert not isinstance(transform, dict)
-            matrix = transform.to_affine_matrix(("z", "y", "x"), ("z", "y", "x"))
-            np.testing.assert_array_equal(matrix @ [0.5, 0.5, 0.5, 1.0], [-0.25, 0.25, 0.75, 1.0])
+            # Level 1 declares its own ZYX centre (-0.25, 0.25, 0.75) and pitch (2, 1, 1).
+            check_grid(image, "global", first=(0.75, 0.25, -0.25), spacing=(1, 1, 2))
             joined = sd.match_table_to_element(obj, "cell_centroids")
             assert set(joined.obs_names) == set(table.obs_names)
             # Query only targets with three spatial axes. Slice polygons are XY shapes with depth annotations.
@@ -232,17 +231,35 @@ def test_all_available_products(tmp_path: Path) -> None:
     expected = pyxa(
         root, elements=("cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels")
     )
-    check_all_products("pyxa", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("pyxa", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        for raster in (result.images["mosaic_image"], result.labels["cell_labels"]):
+            check_grid(raster, "global", first=(0, 0, -1), spacing=(0.5, 0.5, 1))
+        # Cell 10 occupies plane 3 at (6, 2) in segmentation pixels and (3, 1, 3) in µm.
+        table = result.tables["table"]
+        assert isinstance(table.obs, pd.DataFrame)
+        label = table.obs.loc["cell_10", "label_id"]
+        assert result.labels["cell_labels"].data[4, 2, 6].compute() == label
+        points = result.points["cell_centroids"]
+        xyz = points.compute().loc[["cell_10"], ["x", "y", "z"]].to_numpy()
+        check_mapping(get_transformation(points, "global"), xyz, [[3, 1, 3]])
 
 
 def test_all_segmentation_without_mosaic(tmp_path: Path) -> None:
     write_export(tmp_path)
     (tmp_path / "mosaic_3d.ome.zarr.zip").unlink()
     result = pyxa(tmp_path, elements="all")
-    assert result.shapes
-    assert result.tables
-    assert not result.labels
-    assert not result.images
+    store = tmp_path / "segmentation.zarr"
+    result.write(store)
+    for data in (result, sd.read_zarr(store)):
+        assert not data.labels
+        assert not data.images
+        # Paired centroid columns give 0.5 µm per XY pixel and 1 µm per Z plane.
+        for shapes in data.shapes.values():
+            check_mapping(get_transformation(shapes, "global"), [[2, 4], [6, 2]], [[1, 2], [3, 1]])
+        planes = data.shapes["cell_boundaries"]
+        np.testing.assert_array_equal(planes["Z_um"], [-0.5, 1.5, 3.5, 1.5])
+        np.testing.assert_array_equal(data.tables["table"].obsm["spatial"], [[1, 1], [1, 2], [3, 1]])
     with pytest.raises(ValueError, match="label_level"):
         pyxa(tmp_path, elements="all", label_level=0)
     (tmp_path / "cell_by_gene_v1.csv").rename(tmp_path / "cell_by_gene_v2.csv")

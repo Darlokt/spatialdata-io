@@ -14,12 +14,12 @@ from dask.callbacks import Callback
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Identity, Scale, get_transformation
 from xarray import DataTree
 
 from spatialdata_io import __version__
 from spatialdata_io.experimental import iss
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._coordinates import before_and_after, check_grid
 from tests.integration._elements import check_all_products
 from tests.integration.experimental.iss._fixtures import write_iss_dataset
 
@@ -30,22 +30,21 @@ if TYPE_CHECKING:
     from tests.integration.experimental.iss._fixtures import IssDataset
 
 
-def test_selected_products_and_calibration(iss_dataset: IssDataset) -> None:
+def test_selected_products_and_calibration(iss_dataset: IssDataset, tmp_path: Path) -> None:
     root = iss_dataset.root
     (root / "iss.h5ad").write_bytes(b"broken")
     pair = iss(root, elements=("cell_labels", "fullres_image"))
     assert not pair.tables
     for raster in (pair.images["fullres_image"], pair.labels["cell_labels"]):
-        transform = get_transformation(raster, to_coordinate_system="global")
-        assert isinstance(transform, Scale)
-        affine = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
-        np.testing.assert_allclose(affine @ [raster.x[3].item(), raster.y[2].item(), 1], [1.05, 1.75, 1])
+        check_grid(raster, "global", first=(0.15, 0.35), spacing=(0.3, 0.7))
     (root / "label.ome.tif").unlink()
     with pytest.warns(UserWarning, match="iss.*OME XY.*image_pixels"):
         image = iss(root, elements=("fullres_image",))
     assert not image.labels
     assert not image.tables
-    assert get_transformation(image.images["fullres_image"], get_all=True) == {"image_pixels": Identity()}
+    for data in before_and_after(image, tmp_path / "pixels.zarr"):
+        assert data.coordinate_systems == ["image_pixels"]
+        check_grid(data.images["fullres_image"], "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
     np.testing.assert_array_equal(image.images["fullres_image"].data.compute(), iss_dataset.raw, strict=True)
 
 
@@ -64,6 +63,7 @@ def test_lazy_pyramid_and_source_order(iss_dataset: IssDataset, tmp_path: Path) 
         ]:
             assert isinstance(model, DataTree)
             assert list(model.children) == ["scale0", "scale1"]
+            check_grid(model, "global", first=(0.15, 0.35), spacing=(0.3, 0.7))
             native = model["scale0"]["image"]
             assert native.data.chunksize[-2:] == (16, 16)
             np.testing.assert_array_equal(native.data.compute(), expected, strict=True)
@@ -104,8 +104,10 @@ def test_annotation_and_embedding_roundtrip(iss_dataset: IssDataset, tmp_path: P
         assert isinstance(actual, pd.Series)
         assert isinstance(original, pd.Series)
         pd.testing.assert_series_equal(actual, original)
-    assert "spatial" not in reopened.obsm
-    np.testing.assert_array_equal(reopened.obsm["spatial_source"], table.obsm["spatial"], strict=True)
+    for saved in (result.tables["table"], reopened):
+        assert "spatial" not in saved.obsm
+        assert "spatialdata_io_positions" not in saved.uns
+        np.testing.assert_array_equal(saved.obsm["spatial_source"], table.obsm["spatial"], strict=True)
     np.testing.assert_array_equal(reopened.layers["dense"], table.layers["dense"], strict=True)
     assert reopened.raw is not None
     assert reopened.raw.var_names.tolist() == ["raw_gene"]

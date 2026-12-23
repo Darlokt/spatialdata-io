@@ -23,6 +23,7 @@ from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
 from tests._assertions import json_object
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import (
@@ -297,17 +298,17 @@ class TestXenium:
     def test_registered_vertices_fall_on_their_mask_pixels(self, tmp_path: Path) -> None:
         # The half-pixel translation moves boundary coordinates onto pixel centres.
         result = xenium(fx.write_xenium_bundle(tmp_path, fx.XOA_3_0).root)
-        raster = single_scale(result.labels["cell_labels"])
-        mask = raster.data.compute()
-        labels = annotations_frame(result.tables["table"].obs)["label_id"]
-        shapes = result.shapes["cell_boundaries"]
-        translation = global_transform(shapes)
-        assert isinstance(translation, Translation)
-
-        for label, geometry in zip(labels, shapes.geometry, strict=True):
-            registered = shapely.get_coordinates(geometry) + translation.translation
-            pixels = np.floor(registered * mask_gain(raster)).astype(np.int64)
-            assert (mask[pixels[:, 1], pixels[:, 0]] == label).all()
+        for data in before_and_after(result, tmp_path / "vertices.zarr"):
+            raster = single_scale(data.labels["cell_labels"])
+            mask = raster.data.compute()
+            labels = annotations_frame(data.tables["table"].obs)["label_id"]
+            shapes = data.shapes["cell_boundaries"]
+            for label, geometry in zip(labels, shapes.geometry, strict=True):
+                vertices = shapely.get_coordinates(geometry)
+                registered = vertices + HALF
+                check_mapping(global_transform(shapes), vertices, registered)
+                pixels = np.floor(registered * fx.MASK_GAIN_XY).astype(np.int64)
+                assert (mask[pixels[:, 1], pixels[:, 0]] == label).all()
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_4_0], ids=["integer", "binary", "protein"])
     def test_transcript_assignments_match_masks_and_gene_counts(self, tmp_path: Path, profile: fx.Profile) -> None:
@@ -504,7 +505,14 @@ def test_all_available_products(tmp_path: Path) -> None:
             "morphology_mip",
         ),
     )
-    check_all_products("xenium", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("xenium", root, tmp_path / "available.zarr", expected)
+    # The mask archive rounds X and Y gains independently of the morphology pitch.
+    sx, sy = fx.MASK_GAIN_XY
+    for result in (expected, stored):
+        for image in result.images.values():
+            check_grid(image, "global", first=(HALF, HALF), spacing=(fx.PIXEL_SIZE, fx.PIXEL_SIZE))
+        for labels in result.labels.values():
+            check_grid(labels, "global", first=(0.5 / sx, 0.5 / sy), spacing=(1 / sx, 1 / sy))
 
 
 def test_all_shared_count_axes_and_stripped_export(tmp_path: Path) -> None:

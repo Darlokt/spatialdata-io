@@ -27,8 +27,10 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.cosmx import _transcripts, cosmx
 from tests._assertions import numeric_array
+from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.cosmx._fixtures import (
+    HEIGHT,
     LANDMARKS,
     POSITIONS,
     global_xy,
@@ -284,27 +286,43 @@ class TestCosmx:
         assert list(regions) == expected_regions
         assert (region_key, instance_key) == ("region", "cell_ID")
 
-    def test_landmark_pixels_map_to_their_evidenced_local_and_global_coordinates(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("pixel_size_um", [None, 0.5])
+    def test_landmark_pixels_map_to_their_evidenced_local_and_global_coordinates(
+        self, tmp_path: Path, pixel_size_um: float | None
+    ) -> None:
         fixture = write_cosmx_dataset(tmp_path)
-        result = cosmx(fixture.root)
-        points = result.points["transcripts"]
-        events = points.compute()
-        for fov in POSITIONS:
-            selected = events[events["fov"] == fov]
-            xy = np.column_stack([selected["x"], selected["y"], np.ones(len(selected))])
-            local = (_transform(points, f"fov_{fov}_pixels") @ xy.T).T[:, :2]
-            np.testing.assert_array_equal(local, selected[["x_local", "y_local"]].to_numpy())
-            labels = _labels(result, fov)
-            to_local, to_global = _transform(labels, f"fov_{fov}_pixels"), _transform(labels, "global_pixels")
-            pixels = labels.data.compute()
-            for cell in LANDMARKS:
-                row, column = np.argwhere(pixels == cell)[0]
-                center = np.array([column + 0.5, row + 0.5, 1.0])
-                np.testing.assert_array_equal((to_local @ center)[:2], local_xy(cell))
-                np.testing.assert_array_equal((to_global @ center)[:2], global_xy(fov, cell, "flat_2021"))
-            # The table's own coordinates agree with the raster geometry.
-            rows = (table := result.tables["table"]).obs["fov"].to_numpy() == fov
-            np.testing.assert_array_equal(table.obsm["spatial_pixels"][rows], [local_xy(cell) for cell in LANDMARKS])
+        data = cosmx(fixture.root, pixel_size_um=pixel_size_um)
+        store = tmp_path / "fields.zarr"
+        data.write(store)
+        frame = "global_pixels" if pixel_size_um is None else "global"
+        scale = 1 if pixel_size_um is None else pixel_size_um
+        for result in (data, read_zarr(store)):
+            table = result.tables["table"]
+            points = result.points["transcripts"]
+            events = points.compute()
+            for fov, (x, y) in POSITIONS.items():
+                local = f"fov_{fov}_pixels"
+                labels = _labels(result, fov)
+                # The first TIFF row is at local Y = height. Each following row moves down one pixel.
+                for raster in (result.images[f"fov_{fov}_composite_image"], labels):
+                    check_grid(raster, local, first=(0, HEIGHT), spacing=(1, -1))
+                    check_grid(raster, frame, first=(x * scale, (y + HEIGHT) * scale), spacing=(scale, -scale))
+                pixels = labels.data.compute()
+                for cell, index in LANDMARKS.items():
+                    np.testing.assert_array_equal(np.argwhere(pixels == cell), [index])
+                rows = table.obs["fov"].to_numpy() == fov
+                np.testing.assert_array_equal(
+                    table.obsm["spatial_pixels"][rows], [local_xy(cell) for cell in LANDMARKS]
+                )
+                centres = np.array([global_xy(fov, cell, "flat_2021") for cell in LANDMARKS])
+                np.testing.assert_array_equal(table.obsm["spatial_global_pixels"][rows], centres)
+                if pixel_size_um is not None:
+                    np.testing.assert_array_equal(table.obsm["spatial"][rows], centres * scale)
+                selected = events[events["fov"] == fov]
+                xy = selected[["x", "y"]].to_numpy()
+                local_xy_px = selected[["x_local", "y_local"]].to_numpy(dtype=np.float64)
+                check_mapping(get_transformation(points, local), xy, local_xy_px)
+                check_mapping(get_transformation(points, frame), xy, (local_xy_px + np.array([x, y])) * scale)
 
     def test_rasters_in_a_reversed_axis_export_fail(self, tmp_path: Path) -> None:
         fixture = write_cosmx_dataset(tmp_path, profile="atomx")

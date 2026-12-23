@@ -106,8 +106,8 @@ def write_probe_counts(root: Path, *, n_probes: int = 3) -> Path:
     return path
 
 
-def _pixels(col: NDArray[np.float64], row: NDArray[np.float64]) -> NDArray[np.float64]:
-    homogeneous = np.column_stack((col, row, np.ones(col.size))) @ HOMOGRAPHY.T
+def _pixels(microscope: NDArray[np.float64], col: NDArray[np.float64], row: NDArray[np.float64]) -> NDArray[np.float64]:
+    homogeneous = np.column_stack((col, row, np.ones(col.size))) @ microscope.T
     return homogeneous[:, :2] / homogeneous[:, 2:]
 
 
@@ -119,6 +119,7 @@ def write_bundle(  # noqa: PLR0913, RUF100 - Independently select supported fixt
     segmented: bool = True,
     prefix: str = "",
     feature_slice_name: Literal["feature_slice.h5", "hd_feature_slice.h5"] = "feature_slice.h5",
+    microscope: NDArray[np.float64] = HOMOGRAPHY,
     null_pair: Literal["microscope", "cytassist"] | None = None,
     images: bool = False,
     fullres: Literal["root", "folder"] | None = None,
@@ -137,10 +138,10 @@ def write_bundle(  # noqa: PLR0913, RUF100 - Independently select supported fixt
         "fiducial_diameter_fullres": 660.0,
         "regist_target_img_scalef": 1.0,
     }
-    raw, selected = _write_bins(root, version, sizes, base, scale)
+    raw, selected = _write_bins(root, version, sizes, base, scale, microscope=microscope)
     matrices: dict[str, list[float] | None] = {}
     for frame, matrix in (
-        ("microscope", HOMOGRAPHY),
+        ("microscope", microscope),
         ("cytassist", np.array([[2.0, 0.0, 2.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]])),
     ):
         matrices[f"spot_colrow_to_{frame}_colrow"] = None if frame == null_pair else matrix.ravel().tolist()
@@ -235,12 +236,14 @@ def _write_png(path: Path, pixels: NDArray[np.uint8]) -> None:
     )
 
 
-def _write_bins(
+def _write_bins(  # noqa: PLR0913, RUF100 - One microscope map for the feature slice and every bin resolution.
     root: Path,
     version: str,
     sizes: tuple[int, ...],
     base: NDArray[np.int32],
     scale: dict[str, float],
+    *,
+    microscope: NDArray[np.float64],
 ) -> tuple[dict[int, NDArray[np.int32]], dict[int, NDArray[np.int64]]]:
     raw: dict[int, NDArray[np.int32]] = {}
     selected: dict[int, NDArray[np.int64]] = {}
@@ -265,8 +268,8 @@ def _write_bins(
         write_counts(directory / "filtered_feature_bc_matrix.h5", values[indices], [names[i] for i in indices], version)
         # Space Ranger uses one image-space offset for every bin, including
         # partial edges, rather than projecting each nominal bin centre.
-        corners = _pixels(np.array([0.0, factor - 1.0]), np.array([0.0, factor - 1.0]))
-        pixels = _pixels(cols.astype(np.float64) * factor, rows.astype(np.float64) * factor)
+        corners = _pixels(microscope, np.array([0.0, factor - 1.0]), np.array([0.0, factor - 1.0]))
+        pixels = _pixels(microscope, cols.astype(np.float64) * factor, rows.astype(np.float64) * factor)
         pixels += (corners[1] - corners[0]) / 2
         tissue = np.zeros(len(values), dtype=np.uint8)
         tissue[indices] = 1

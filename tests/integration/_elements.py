@@ -69,7 +69,7 @@ def _check_positions(source: AnnData, table: AnnData) -> None:
             np.testing.assert_array_equal(table.obs[column], source.obs[column])
 
 
-def check_all_products(command: str, root: Path, output: Path, expected: SpatialData) -> None:
+def check_all_products(command: str, root: Path, output: Path, expected: SpatialData) -> SpatialData:
     """Compare metadata, spatial elements, expression, identities and links after persistence."""
     result = CliRunner().invoke(cli, [command, "-i", str(root), "-o", str(output), "--elements", "all"])
     assert result.exit_code == 0, (result.output, result.exception)
@@ -104,3 +104,4 @@ def check_all_products(command: str, root: Path, output: Path, expected: Spatial
         assert (restored_column, restored_instance) == (column, instance)
         np.testing.assert_array_equal(table.obs[column], source.obs[column])
         np.testing.assert_array_equal(table.obs[instance], source.obs[instance])
+    return actual

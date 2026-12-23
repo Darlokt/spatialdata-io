@@ -30,6 +30,7 @@ from spatialdata_io import codex, cosmx, curio
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
 from tests._assertions import numeric_array
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration.readers.codex._fixtures import write_csv
 from tests.integration.readers.cosmx._fixtures import write_cosmx_dataset
 from tests.integration.readers.curio._fixtures import write_curio
@@ -171,24 +172,26 @@ class TestToLegacyAnndata:
 
     @pytest.mark.parametrize("kind", ["shapes", "labels", "points"])
     def test_centroids_apply_complete_transform_and_align_original_ids(
-        self, kind: Literal["shapes", "labels", "points"]
+        self, tmp_path: Path, kind: Literal["shapes", "labels", "points"]
     ) -> None:
         source = _linked(kind)
         original = source.tables["table"].copy()
 
-        actual = to_legacy_anndata(source, position_source="centroids", coordinate_system="global")
-
         expected = (
             [[27.0, 8.0], [16.0, 14.0], [21.0, 3.5]] if kind == "labels" else [[26.0, 8.0], [14.0, 17.0], [20.0, 11.0]]
         )
-        np.testing.assert_array_equal(actual.obsm["spatial"], expected)
-        np.testing.assert_array_equal(actual.obsm["spatial_original"], original.obsm["spatial"])
-        np.testing.assert_array_equal(actual.obsm["spatial_pixels"], original.obsm["spatial_pixels"])
-        assert (
-            actual.uns[POSITIONS_KEY]["coordinates"]["spatial_original"]
-            == original.uns[POSITIONS_KEY]["coordinates"]["spatial"]
-        )
-        _assert_expression(actual, original)
+        for data in before_and_after(source, tmp_path / "linked.zarr"):
+            if kind == "labels":
+                check_grid(data.labels["cells"], "global", first=(11, 18.5), spacing=(2, -3))
+            actual = to_legacy_anndata(data, position_source="centroids", coordinate_system="global")
+            np.testing.assert_array_equal(actual.obsm["spatial"], expected)
+            np.testing.assert_array_equal(actual.obsm["spatial_original"], original.obsm["spatial"])
+            np.testing.assert_array_equal(actual.obsm["spatial_pixels"], original.obsm["spatial_pixels"])
+            assert_equal(
+                actual.uns[POSITIONS_KEY]["coordinates"]["spatial_original"],
+                original.uns[POSITIONS_KEY]["coordinates"]["spatial"],
+            )
+            _assert_expression(actual, original)
         assert_equal(source.tables["table"], original)
 
     @pytest.mark.parametrize(
@@ -446,7 +449,7 @@ class TestFromLegacyAnndata:
         _assert_expression(table, original)
         assert_equal(source, original)
 
-    def test_selected_library_subsets_original_rows_and_imports_only_its_images(self) -> None:
+    def test_selected_library_subsets_original_rows_and_imports_only_its_images(self, tmp_path: Path) -> None:
         source = _table()
         del source.obsm["spatial_pixels"]
         del source.uns[POSITIONS_KEY]
@@ -466,18 +469,12 @@ class TestFromLegacyAnndata:
         assert set(result.images) == {"hires_image"}
         imported = result.images["hires_image"]
         np.testing.assert_array_equal(imported.data.compute(), (image + 1).transpose(2, 0, 1))
-        frames = get_transformation(imported, get_all=True)
-        assert isinstance(frames, dict)
-        point_frames = get_transformation(result.points["locations"], get_all=True)
-        assert isinstance(point_frames, dict)
-        shared = set(frames) & set(point_frames)
-        assert len(shared) == 1
-        transform = frames[shared.pop()]
-        assert isinstance(transform, BaseTransformation)
-        affine = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
-        np.testing.assert_array_equal(affine, [[2, 0, -1], [0, 2, -1], [0, 0, 1]])
-        # Intrinsic centre (.5,.5) maps to legacy array index (0,0).
-        np.testing.assert_array_equal(affine @ [0.5, 0.5, 1], [0, 0, 1])
+        for data in before_and_after(result, tmp_path / "library.zarr"):
+            # Hires is half resolution. Legacy image indices start at the first pixel centre.
+            check_grid(data.images["hires_image"], "legacy_b_pixels", first=(0, 0), spacing=(2, 2))
+            points = data.points["locations"]
+            xy = points.compute().loc[[0, 2], ["x", "y"]].to_numpy()
+            check_mapping(get_transformation(points, "legacy_b_pixels"), xy, [[100, 101], [300, 301]])
         _assert_expression(table, original[["cell9", "cell5"]].copy())
         assert_equal(source, original)
 
@@ -529,17 +526,20 @@ class TestFromLegacyAnndata:
         assert table.obs["spatialdata_instance_id"].tolist() == [0, 2]
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[3, 4], [5, 6]])
 
-    def test_no_positions_retains_an_owned_unlinked_table_and_none_expression(self) -> None:
+    def test_no_positions_retains_an_owned_unlinked_table_and_none_expression(self, tmp_path: Path) -> None:
         source = AnnData(obs=pd.DataFrame(index=["a", "b"]))
         source.obs["vendor_id"] = [17, 29]
         source.uns[TableModel.ATTRS_KEY] = {"region": ["old"], "region_key": "region", "instance_key": "id"}
         result = from_legacy_anndata(source)
-        table = result.tables["table"]
-        assert table.X is None
-        assert not result.points
-        assert not result.shapes
-        assert TableModel.ATTRS_KEY not in table.uns
-        assert table.obs["vendor_id"].tolist() == [17, 29]
+        for data in before_and_after(result, tmp_path / "unlinked.zarr"):
+            table = data.tables["table"]
+            assert table.X is None
+            assert not data.points
+            assert not data.shapes
+            assert TableModel.ATTRS_KEY not in table.uns
+            assert POSITIONS_KEY not in table.uns
+            assert not table.obsm
+            assert table.obs["vendor_id"].tolist() == [17, 29]
         assert TableModel.ATTRS_KEY in source.uns
 
     @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])

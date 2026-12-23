@@ -16,6 +16,7 @@ from xarray import DataTree
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
 from tests._assertions import json_object
+from tests.integration._coordinates import before_and_after, check_grid, check_pixels
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import global_transform, single_scale
 
@@ -42,6 +43,16 @@ class TestMissingPitch:
         both.write(target)
         reopened = read_zarr(target)
         assert json_object(reopened.attrs, "xenium")["pixel_calibration"] == attrs["pixel_calibration"]
+
+        # H&E columns run along +Y and rows along -X in the focus image.
+        for data in (both, reopened):
+            check_grid(data.images["morphology_focus"], "global", first=(0.10625, 0.10625), spacing=(0.2125, 0.2125))
+            check_pixels(
+                single_scale(data.images["he_image"]),
+                "global",
+                [[0, 0], [1, 0], [3, 2]],
+                np.array([[9.75, 2.25], [9.75, 2.75], [8.75, 3.75]]) * fx.PIXEL_SIZE,
+            )
 
         # NGFF includes the existing channel axis in the transform. Compare both maps in CYX order.
         axes = ("c", "y", "x")
@@ -106,10 +117,9 @@ class TestAlignedImages:
         assert isinstance(global_transform(result.images["he_image"]), Affine)
         immunofluorescence = single_scale(result.images["if_image"])
         if with_if_matrix:
-            np.testing.assert_array_equal(
-                global_transform(immunofluorescence).to_affine_matrix(("x", "y"), ("x", "y")),
-                np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[2, 0, -4], [0, 2, 3], [0, 0, 1]],
-            )
+            # Twice the focus pitch, offset by (-4, 3) focus pixels.
+            for data in before_and_after(result, tmp_path / "registered.zarr"):
+                check_grid(data.images["if_image"], "global", first=(-0.6375, 0.85), spacing=(0.425, 0.425))
         else:
             assert get_transformation(immunofluorescence, get_all=True) == {"if_image_pixels": Identity()}
         assert immunofluorescence.coords["c"].to_numpy().tolist() == ["CD20", "DAPI"]
@@ -140,6 +150,9 @@ class TestAlignedImages:
             assert any("xenium" in w and frame in w for w in warnings)
 
         he, immunofluorescence = (single_scale(result.images[name]) for name in ("he_image", "if_image"))
+        for data in before_and_after(result, tmp_path / "independent.zarr"):
+            for name in ("he_image", "if_image"):
+                check_grid(data.images[name], name + "_pixels", first=(0.5, 0.5), spacing=(1, 1))
         assert get_transformation(he, get_all=True) == {"he_image_pixels": Identity()}
         assert get_transformation(immunofluorescence, get_all=True) == {"if_image_pixels": Identity()}
         assert sorted(result.filter_by_coordinate_system("global").images) == ["morphology_focus"]
@@ -306,6 +319,8 @@ class TestNativeRasters:
         assert image["scale0"]["image"].data.chunksize == (1, 8, 16)
         assert labels["scale0"]["image"].data.chunksize == (8, 16)
         assert labels["scale1"]["image"].shape == (12, 16)
+        for data in before_and_after(result, tmp_path / "pyramids.zarr"):
+            check_grid(data.images["morphology_focus"], "global", first=(0.10625, 0.10625), spacing=(0.2125, 0.2125))
         np.testing.assert_array_equal(labels["scale0"]["image"].data.compute(), bundle.cell_mask)
 
     def test_scale_factors_must_fit_every_raster(self, tmp_path: Path) -> None:

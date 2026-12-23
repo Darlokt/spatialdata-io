@@ -31,6 +31,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd import _metadata, _reader
 from tests._assertions import json_object, numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.visium_hd._fixtures import (
@@ -53,11 +54,40 @@ if TYPE_CHECKING:
     from tests.integration._docstrings import RunDocstring
 
 
+# A native site (col, row) lands at microscope pixel (4 + 4 col, 80 - 4 row).
+# At 0.5 µm per pixel the first site is (2, 40) µm and Y decreases down the array.
+_REFLECTED = np.array([[4, 0, 4], [0, -4, 80], [0, 0, 1]], dtype=np.float64)
+
+
+@pytest.mark.parametrize("null_pair", [None, "microscope"])
+def test_slide_landmarks(tmp_path: Path, null_pair: Literal["microscope"] | None) -> None:
+    root = tmp_path / "run"
+    write_bundle(root, sizes=(2, 8), images=True, fullres="root", microscope=_REFLECTED, null_pair=null_pair)
+    data = visium_hd(root, fullres_image_file="tissue_image.tif", elements="all")
+    for result in before_and_after(data, tmp_path / "slide.zarr"):
+        for name, pitch in (("fullres_image", 0.5), ("hires_image", 1), ("lowres_image", 2)):
+            check_grid(result.images[name], "global", first=(pitch / 2, pitch / 2), spacing=(pitch, pitch))
+        # CytAssist (2, 3) is the same site, so its 48-pixel footprint spans Y = 43 to -5 µm.
+        check_grid(result.images["cytassist_image"], "global", first=(0.5, -4.5), spacing=(1, 1))
+        for name, first, size in (("square_002um", (2, 40), 2), ("square_008um", (5, 37), 8)):
+            check_grid(result.labels[name], "global", first=first, spacing=(size, -size))
+            table = result.tables[name + "_table"]
+            xy = np.column_stack((table.obs["array_col"], table.obs["array_row"]))
+            assert_allclose(numeric_array(table.obsm["spatial"]), first + xy * (size, -size))
+        for kind in ("cell", "nucleus"):
+            table = result.tables[kind + "_table"]
+            shapes = result.shapes[kind + "_boundaries"]
+            centres = shapes.loc[table.obs["instance_id"].to_numpy()].geometry.centroid
+            expected = [[10, 10], [5, 10]]
+            assert_allclose(numeric_array(table.obsm["spatial"]), expected)
+            check_mapping(get_transformation(shapes, "global"), np.column_stack((centres.x, centres.y)), expected)
+
+
 class TestSourcePoints:
     """Check supplied image positions without extrapolating a physical grid."""
 
     def test_auto_multiple_sizes(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
-        bundle = write_bundle(tmp_path, sizes=(16, 6, 8), segmented=False)
+        bundle = write_bundle(tmp_path, sizes=(16, 6, 8), segmented=False, microscope=_REFLECTED)
 
         with pytest.warns(UserWarning, match="no native 2 µm grid.*6 µm grid") as caught:
             result = visium_hd(tmp_path)
@@ -76,6 +106,11 @@ class TestSourcePoints:
             assert get_table_keys(table) == (name, "region", "instance_id")
             assert isinstance(table.X, csr_array)
             assert_array_equal(table.X.toarray(), bundle.raw[size][bundle.filtered_rows[size]])
+
+        for data in before_and_after(result, tmp_path / "coarse.zarr"):
+            for size in (6, 8, 16):
+                first = (1 + size / 2, 41 - size / 2)
+                check_grid(data.labels[f"square_{size:03d}um"], "global", first=first, spacing=(size, -size))
 
         explicit = visium_hd(tmp_path, bin_geometry="source_points")
         assert explicit.coordinate_systems == ["fullres_pixels"]
@@ -123,6 +158,13 @@ class TestSourcePoints:
         ]
         assert list(result.points) == ["square_006um"]
         assert json_object(result.attrs, "visium_hd")["registration_source"] == "unregistered"
+        for data in before_and_after(result, tmp_path / "unregistered.zarr"):
+            points = data.points["square_006um"]
+            assert data.coordinate_systems == ["fullres_pixels"]
+            assert "spatial" not in data.tables["square_006um_table"].obsm
+            xy = points.compute()[["x", "y"]].to_numpy()
+            source = [[subset[key][0].as_py() for key in ("pxl_col_in_fullres", "pxl_row_in_fullres")]]
+            check_mapping(get_transformation(points, "fullres_pixels"), xy, source)
 
         with pytest.raises(ReaderFormatError, match="more than four sites"):
             visium_hd(tmp_path, elements=elements, bin_geometry="labels")
@@ -190,16 +232,21 @@ class TestSourcePoints:
         result = visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
         assert result.coordinate_systems == ["fullres_pixels"]
         table = result.tables["square_008um_table"]
-        points = result.points["square_008um"].compute()
         selected = bundle.filtered_rows[8]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][selected])
         assert_array_equal(table.obs_names, source["barcode"].take(selected).to_pylist())
-        assert_array_equal(table.obs["instance_id"], points.index)
-        assert_array_equal(points[["x", "y"]].to_numpy(), np.column_stack((x, y))[selected])
-        assert_array_equal(table.obsm["spatial_pixels"], points[["x", "y"]].to_numpy())
-        assert "spatial" not in table.obsm
-        assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["units"] == "pixel"
+        for data in before_and_after(result, tmp_path / "source.zarr"):
+            points = data.points["square_008um"]
+            table = data.tables["square_008um_table"]
+            rows = points.compute()
+            assert_array_equal(table.obs["instance_id"], rows.index)
+            xy = rows[["x", "y"]].to_numpy()
+            assert_array_equal(xy, np.column_stack((x, y))[selected])
+            check_mapping(get_transformation(points, "fullres_pixels"), xy, xy)
+            assert_array_equal(table.obsm["spatial_pixels"], xy)
+            assert "spatial" not in table.obsm
+            assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["units"] == "pixel"
         assert "image_affine_max_residual_um" not in json_object(result.attrs, "visium_hd")
         with pytest.raises(ReaderFormatError):
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="squares")

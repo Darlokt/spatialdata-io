@@ -19,7 +19,7 @@ from scipy import sparse
 from spatialdata import get_centroids, read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
-from spatialdata.transformations import Identity, Scale, get_transformation
+from spatialdata.transformations import Identity, get_transformation
 from xarray import DataTree
 
 from spatialdata_io._cli.commands.mcmicro import mcmicro_command
@@ -28,6 +28,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_reader
 from spatialdata_io.readers.mcmicro import mcmicro
 from tests._assertions import json_object
+from tests.integration._coordinates import before_and_after, check_grid
 from tests.integration._elements import check_all_products
 from tests.integration.readers.mcmicro._fixtures import (
     _analytic_dataset,
@@ -356,7 +357,8 @@ def test_corrected_grid_and_retained_markers(tmp_path: Path, *, nf: bool, tma: b
     if tma:
         assert full.images["core_1_image"].shape == (2, 8, 10)
         assert _frames(full, "core_1_tissue_mask") == {"core_1_mask_pixels": Identity()}
-    selected.write(tmp_path / "store.zarr")
+    assert_equal(selected.tables["table"], full.tables["table"], exact=True)
+    full.write(tmp_path / "store.zarr")
     shutil.rmtree(root)
     reopened = read_zarr(tmp_path / "store.zarr")
     for result in (full, reopened):
@@ -368,10 +370,13 @@ def test_corrected_grid_and_retained_markers(tmp_path: Path, *, nf: bool, tma: b
         np.testing.assert_array_equal(values.data, np.array([33.5, 513.5]) + (41 if tma else 0))
         assert get_table_keys(table) == (key, "region", "CellID")
         np.testing.assert_allclose(np.asarray(table.obsm["spatial"]), [[1.6, 1.6]])
-        frame = "core_1" if tma else "global"
-        transform = get_transformation(result.labels[key], to_coordinate_system=frame)
-        assert isinstance(transform, Scale)
-        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.8, 1.0]))
+        # Registration declares 0.4 by 0.8 µm. Backsub repeats X for Y and the crop has no scale.
+        for name, image in result.images.items():
+            frame = "core_1" if name == "core_1_image" else "global"
+            check_grid(image, frame, first=(0.2, 0.4), spacing=(0.4, 0.8))
+        check_grid(result.labels[key], "core_1" if tma else "global", first=(0.2, 0.4), spacing=(0.4, 0.8))
+        if tma:
+            check_grid(result.labels["core_1_tissue_mask"], "core_1_mask_pixels", first=(0.5, 0.5), spacing=(1, 1))
         assert json_object(result.attrs, "mcmicro", "regions", key)["compartment"] == "nucleus"
 
 
@@ -385,6 +390,23 @@ def test_backsub_rewrites_units_or_fills_missing_size(tmp_path: Path, spacing: t
     else:
         assert "spatial" not in result.tables["table"].obsm
         assert set(result.coordinate_systems) == {"image_pixels"}
+
+
+def test_uncalibrated_cores_and_independent_mask(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    write_pipeline(root, corrected=True, tma=True, spacing=None)
+    _calibrate(root / "tma_dearray/masks/1_mask.tif", (4, 6))
+    with pytest.warns(UserWarning, match="Backsub"):
+        data = mcmicro(root)
+    for result in before_and_after(data, tmp_path / "cores.zarr"):
+        for name in ("registered_image", "background_subtracted_image"):
+            check_grid(result.images[name], "tma_map_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        for raster in (result.images["core_1_image"], result.labels["core_1_mesmer_nucleus_labels"]):
+            check_grid(raster, "core_1_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        check_grid(result.labels["core_1_tissue_mask"], "core_1_mask", first=(2, 3), spacing=(4, 6))
+        table = result.tables["table"]
+        assert "spatial" not in table.obsm
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[3.5, 1.5]])
 
 
 def test_corrected_only_detects_swapped_sheet_and_grid(tmp_path: Path) -> None:
@@ -597,7 +619,11 @@ def test_all_available_products(tmp_path: Path) -> None:
     root.mkdir()
     write_mcmicro_dataset(root)
     expected = mcmicro(root, elements=("registered_image", "segmentations", "table"))
-    check_all_products("mcmicro", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("mcmicro", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        for raster in (result.images["registered_image"], result.labels["mccellpose_cell_labels"]):
+            check_grid(raster, "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        assert "spatial" not in result.tables["table"].obsm
 
 
 def test_docstring_mcmicro(tmp_path: Path, run_docstring: RunDocstring) -> None:

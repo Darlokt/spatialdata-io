@@ -17,6 +17,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, numeric_array
+from tests.integration._coordinates import check_grid
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     write_csv,
@@ -63,9 +64,9 @@ class TestLabelLinkage:
         assert table.uns["spatialdata_attrs"]["instance_key"] == "cell_id"
         mask = stored.labels["cell_labels"]["scale0"]["image"]
         np.testing.assert_array_equal(mask.values, pixels)
-        matrix = get_transformation(mask, "global")
-        assert not isinstance(matrix, dict)
-        np.testing.assert_allclose(matrix.to_affine_matrix(xy, xy), [[1, 0, 5], [0, 1, 10], [0, 0, 1]])
+        # Double mask coordinates, translate in table pixels, then apply the 0.5 µm table pitch.
+        for data in (result, stored):
+            check_grid(data.labels["cell_labels"], "global", first=(5.5, 10.5), spacing=(1, 1))
         query = stored.query.bounding_box(
             axes=xy,
             min_coordinate=np.array([5.0, 11.0]),
@@ -97,9 +98,10 @@ class TestLabelLinkage:
         stored = read_zarr(output)
         assert list(stored.labels) == ["cell_labels"]
         assert list(stored.shapes) == [centroids]
-        assert get_transformation(stored.labels["cell_labels"], get_all=True) == get_transformation(
-            stored.images["fullres_image"], get_all=True
-        )
+        for data in (result, stored):
+            for raster in (data.images["fullres_image"], data.labels["cell_labels"]):
+                assert set(get_transformation(raster, get_all=True)) == {"image_pixels"}
+                check_grid(raster, "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
         table = stored.tables["table"]
         assert table.uns["spatialdata_io_mask_region"] == "cell_labels"
         assert table.uns["spatialdata_io_source_region"] == region

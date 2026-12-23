@@ -27,6 +27,7 @@ from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormat
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.generic import generic, geojson, image
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration.readers.generic._fixtures import (
     write_bigtiff,
     write_geojson,
@@ -78,12 +79,12 @@ class TestImage:
 
         result = image(path, data_axes="zyx", coordinate_system="sample")
 
-        transform = get_transformation(result, to_coordinate_system="sample")
-        assert not isinstance(transform, dict)
-        expected = np.diag([0.5, 2, 3, 1]) if physical_z is not None else np.eye(4)
-        np.testing.assert_array_equal(
-            transform.to_affine_matrix(input_axes=("x", "y", "z"), output_axes=("x", "y", "z")), expected
-        )
+        for data in before_and_after(SpatialData(images={"volume": result}), tmp_path / "volume.zarr"):
+            volume = data.images["volume"]
+            if physical_z is None:
+                check_grid(volume, "sample", first=(0.5, 0.5, 0.5), spacing=(1, 1, 1))
+            else:
+                check_grid(volume, "sample", first=(0.25, 1, 1.5), spacing=(0.5, 2, 3))
 
     def test_ome_calibration_uses_selected_series(self, tmp_path: Path) -> None:
         path = tmp_path / "series.ome.tif"
@@ -95,11 +96,8 @@ class TestImage:
         result = image(path, data_axes="yx", coordinate_system="sample", tiff_series=1)
         np.testing.assert_array_equal(result.data.compute(), np.full((1, 17, 24), 32))
 
-        transform = get_transformation(result, to_coordinate_system="sample")
-        assert not isinstance(transform, dict)
-        np.testing.assert_array_equal(
-            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")), np.diag([2, 2, 1])
-        )
+        for data in before_and_after(SpatialData(images={"section": result}), tmp_path / "series.zarr"):
+            check_grid(data.images["section"], "sample", first=(1, 1), spacing=(2, 2))
 
     def test_ome_axis_reinterpretation_retains_pixels(self, tmp_path: Path) -> None:
         path = tmp_path / "image.ome.tif"
@@ -131,11 +129,8 @@ class TestImage:
         assert result.dims == ("c", "y", "x")
         assert result.shape == (1, 17, 24)
         assert result.dtype == np.dtype(np.uint16)
-        transform = get_transformation(result, to_coordinate_system="sample")
-        assert isinstance(transform, Identity)
-        np.testing.assert_array_equal(
-            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")), np.eye(3)
-        )
+        for data in before_and_after(SpatialData(images={"reduced": result}), tmp_path / "reduced.zarr"):
+            check_grid(data.images["reduced"], "sample", first=(0.5, 0.5), spacing=(1, 1))
         np.testing.assert_array_equal(result.data.compute(), reduced[None])
 
     def test_calibrated_generated_ome_pyramid_maps_landmark_at_every_level_and_roundtrips(self, tmp_path: Path) -> None:
@@ -161,6 +156,7 @@ class TestImage:
         assert isinstance(restored, DataTree)
 
         for pyramid in (result, restored):
+            check_grid(pyramid, "global", first=(0.25, 1), spacing=(0.5, 2))
             assert list(pyramid.children) == ["scale0", "scale1", "scale2"]
             for index, (factor, y_chunks, x_chunks) in enumerate(
                 [(1, (8, 8, 8, 8, 8), (8, 8, 8, 8, 8, 8)), (2, (8, 8, 4), (8, 8, 8)), (4, (8, 2), (8, 4))]
@@ -501,6 +497,16 @@ class TestPersistence:
         assert reopened.attrs == host.attrs
         assert list(reopened.images) == ["image"]
         assert list(reopened.shapes) == ["regions"]
+        for data in (host, reopened):
+            shapes = data.shapes["regions"]
+            polygon = shapes.geometry.iloc[0]
+            assert isinstance(polygon, Polygon)
+            check_mapping(
+                get_transformation(shapes, "slide"),
+                np.asarray(polygon.exterior.coords),
+                np.asarray(box(2, 5, 7, 9).exterior.coords),
+            )
+        check_grid(reopened.images["image"], "slide", first=(0.25, 1), spacing=(0.5, 2))
 
     def test_round_trips_exact_pixels_without_stdout(
         self,

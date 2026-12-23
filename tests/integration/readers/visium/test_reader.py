@@ -25,8 +25,8 @@ from spatialdata_io import __version__
 from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.visium import visium
-from tests._assertions import numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration._guides import run_guide
 from tests.integration.readers.visium._fixtures import (
@@ -59,6 +59,27 @@ def _xy_transforms(element: DataArray | DataTree | GeoDataFrame) -> dict[str, np
     transforms = get_transformation(element, get_all=True)
     assert isinstance(transforms, dict)
     return {frame: _affine_matrix(element, frame) for frame in transforms}
+
+
+def _check_spot_frames(data: SpatialData) -> None:
+    """Follow full-resolution barcode positions through the 1/2 and 1/4 PNG previews."""
+    circles = data.shapes["spot_circles"]
+    xy = np.column_stack((circles.geometry.x, circles.geometry.y))
+    pixels = np.array([[20, 10], [40, 30], [60, 50]])
+    np.testing.assert_array_equal(xy, pixels)
+    # The three barcodes are collinear. Include the grid origin to distinguish both axes.
+    xy = np.vstack(((0, 0), xy))
+    pixels = np.vstack(((0, 0), pixels))
+    check_mapping(get_transformation(circles, "sample_pixels"), xy, pixels)
+    check_grid(data.images["fullres_image"], "sample_pixels", first=(0.5, 0.5), spacing=(1, 1))
+    if "global" in data.coordinate_systems:
+        check_mapping(get_transformation(circles, "global"), xy, pixels * 0.5)
+    for name, step in (("hires", 2), ("lowres", 4)):
+        frame = f"sample_{name}_pixels"
+        image = data.images[f"{name}_image"]
+        check_grid(image, frame, first=(0.5, 0.5), spacing=(1, 1))
+        check_grid(image, "sample_pixels", first=(step / 2, step / 2), spacing=(step, step))
+        check_mapping(get_transformation(circles, frame), xy, pixels / step)
 
 
 def _assert_table_contract(result: SpatialData) -> None:
@@ -273,6 +294,10 @@ class TestVisium:
         result.write(store)
         restored = SpatialData.read(store)
 
+        for data in (result, restored):
+            _check_spot_frames(data)
+            assert "global" not in data.coordinate_systems
+            assert set(data.tables["table"].obsm) == {"spatial_pixels"}
         assert restored.attrs == result.attrs
         assert restored.tables["table"].uns["spatial"]["sample"]["metadata"]["software_version"] == "spaceranger-9.9.9"
         assert set(restored.images) == {"fullres_image", "hires_image", "lowres_image"}
@@ -542,7 +567,7 @@ class TestRegistration:
 
             circles = actual.shapes["spot_circles"]
             assert table.obs["spot_id"].tolist() == circles.index.tolist()
-            np.testing.assert_array_equal(_affine_matrix(circles, "global"), np.diag([0.5, 0.5, 1.0]))
+            _check_spot_frames(actual)
             np.testing.assert_array_equal(circles.radius, [3.0, 3.0, 3.0])
             in_um = transform(circles, to_coordinate_system="global")
             np.testing.assert_array_equal(np.column_stack((in_um.geometry.x, in_um.geometry.y)), expected_um)
@@ -552,17 +577,13 @@ class TestRegistration:
             assert isinstance(fullres, DataTree)
             base = fullres["scale0"]["image"]
             np.testing.assert_array_equal(base.data[0, :4, :8].compute(), source_pixels[:4, :8])
-            np.testing.assert_array_equal(_affine_matrix(base, "global"), np.diag([0.5, 0.5, 1.0]))
+            check_grid(fullres, "global", first=(0.25, 0.25), spacing=(0.5, 0.5))
             np.testing.assert_array_equal(_affine_matrix(fullres["scale1"]["image"], "global"), np.eye(3))
             for name, step in (("hires", 2), ("lowres", 4)):
                 image = actual.images[f"{name}_image"]
                 assert isinstance(image, DataArray)
                 np.testing.assert_array_equal(image.data.compute()[0], source_pixels[::step, ::step])
-                np.testing.assert_array_equal(_affine_matrix(image, "sample_pixels"), np.diag([step, step, 1.0]))
-                global_transform = _affine_matrix(image, "global")
-                np.testing.assert_array_equal(global_transform, np.diag([step / 2, step / 2, 1.0]))
-                png_centres = numeric_array(table.obsm["spatial_pixels"]) / step
-                np.testing.assert_array_equal(png_centres @ global_transform[:2, :2].T, expected_um)
+                check_grid(image, "global", first=(step / 4, step / 4), spacing=(step / 2, step / 2))
 
     def test_isotropic_original_rejects_nonfinite_calibrated_centres(self, tmp_path: Path) -> None:
         pixels = np.zeros((80, 96), dtype=np.uint8)

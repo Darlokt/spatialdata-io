@@ -20,6 +20,7 @@ from xarray import DataArray, DataTree
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
 from tests._assertions import numeric_array, require_csr
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.stereoseq._fixtures import (
     Family,
@@ -297,12 +298,11 @@ class TestStereoseq:
         assert get_transformation(points, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
         assert_array_equal(points.compute()[["x", "y"]], [[5, 6], [1, 2]])
 
-        xy_um = np.column_stack((positions, [1, 1]))
-        for raster in (image, labels):
-            transform = get_transformation(raster, to_coordinate_system="global")
-            assert not isinstance(transform, dict)
-            matrix = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
-            assert_array_equal(np.linalg.solve(matrix, xy_um.T).T, [[5.5, 6.5, 1], [1.5, 2.5, 1]])
+        # GEF minX and minY identify the crop. Site (0, 0) remains the local first centre.
+        for data in before_and_after(result, tmp_path / "sites.zarr"):
+            for raster in (data.images["HE_registered_image"], data.labels["HE_cell_mask"]):
+                check_grid(raster, "global", first=(0, 0), spacing=(0.5, 0.5))
+            assert_array_equal(data.tables["bin_1_table"].obsm["spatial"], positions)
         assert image.data[0, 6, 5].compute() == 149
         assert labels.data[6, 5].compute() == 11
         assert image.data[0, 2, 1].compute() == 49
@@ -463,6 +463,13 @@ class TestStereoseq:
         assert set(result.tables) == {"cell_analysis_r0_5_table"}
         assert set(result.points) == {"cell_analysis_r0_5_points"}
         assert "spatialdata_io_format_version" not in result.attrs
+        for data in before_and_after(result, tmp_path / "analysis.zarr"):
+            table = data.tables["cell_analysis_r0_5_table"]
+            points = data.points["cell_analysis_r0_5_points"]
+            xy = points.compute()[["x", "y"]].to_numpy()
+            assert_array_equal(xy, table.obsm["spatial_grid"])
+            check_mapping(get_transformation(points, "global"), xy, [[5, 10], [15, 20]])
+            assert_array_equal(table.obsm["spatial"], [[5, 10], [15, 20]])
 
     def test_filtered_analysis_retains_its_independent_target(self, tmp_path: Path) -> None:
         fixture = write_dataset(tmp_path, family="outs", profile="id_and_name", products=("cells", "analysis"))
@@ -698,7 +705,11 @@ class TestStereoseq:
 
         destination = tmp_path / "result.zarr"
         result.write(destination)
-        restored = SpatialData.read(destination).labels["HE_cell_mask"]
+        reopened = SpatialData.read(destination)
+        for data in (result, reopened):
+            for raster in (data.images["HE_registered_image"], data.labels["HE_cell_mask"]):
+                check_grid(raster, "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
+        restored = reopened.labels["HE_cell_mask"]
         assert isinstance(restored, DataTree)
         assert list(restored.children) == ["scale0", "scale1"]
         assert_array_equal(restored["scale1"]["image"].data.compute(), downsampled)
@@ -709,7 +720,19 @@ def test_all_available_products(tmp_path: Path) -> None:
     root.mkdir()
     write_dataset(root, family="outs")
     expected = stereoseq(root, elements=("bins", "cells"), bin_sizes=(1, 50))
-    check_all_products("stereoseq", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("stereoseq", root, tmp_path / "available.zarr", expected)
+    # Square records use the stored upper-left site even at bin 50. Cell records use centroids.
+    for data in (expected, stored):
+        for key, name, xy in (
+            ("bin_50_points", "bin_50_table", [[50, 0], [1, 2]]),
+            ("cell_centroids", "cell_table", [[10, 20], [30, 40]]),
+        ):
+            points = data.points[key]
+            coords = points.compute()[["x", "y"]].to_numpy()
+            assert_array_equal(coords, xy)
+            physical = np.asarray(xy) * 0.5
+            check_mapping(get_transformation(points, "global"), coords, physical)
+            assert_array_equal(data.tables[name].obsm["spatial"], physical)
 
 
 def test_all_rejects_bin_sizes_for_cell_only_export(tmp_path: Path) -> None:

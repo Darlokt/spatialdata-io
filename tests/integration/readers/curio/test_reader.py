@@ -12,12 +12,13 @@ from anndata.tests.helpers import assert_equal
 from scipy import sparse
 from spatialdata import SpatialData
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Scale, get_transformation
+from spatialdata.transformations import get_transformation
 
 from spatialdata_io import __version__, curio
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import numeric_array
+from tests.integration._coordinates import check_mapping
 from tests.integration.readers.curio._fixtures import write_curio
 
 if TYPE_CHECKING:
@@ -103,12 +104,12 @@ def _check_result(result: SpatialData, *, analysis: bool) -> None:
     assert not result.points
     table = result.tables["table"]
     _check_table(table, analysis=analysis)
+    assert result.coordinate_systems == ["global"]
     circles = result.shapes["spot_circles"]
     assert circles.index.equals(table.obs_names)
-    np.testing.assert_array_equal(
-        np.column_stack((circles.geometry.x, circles.geometry.y)), table.obsm["spatial_pixels"]
-    )
-    assert get_transformation(circles, get_all=True) == {"global": Scale([0.647, 0.647], axes=("x", "y"))}
+    xy = np.column_stack((circles.geometry.x, circles.geometry.y))
+    np.testing.assert_array_equal(xy, table.obsm["spatial_pixels"])
+    check_mapping(get_transformation(circles, "global"), xy, numeric_array(table.obsm["spatial"]))
     np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
     assert result.attrs == {
         "curio": {"sample_id": "sample"},

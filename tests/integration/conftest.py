@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from tests.integration._docstrings import RunDocstring
 
 
-pytest.register_assert_rewrite("tests.integration._elements")
+pytest.register_assert_rewrite("tests.integration._coordinates", "tests.integration._elements")
 
 
 @pytest.fixture

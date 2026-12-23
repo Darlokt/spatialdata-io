@@ -22,6 +22,7 @@ from spatialdata_io._cli import cli
 from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping, check_pixels
 from tests.integration._elements import check_all_products
 from tests.integration._guides import run_guide
 from tests.integration.readers.atera._fixtures import (
@@ -50,6 +51,22 @@ if TYPE_CHECKING:
     from tests.integration._docstrings import RunDocstring
 
 
+def _check_stain_registration(data: SpatialData, registration: str) -> None:
+    for name in ("he_image", "if_image"):
+        stain = data.images[name]
+        registered = registration == "keypoints" or (name == "he_image" and registration != "none")
+        frame = "global" if registered else f"{name}_pixels"
+        assert set(get_transformation(stain, get_all=True)) == {frame}
+        if not registered:
+            check_grid(stain, frame, first=(0.5, 0.5), spacing=(1, 1))
+        elif registration == "keypoints":
+            check_grid(stain, frame, first=(1.75, 1.25), spacing=(-0.5, 0.5))
+        else:
+            # The supplied matrix reflects X and adds half a focus pixel per Y pixel.
+            assert isinstance(stain, DataArray)
+            check_pixels(stain, frame, [[0, 0], [1, 0], [3, 2]], [[1.8125, 1.25], [1.3125, 1.25], [0.5625, 2.25]])
+
+
 class TestAtera:
     def test_selected_native_pitch(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
@@ -73,9 +90,8 @@ class TestAtera:
             "pixel_size_um": 0.25,
         }
 
-        transform = get_transformation(img.images["morphology_focus"], to_coordinate_system="global")
-        assert not isinstance(transform, dict)
-        np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+        for data in before_and_after(mask, tmp_path / "mask.zarr"):
+            check_grid(data.labels["cell_labels"], "global", first=(0.125, 0.125), spacing=(0.25, 0.25))
 
         target = tmp_path / "recovered.zarr"
         img.write(target)
@@ -89,9 +105,8 @@ class TestAtera:
         image = reopened.images["morphology_focus"]
         assert image.dims == img.images["morphology_focus"].dims == axes
         assert image.sizes == img.images["morphology_focus"].sizes
-        restored = get_transformation(image, to_coordinate_system="global")
-        assert not isinstance(restored, dict)
-        np.testing.assert_array_equal(restored.to_affine_matrix(axes, axes), np.diag([1, 0.5, 0.5, 1]))
+        for result in (img, reopened):
+            check_grid(result.images["morphology_focus"], "global", first=(0.25, 0.25), spacing=(0.5, 0.5))
 
     def test_registered_stain_uses_mask_calibration_without_morphology(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
@@ -104,11 +119,9 @@ class TestAtera:
 
         with pytest.warns(UserWarning, match="atera.*mask.*homogeneous_transform"):
             data = atera(tmp_path, elements=["cell_labels", "if_image"])
-        transform = get_transformation(data.images["if_image"], "global")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_allclose(
-            transform.to_affine_matrix(("x", "y"), ("x", "y")), [[0.5, 0, 2], [0, 0.5, 1], [0, 0, 1]]
-        )
+        for result in before_and_after(data, tmp_path / "aligned.zarr"):
+            check_grid(result.labels["cell_labels"], "global", first=(0.125, 0.125), spacing=(0.25, 0.25))
+            check_grid(result.images["if_image"], "global", first=(2.25, 1.25), spacing=(0.5, 0.5))
         with pytest.raises(ReaderFormatError, match="alignment without pixel_size"):
             atera(tmp_path, elements=["if_image"])
 
@@ -187,19 +200,8 @@ class TestAtera:
         assert isinstance(image, DataArray)
         assert image.c.to_numpy().tolist() == ["r", "g", "b"]
         np.testing.assert_array_equal(image.to_numpy(), he)
-        transforms = get_transformation(image, get_all=True)
-        assert isinstance(transforms, dict)
-        if registration == "none":
-            assert set(transforms) == {"he_image_pixels"}
-        else:
-            np.testing.assert_allclose(
-                transforms["global"].to_affine_matrix(("x", "y"), ("x", "y")),
-                [[-0.5, 0 if registration == "keypoints" else 0.125, 2], [0, 0.5, 1], [0, 0, 1]],
-                atol=1e-14,
-            )
-        if_transforms = get_transformation(data.images["if_image"], get_all=True)
-        assert isinstance(if_transforms, dict)
-        assert set(if_transforms) == ({"global"} if registration == "keypoints" else {"if_image_pixels"})
+        for result in before_and_after(data, tmp_path / "stains.zarr"):
+            _check_stain_registration(result, registration)
 
     def test_ambiguous_aligned_images_are_rejected(self, tmp_path: Path) -> None:
         write_manifest(tmp_path)
@@ -327,9 +329,13 @@ class TestAtera:
         assert shapes["label_id"].tolist() == [1]
         assert shapes["segmentation_method"].tolist() == ["Boundary stain"]
         np.testing.assert_array_equal(shapes.total_bounds, [0.1875, 0.1875, 0.8125, 0.8125])
-        transform = get_transformation(shapes, "global")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y"))[:2, 2], [0.125, 0.125])
+        for result in before_and_after(data, tmp_path / "window.zarr"):
+            window = result.shapes["cell_boundaries"]
+            check_mapping(
+                get_transformation(window, "global"),
+                window.total_bounds.reshape(2, 2),
+                [[0.3125, 0.3125], [0.9375, 0.9375]],
+            )
         assert data.tables["table"].obs_names.tolist() == [BARCODES[1]]
         with pytest.raises(ReaderFormatError, match="empty linked"):
             atera(
@@ -417,17 +423,14 @@ class TestAtera:
         assert not tasks
         data = namespace["sdata"]
         assert isinstance(data, SpatialData)
-        axes = ("x", "y", "z")
         data.write(tmp_path / "registered.zarr")
         for result in (data, read_zarr(tmp_path / "registered.zarr")):
             transforms = get_transformation(result.images["morphology_3d"], get_all=True)
             assert isinstance(transforms, dict)
             assert set(transforms) == {"morphology_3d_um", "global"}
-            native = transforms["morphology_3d_um"].to_affine_matrix(axes, axes)
-            np.testing.assert_array_equal(native, np.diag([0.5, 0.5, 3.0, 1]))
-            registered = transforms["global"].to_affine_matrix(axes, axes)
-            np.testing.assert_allclose(registered @ [0.5, 1.5, 0.5, 1], [0.25, 0.75, 0.75, 1])
-            np.testing.assert_allclose(registered @ [0.5, 1.5, 2.5, 1], [0.25, 0.75, 6.75, 1])
+            volume = result.images["morphology_3d"]
+            check_grid(volume, "morphology_3d_um", first=(0.25, 0.25, 1.5), spacing=(0.5, 0.5, 3))
+            check_grid(volume, "global", first=(0.25, 0.25, 0.75), spacing=(0.5, 0.5, 3))
 
     def test_generated_pyramids_start_at_the_two_selected_native_levels(self, tmp_path: Path) -> None:
         write_manifest(tmp_path)
@@ -453,6 +456,9 @@ class TestAtera:
             assert isinstance(focus, DataTree)
             assert isinstance(volume, DataTree)
             assert isinstance(labels, DataTree)
+            check_grid(focus, "global", first=(0.25, 0.25), spacing=(0.5, 0.5))
+            check_grid(volume, "morphology_3d_um", first=(0.25, 0.25, 1.5), spacing=(0.5, 0.5, 3))
+            check_grid(labels, "global", first=(0.125, 0.125), spacing=(0.25, 0.25))
             assert list(focus.children) == list(volume.children) == list(labels.children) == ["scale0", "scale1"]
             assert focus["scale0"]["image"].shape == (4, 16, 32)
             assert volume["scale0"]["image"].shape == (1, 4, 16, 32)
@@ -569,7 +575,15 @@ class TestAtera:
         path.write_text(json.dumps(data))
         write_transcripts(tmp_path / "transcripts.zarr.zip")
         result = atera(tmp_path, elements=["transcripts"])
-        assert len(result.points["transcripts"].compute()) == 7
+        for dataset in before_and_after(result, tmp_path / "transcripts.zarr"):
+            points = dataset.points["transcripts"]
+            events = points.compute()
+            assert len(events) == 7
+            # The archive declares global micrometres, including the negative X tile.
+            xyz = events[["x", "y", "z"]].to_numpy()[[0, 4, 6]]
+            check_mapping(
+                get_transformation(points, "global"), xyz, [[0.125, 1.25, 0], [-2, 0.5, -0.75], [-1, 1, 0.75]]
+            )
         assert "atera_analysis_sw_version" not in result.attrs
 
     def test_unlinked_projected_table_without_cells_or_images(self, tmp_path: Path) -> None:
@@ -865,7 +879,13 @@ def test_all_available_products(tmp_path: Path) -> None:
             "morphology_3d",
         ),
     )
-    check_all_products("atera", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("atera", root, tmp_path / "available.zarr", expected)
+    for result in (expected, stored):
+        for raster in (result.images["morphology_focus"], *result.labels.values()):
+            check_grid(raster, "global", first=(0.125, 0.125), spacing=(0.25, 0.25))
+        check_grid(
+            result.images["morphology_3d"], "morphology_3d_um", first=(0.125, 0.125, 1.5), spacing=(0.25, 0.25, 3)
+        )
 
 
 @pytest.mark.parametrize("with_csc", [True, False])
