@@ -7,7 +7,6 @@ import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pandas as pd
 import pytest
 import tifffile
 from spatialdata.models import get_channel_names
@@ -16,7 +15,7 @@ from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.macsima import _metadata
-from tests._assertions import json_object
+from tests._assertions import json_object, json_records
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
     SCAN_CHANNELS,
@@ -43,12 +42,11 @@ def test_stray_biomarker(tmp_path: Path) -> None:
     xml = scan_xml().replace('K="Biomarker">CD3', 'K="Biomarker">')
     stray = '<MapAnnotation ID="Annotation:88"><Value><M K="Biomarker">CD4</M></Value></MapAnnotation>'
     write_xml(tmp_path / "0.tif", xml.replace("</StructuredAnnotations>", stray + "</StructuredAnnotations>"))
-    result = macsima(tmp_path)
-    assert get_channel_names(result.images["fullres_image"]) == ["CD3"]
-    var = result.tables["channel_table"].var
-    assert isinstance(var, pd.DataFrame)
-    assert var.loc["CD3", "fluorophore"] == "APC"
-    assert var.loc["CD3", "clone"] == "REA1151"
+    header = _header(tmp_path / "0.tif")
+    assert header.marker_and_image_type() == ("CD3", "stain")
+    annotations = header.annotations()
+    assert annotations.fluorophore == "APC"
+    assert annotations.clone == "REA1151"
 
 
 def test_multiple_referenced_maps_keep_all_declarations(tmp_path: Path) -> None:
@@ -64,10 +62,10 @@ def test_multiple_referenced_maps_keep_all_declarations(tmp_path: Path) -> None:
         .replace("</StructuredAnnotations>", linked + "</StructuredAnnotations>")
     )
     write_xml(path, xml)
-    assert _header(path).measurement() == ("CD3", "stain")
+    assert _header(path).marker_and_image_type() == ("CD3", "stain")
     write_xml(path, xml.replace('K="Biomarker">CD3', 'K="Biomarker">other', 1))
     with pytest.raises(ReaderFormatError, match="Biomarker"):
-        _header(path).measurement()
+        _header(path).marker_and_image_type()
 
 
 def test_preview_and_damaged_ome(tmp_path: Path) -> None:
@@ -98,16 +96,6 @@ def test_bad_declaration(tmp_path: Path, old: str, new: str, field: str) -> None
     write_xml(tmp_path / "0.tif", xml.replace(old, new))
     with pytest.raises(ReaderFormatError, match=field):
         _header(tmp_path / "0.tif")
-
-
-def test_conflicting_clone_only_affects_table(tmp_path: Path) -> None:
-    path = tmp_path / "0.tif"
-    write_xml(path, scan_xml().replace('K="Clone">REA1151', 'K="Clone">other', 1))
-    header = _header(path)
-    marker, kind = header.measurement()
-    assert marker == "CD3"
-    with pytest.raises(ReaderFormatError, match="Clone"):
-        header.table_row(marker, kind)
 
 
 def test_unreferenced_maps_and_duplicate_targets(tmp_path: Path) -> None:
@@ -154,12 +142,11 @@ def test_missing_marker_and_unused_dye(tmp_path: Path) -> None:
     )
     write_xml(path, xml)
     header = _header(path)
-    row = header.table_row(*header.measurement())
-    assert row.marker == "CD3"
-    assert row.fluorophore is None
+    assert header.marker_and_image_type() == ("CD3", "stain")
+    assert header.annotations().fluorophore is None
     write_xml(path, scan_xml().replace(">CD3</M>", "></M>"))
     with pytest.raises(ReaderFormatError, match="no marker") as caught:
-        _header(path).measurement()
+        _header(path).marker_and_image_type()
     assert any("v1.1" in note for note in caught.value.__notes__)
 
 
@@ -168,15 +155,16 @@ def test_mics_reagent_and_cycle_fallback(tmp_path: Path) -> None:
     xml = channel_ome_xml(MICS_CHANNELS[0], profile="MICS", file_name=path.name, index=0)
     write_xml(path, xml.replace(">CD15</M>", ">unrelated</M>").replace(">VIMC6</M>", ">unrelated</M>"))
     header = _header(path)
-    first = header.table_row(*header.measurement())
-    assert first.marker == "CD15"
+    first = header.annotations()
+    assert header.marker_and_image_type() == ("CD15", "stain")
     assert first.clone == "VIMC6"
     write_xml(path, re.sub(r'<M K="(?:Clone|Dye|Cycle)">[^<]*</M>', "", xml))
     header = _header(path)
-    assert header.table_row(*header.measurement()) == first
+    assert header.marker_and_image_type() == ("CD15", "stain")
+    assert header.annotations() == first
     write_xml(path, xml.replace("CD15__VIMC6", "CD15__VIM__C6"))
     header = _header(path)
-    assert header.table_row(*header.measurement()).clone == "VIM__C6"
+    assert header.annotations().clone == "VIM__C6"
     write_xml(path, xml.replace('K="MICS cycle ID">1', 'K="MICS cycle ID">2'))
     with pytest.raises(ReaderFormatError, match="cycle"):
         _header(path)
@@ -186,7 +174,7 @@ def test_only_selected_cycles_require_unambiguous_markers(tmp_path: Path) -> Non
     write_xml(tmp_path / "0.tif", scan_xml())
     xml = scan_xml(2).replace('K="Biomarker">CD279</M>', 'K="Biomarker">CD279</M><M K="Biomarker">CD8</M>')
     write_xml(tmp_path / "2.tif", xml, 2)
-    assert macsima(tmp_path, cycles=(1,)).tables["channel_table"].var_names.tolist() == ["CD3"]
+    assert get_channel_names(macsima(tmp_path, cycles=(1,)).images["fullres_image"]) == ["CD3"]
     with pytest.raises(ReaderFormatError, match="Biomarker") as error:
         macsima(tmp_path, cycles=(2,))
     assert any("2.tif" in note and "v1.1" in note for note in error.value.__notes__)
@@ -196,7 +184,7 @@ def test_exposure_units_only_apply_to_declared_exposure(tmp_path: Path) -> None:
     path = tmp_path / "0.tif"
     xml = scan_xml().replace('K="ExposureTimeUnit">ms</M>', 'K="ExposureTimeUnit">ms</M><M K="ExposureTimeUnit">s</M>')
     write_xml(path, xml.replace(">1212.52</M>", "> </M>"))
-    assert pd.isna(macsima(tmp_path).tables["channel_table"].var["exposure_ms"].iloc[0])
+    assert _header(path).annotations().exposure_ms is None
     write_xml(path, xml)
     with pytest.raises(ReaderFormatError, match="ExposureTimeUnit"):
         macsima(tmp_path)
@@ -209,7 +197,7 @@ def test_equivalent_repeated_values_and_instrument(tmp_path: Path) -> None:
     )
     write_xml(tmp_path / "0.tif", xml)
     header = _header(tmp_path / "0.tif")
-    assert header.software == "1.1.1"
+    assert header.software_version == "1.1.1"
     assert header.cycle == 1
 
 
@@ -292,9 +280,12 @@ def test_absent_optional_owners_and_local_counter(tmp_path: Path) -> None:
     xml = xml.replace("{72175bdd-a242-40fc-a960-0f991dd761fc}", "Experiment:0")
     write_xml(tmp_path / "0.tif", xml)
     result = macsima(tmp_path)
-    assert result.tables["channel_table"].var_names.tolist() == ["CD3"]
-    assert pd.isna(result.tables["channel_table"].var["well"].iloc[0])
-    assert json_object(result.attrs, "macsima", "regions", "region_001")["software_versions"] == []
+    image = json_object(result.attrs, "spatialdata_io", "elements", "fullres_image")
+    (channel,) = json_records(image["channels"])
+    assert channel["name"] == "CD3"
+    source = json_object(channel, "source")
+    assert source["well"] is None
+    assert source["software"] is None
 
 
 def test_rejects_oversize_description(tmp_path: Path) -> None:

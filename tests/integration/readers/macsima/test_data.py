@@ -7,14 +7,13 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 import numpy as np
-import pandas as pd
 import pytest
 import tifffile
 from spatialdata.models import get_channel_names
 from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io.readers.macsima import macsima
-from tests._assertions import json_object
+from tests._assertions import json_object, json_records
 from tests.integration.readers.macsima._fixtures import full_resolution
 
 if TYPE_CHECKING:
@@ -37,33 +36,9 @@ _OMAP23_FILES = (
     "C-004_S-000_S_FITC_R-01_W-D01_ROI-01_A-CD66b_C-REA306.tif",
     "C-015_S-000_B_DAPI_R-01_W-D01_ROI-01_A-DAPI.tif",
 )
-_EXPECTED = {
-    "macsima_omap10": pd.DataFrame(
-        {
-            "marker": ["CD15", "DAPI", "Bcl 2", "CD1c"],
-            "cycle": [1, 1, 2, 2],
-            "image_type": ["stain"] * 4,
-            "well": ["C-1"] * 4,
-            "roi_id": [1] * 4,
-            "fluorophore": ["APC", "DAPI", "FITC", "PE"],
-            "clone": ["VIMC6", pd.NA, "REA872", "REA694"],
-            "exposure_ms": [2304.0, 40.0, 96.0, 144.0],
-        },
-        index=["CD15", "DAPI", "Bcl 2", "CD1c"],
-    ),
-    "macsima_omap23": pd.DataFrame(
-        {
-            "marker": ["CD3", "DAPI", "CD279", "CD66b", "DAPI"],
-            "cycle": [1, 1, 2, 4, 15],
-            "image_type": ["stain", "stain", "stain", "stain", "bleach"],
-            "well": ["D01"] * 5,
-            "roi_id": [1] * 5,
-            "fluorophore": ["APC", "DAPI", "PE", "FITC", "DAPI"],
-            "clone": ["REA1151", pd.NA, "REA1165", "REA306", pd.NA],
-            "exposure_ms": [1212.52, 51.0, 322.12, 856.68, 51.0],
-        },
-        index=["CD3", "DAPI", "CD279", "CD66b", "DAPI_background"],
-    ),
+_LABELS = {
+    "macsima_omap10": ["CD15", "DAPI", "Bcl 2", "CD1c"],
+    "macsima_omap23": ["CD3", "DAPI", "CD279", "CD66b", "DAPI_background"],
 }
 _FILES = {"macsima_omap10": _OMAP10_FILES, "macsima_omap23": _OMAP23_FILES}
 _SOFTWARE = {"macsima_omap10": "v0.15.3", "macsima_omap23": "1.1.1"}
@@ -89,28 +64,49 @@ class TestMacsimaData:
         image = _image(result, "fullres_image")
         expected = np.stack([tifffile.imread(root / file) for file in _FILES[dataset]])
         np.testing.assert_array_equal(image.data.compute(), expected)
-        assert get_channel_names(result.images["fullres_image"]) == _EXPECTED[dataset].index.tolist()
+        assert get_channel_names(result.images["fullres_image"]) == _LABELS[dataset]
         transformation = get_transformation(result.images["fullres_image"], to_coordinate_system="global")
         assert isinstance(transformation, Scale)
         np.testing.assert_array_equal(transformation.scale, [17.0, 17.0])
-        table = result.tables["channel_table"]
-        assert isinstance(table.var, pd.DataFrame)
-        pd.testing.assert_frame_equal(table.var, _EXPECTED[dataset], check_dtype=False, check_index_type=False)
-        format_version = _FORMATS[dataset]
-        assert json_object(result.attrs, "spatialdata_io").get("format_version") == format_version
-        metadata = json_object(result.attrs, "macsima", "regions", "region_001")
-        assert metadata["folder"] == name
-        assert metadata["software_versions"] == [_SOFTWARE[dataset]]
-        assert metadata["format_versions"] == ([format_version] if format_version else [])
-        assert metadata["preprocessors"] == (["MACSiQView"] if dataset == "macsima_omap10" else ["QiPreprocessor"])
-        sources = []
-        for label, file in zip(_EXPECTED[dataset].index, _FILES[dataset], strict=True):
+        assert not result.tables
+        mics = dataset == "macsima_omap10"
+        metadata = json_object(result.attrs, "spatialdata_io")
+        assert metadata.get("format_version") == _FORMATS[dataset]
+        region = json_object(metadata, "acquisitions", "region_001")
+        assert region["spacing_xy_um"] == [17.0, 17.0]
+        assert region["source"] == {
+            "folder": name,
+            "profile": "MICS cycle type" if mics else "ScanType",
+            "well": "C-1" if mics else "D01",
+            "roi_id": "1",
+        }
+        channels = json_records(json_object(metadata, "elements", "fullres_image")["channels"])
+        assert [c["name"] for c in channels] == _LABELS[dataset]
+        assert [c["marker"] for c in channels] == (
+            _LABELS[dataset] if mics else ["CD3", "DAPI", "CD279", "CD66b", "DAPI"]
+        )
+        assert [c["image_type"] for c in channels] == (["stain"] * 4 if mics else ["stain"] * 4 + ["bleach"])
+        assert [c["exposure_ms"] for c in channels] == (
+            [2304, 40, 96, 144] if mics else [1212.52, 51, 322.12, 856.68, 51]
+        )
+        assert [c["fluorophore"] for c in channels] == (
+            ["APC", "DAPI", "FITC", "PE"] if mics else ["APC", "DAPI", "PE", "FITC", "DAPI"]
+        )
+        assert [c["clone"] for c in channels] == (
+            ["VIMC6", None, "REA872", "REA694"] if mics else ["REA1151", None, "REA1165", "REA306", None]
+        )
+        sources = [json_object(c, "source") for c in channels]
+        assert [s["cycle"] for s in sources] == (["1", "1", "2", "2"] if mics else ["1", "1", "2", "4", "15"])
+        for source, file in zip(sources, _FILES[dataset], strict=True):
             with tifffile.TiffFile(root / file) as tif:
                 xml = tif.ome_metadata
                 assert xml is not None
                 document = ET.fromstring(xml)  # noqa: S314 - Published, checksum-verified test data.
-                sources.append({"name": label, "file_uuid": document.get("UUID")})
-        assert metadata["products"] == {key: {"channels": sources} for key in ("fullres_image", "channel_table")}
+            assert source["file_uuid"] == document.get("UUID")
+            assert source["software"] == _SOFTWARE[dataset]
+            assert source["metadata_version"] == _FORMATS[dataset]
+            assert source["preprocessor"] == ("MACSiQView" if mics else "QiPreprocessor")
+            assert source["preprocessor_version"] == ("1.1.1 (git revision: v1.1.0-71-g55729a352)" if mics else "1.3.2")
 
     def test_renamed_release(self, tmp_path: Path, require_test_dataset: Callable[[str], Path]) -> None:
         source = require_test_dataset("macsima_omap23") / _OMAP23_FILES[0]

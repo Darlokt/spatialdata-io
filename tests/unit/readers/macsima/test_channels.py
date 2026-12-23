@@ -32,7 +32,7 @@ def test_identity_conflict_in_excluded_cycle(tmp_path: Path, original: str, chan
     write_xml(tmp_path / "1.tif", scan_xml(1).replace(">001<", "><"), 1)
     write_xml(tmp_path / "2.tif", scan_xml(2).replace(original, changed), 2)
     with pytest.raises(ReaderFormatError, match=field) as error:
-        macsima(tmp_path, cycles=[1], elements=["channel_table"])
+        macsima(tmp_path, cycles=[1])
     assert "0.tif" in str(error.value)
     assert sum("2.tif" in note and "v1.1" in note for note in error.value.__notes__) == 1
 

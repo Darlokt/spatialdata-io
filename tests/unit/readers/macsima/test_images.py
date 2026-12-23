@@ -16,6 +16,7 @@ from xarray import DataTree
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object, json_records
 from tests.integration.readers.macsima._fixtures import (
     SCAN_CHANNELS,
     ChannelSpec,
@@ -253,7 +254,14 @@ def test_common_position_and_equivalent_units(tmp_path: Path) -> None:
     write_channel(tmp_path, ChannelSpec("CD3", 1, "APC", offset=(-4, 2)), index=0, physical_size=("170", "nm"))
     spec = ChannelSpec("DAPI", 1, "DAPI", offset=(-4, 2))
     write_channel(tmp_path, spec, index=1)
-    image = full_resolution(macsima(tmp_path).images["fullres_image"])
+    result = macsima(tmp_path)
+    image = full_resolution(result.images["fullres_image"])
+    metadata = json_object(result.attrs, "spatialdata_io")
+    assert json_object(metadata, "acquisitions", "region_001")["spacing_xy_um"] == [0.17, 0.17]
+    channels = json_records(json_object(metadata, "elements", "fullres_image")["channels"])
+    for channel in channels:
+        assert json_object(channel, "source")["position_yx_px"] == [-4, 2]
+        assert "padding_yx" not in channel
     scale = get_transformation(image, to_coordinate_system="global")
     assert isinstance(scale, Scale)
     np.testing.assert_allclose(scale.scale, [0.17, 0.17])

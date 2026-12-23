@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from spatialdata_io._cli.commands.macsima import macsima_command
 
 if TYPE_CHECKING:
@@ -24,7 +26,7 @@ class TestMacsimaCommand:
             macsima_command,
             [
                 *("--input", str(tmp_path), "--output", str(output)),
-                *("--elements", "nuclei_image", "--elements", "channel_table"),
+                *("--elements", "nuclei_image", "--elements", "fullres_image"),
                 *("--layout", "multiple_regions"),
                 *("--regions", "B", "--regions", "A"),
                 *("--cycles", "3", "--cycles", "1"),
@@ -37,7 +39,7 @@ class TestMacsimaCommand:
         assert result.exit_code == 0, result.output
         reader.assert_called_once_with(
             tmp_path,
-            elements=("nuclei_image", "channel_table"),
+            elements=("nuclei_image", "fullres_image"),
             layout="multiple_regions",
             regions=("B", "A"),
             cycles=(3, 1),
@@ -49,9 +51,10 @@ class TestMacsimaCommand:
         )
         reader.return_value.write.assert_called_once_with(output, raster_compressor=None)
 
-    def test_unknown_product(self, tmp_path: Path, runner: CliRunner) -> None:
+    @pytest.mark.parametrize("product", ["channel_table", "nuclei_channel_table"])
+    def test_unknown_product(self, tmp_path: Path, runner: CliRunner, product: str) -> None:
         result = runner.invoke(
-            macsima_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), "--elements", "unknown"]
+            macsima_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), "--elements", product]
         )
         assert result.exit_code == 2
         assert "--elements" in result.output

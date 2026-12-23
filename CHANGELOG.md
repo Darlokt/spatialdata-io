@@ -253,12 +253,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   labels use method and product keys, and `table` includes measured targets.
   Sample-only segmentation directories are no longer supported.
   [MCMICRO guide](docs/readers/mcmicro.md)
-- **MACSima.** Select products with `elements`, regions with `layout` and
-  `regions`, and acquisition cycles with `cycles`. The defaults are
-  `fullres_image` and `channel_table`. Request `nuclei_image` and
-  `nuclei_channel_table` independently. All stains remain in the full
-  products. Multiple regions have ordinal key prefixes and independent
-  micrometre frames. [MACSima guide](docs/readers/macsima.md)
+- **MACSima.** The default returns `fullres_image`. Select `nuclei_image`
+  alone or alongside it with `elements`. Use `layout` and `regions` for
+  independent regions and `cycles` for measurements. Each image now has
+  ordered `channels` under `sdata.attrs["spatialdata_io"]["elements"]`.
+  Both standalone channel tables and their selectors have been removed.
+  Every read requires calibrated images and validates channel annotations
+  for emitted planes. Metadata-only conversion is no longer available.
+  [MACSima guide](docs/readers/macsima.md)
 - **Stereo-seq.** A plain read requires original cells and returns `cell_table`
   linked to `cell_centroids`. Choose products with `elements` or repeated
   `--elements`. Bins require stored sizes and analyses require explicit paths.

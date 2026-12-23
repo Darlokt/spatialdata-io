@@ -1,4 +1,4 @@
-"""MACSiQView source vocabularies and the channel-table contract."""
+"""MACSiQView source vocabularies, identifiers and exposure units."""
 
 from __future__ import annotations
 

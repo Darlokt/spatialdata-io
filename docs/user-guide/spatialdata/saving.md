@@ -52,8 +52,12 @@ The last line prints `None` when the reader could not establish a format
 version for the selection. See [a Xenium example](../troubleshooting.md#check-a-saved-result)
 for how the format and vendor software versions can differ.
 
-Other fields depend on the reader and your selection. For example, after a
-[Curio conversion](../../readers/curio.md#output), `stored.attrs["curio"]["sample_id"]`
+Other fields depend on the reader and your selection. For example,
+[MACSima](../../readers/macsima.md#import-metadata) records the measurements
+of each image in `provenance["elements"][image_key]["channels"]` in channel
+order. Use the same key as in `stored.images`.
+
+After a [Curio conversion](../../readers/curio.md#output), `stored.attrs["curio"]["sample_id"]`
 identifies the sample. With analysis enabled, the bead table also contains
 the metrics report in `stored.tables["table"].uns["curio_metrics"]`.
 [Saving just that AnnData table](legacy_anndata.md#use-or-save-a-reader-table)

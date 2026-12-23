@@ -1,9 +1,8 @@
 """Read co-registered MACSima measurements from processed MACS iQ View exports.
 
-Each selected region contributes independently requested images and unlinked
-channel tables. Inspection and annotation handling are eager. Image data
-remain lazy. Product provenance follows the emitted C axis or table index,
-including positions where the source lacks a document UUID.
+Each selected region contributes lazy images on one calibrated grid.
+The import record links each image to its region and describes the
+measurements in channel order. Inspection and annotation handling are eager.
 
 References
 ----------
@@ -22,22 +21,21 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.macsima._images import make_images
-from spatialdata_io.readers.macsima._layout import FULL_PRODUCTS, IMAGE_PRODUCTS, Element, discover_layout, is_visible
+from spatialdata_io.readers.macsima._images import align_planes, make_images
+from spatialdata_io.readers.macsima._layout import Element, discover_layout, is_visible
 from spatialdata_io.readers.macsima._schemas import MAX_ID
-from spatialdata_io.readers.macsima._tables import make_tables
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from pathlib import Path
 
-    from anndata import AnnData
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
+    from spatialdata_io.readers.macsima._channels import Channel, RegionAnnotations
     from spatialdata_io.readers.macsima._images import Padding
     from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
+    from spatialdata_io.readers.macsima._metadata import ChannelAnnotations
 
 
 def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> frozenset[T] | None:
@@ -80,60 +78,96 @@ def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] 
     return names
 
 
-def _metadata_values(values: Iterable[str | None]) -> list[JsonValue]:
-    """List each declared producer or version label once in lexical order."""
-    return [*sorted({value for value in values if value})]
-
-
-def _provenance(region: Region, padding: dict[int, Padding]) -> tuple[dict[str, JsonValue], set[str | None]]:
-    """Associate each output label with its source UUID and summarize only emitted measurements."""
-    emitted: set[int] = set()
-    by_product: dict[str, JsonValue] = {}
-    for product in region.products:
-        emitted.update(product.indices)
-        channels: list[JsonValue] = []
-        for i in product.indices:
-            channel = region.channels[i]
-            entry: dict[str, JsonValue] = {"name": channel.name, "file_uuid": channel.source.file_uuid}
-            if channel.image_type is None:
-                entry["unrecognized_image_type"] = channel.source.scan
-            if product.is_image and i in padding:
-                entry["padding_yx"] = [list(pair) for pair in padding[i]]
-            channels.append(entry)
-        by_product[product.key] = {"channels": channels}
-
-    sources = [region.channels[i].source for i in emitted]
-    formats = {s.metadata_version for s in sources}
-    record: dict[str, JsonValue] = {
-        "folder": region.name,
-        "profile": sources[0].acquisition.profile,
-        "software_versions": _metadata_values(s.software for s in sources),
-        "format_versions": _metadata_values(formats),
-        "preprocessors": _metadata_values(s.preprocessor for s in sources),
-        "preprocessor_versions": _metadata_values(s.preprocessor_version for s in sources),
-        "products": by_product,
+def _acquisition_record(region: Region, spacing_um: float) -> dict[str, JsonValue]:
+    """Publish well and ROI here only if every plane declared them."""
+    shared = region.annotations
+    source: dict[str, JsonValue] = {"folder": region.name, "profile": shared.profile}
+    if shared.well is not None:
+        source["well"] = shared.well
+    if shared.roi_id is not None:
+        source["roi_id"] = str(shared.roi_id)
+    return {
+        "frame": region.frame,
+        "units": "micrometer",
+        "spacing_xy_um": [spacing_um, spacing_um],
+        "source": source,
     }
-    if any(p.is_image for p in region.products):
-        record.update(frame=region.frame, unit="µm")
-    return record, formats
+
+
+def _channel_record(
+    channel: Channel,
+    annotations: ChannelAnnotations,
+    shared: RegionAnnotations,
+    position: tuple[int, int] | None,
+    padding: Padding | None,
+) -> dict[str, JsonValue]:
+    """Keep the original declarations distinct from the label, role and applied padding."""
+    header = channel.source
+    source: dict[str, JsonValue] = {
+        "cycle": str(header.cycle),
+        "scan": header.scan_code,
+        "file_uuid": header.file_uuid,
+        "software": header.software_version,
+        "metadata_version": header.metadata_version,
+        "preprocessor": header.preprocessor,
+        "preprocessor_version": header.preprocessor_version,
+        "position_yx_px": list(position) if position is not None else None,
+    }
+    if shared.well is None:
+        source["well"] = header.acquisition.well
+    if shared.roi_id is None:
+        roi = header.acquisition.roi_id
+        source["roi_id"] = str(roi) if roi is not None else None
+    record: dict[str, JsonValue] = {
+        "name": channel.name,
+        "marker": channel.marker,
+        "image_type": channel.image_type,
+        "fluorophore": annotations.fluorophore,
+        "clone": annotations.clone,
+        "exposure_ms": annotations.exposure_ms,
+        "source": source,
+    }
+    if padding:
+        record["padding_yx"] = [list(pair) for pair in padding]
+    return record
 
 
 def _assemble(layout: MacsimaLayout, raster: RasterOptions) -> SpatialData:
-    """Report a format version only if all emitted channels share one declaration."""
+    """Validate shared measurements once and give each image its own ordered records."""
     images: dict[str, DataArray | DataTree] = {}
-    tables: dict[str, AnnData] = {}
     versions: set[str | None] = set()
-    regions: dict[str, JsonValue] = {}
+    acquisitions: dict[str, JsonValue] = {}
+    elements: dict[str, JsonValue] = {}
     for region in layout.regions:
-        tables.update(make_tables(region))
-        region_images, padding = make_images(region, raster)
-        images.update(region_images)
-        regions[region.region_id], formats = _provenance(region, padding)
-        versions.update(formats)
+        annotations = {}
+        for i in region.plane_indices:
+            source = region.channels[i].source
+            annotations[i] = source.annotations()
+            versions.add(source.metadata_version)
 
-    result = SpatialData(images=images, tables=tables)
-    set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
-    result.attrs["macsima"] = {"regions": regions}
+        alignment = align_planes(region)
+        images.update(make_images(region, alignment, raster))
+        acquisitions[region.region_id] = _acquisition_record(region, alignment.spacing_um)
+        for product in region.products:
+            elements[product.key] = {
+                "acquisition_id": region.region_id,
+                "channels": [
+                    _channel_record(
+                        region.channels[i],
+                        annotations[i],
+                        region.annotations,
+                        alignment.positions[i],
+                        alignment.padding.get(i),
+                    )
+                    for i in product.indices
+                ],
+            }
+
+    result = SpatialData(images=images)
+    version = versions.pop() if len(versions) == 1 else None
+    record = set_reader_provenance(result.attrs, reader="macsima", format_version=version)
+    record["acquisitions"] = acquisitions
+    record["elements"] = elements
     return result
 
 
@@ -153,7 +187,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     """Read processed, co-registered MACSima OME-TIFFs from MACS iQ View.
 
     Supply one self-contained, single-plane TIFF per measurement. The
-    reader builds the channel table from OME annotations. See the
+    reader records OME annotations in image channel order. See the
     :doc:`MACSima guide </readers/macsima>` for single and multiple regions.
     Supported profiles use the Image annotations ``MICS cycle type``
     (observed in OMAP-10) or ``ScanType`` (OMAP-23). Raw acquisitions
@@ -164,12 +198,11 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     path
         Directory containing processed regions or channel files.
     elements
-        Pass ``"all"`` to include nuclear products wherever the stain remains
-        after cycle filtering. If supplied, the marker must occur in every region.
-        By default require both ``fullres_image`` and ``channel_table``.
-        A nonempty sequence replaces the defaults. Each product is
-        independent and required in every selected region. Request
-        ``nuclei_image`` or ``nuclei_channel_table`` for nuclear stains.
+        By default read ``fullres_image``. A nonempty sequence requires
+        ``fullres_image``, ``nuclei_image`` or both in every selected region.
+        Pass ``"all"`` to include the nuclear image wherever a DAPI stain
+        remains after cycle filtering. An explicitly supplied marker must
+        occur as a stain in every selected region.
     layout
         ``"single_region"`` reads one region recursively. With
         ``"multiple_regions"`` each visible immediate subdirectory
@@ -181,21 +214,21 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         Nonnegative integer cycle IDs, required in every selected region.
         Omit to include all cycles. Nuclear selection follows this filter.
     nuclei_marker
-        Exact stain marker from ``var["marker"]`` after cycle selection.
+        Exact original stain marker after cycle selection.
         Pass ``"DAPI"`` (the default) even when the channel label is
-        ``"R1 DAPI"``. Requires a nuclear product. Bleach, autofluorescence
-        and unknown acquisition types remain in the full products only.
+        ``"R1 DAPI"``. Requires nuclear image selection. Bleach,
+        autofluorescence and unknown types stay in the full image only.
     channel_names
         ``"marker"`` uses marker names. ``"cycle_marker"`` prefixes
         ``R<cycle>`` and a space. Bleach adds ``_background``. Repeats receive
-        suffixes ``(1)``, ``(2)``, and so on before deriving nuclear products.
+        suffixes ``(1)``, ``(2)``, and so on before selecting nuclear stains.
     scale_factors
         ``"auto"`` generates levels according to image and chunk size.
         Supply successive integer factors of at least two or ``()`` for
-        native resolution only. Table-only requests use the default.
+        native resolution only.
     chunks
         One positive size or a ``(c, y, x)`` tuple, by default
-        ``(1, 1024, 1024)``. Table-only requests use the default.
+        ``(1, 1024, 1024)``.
     path_policy
         ``"strict"`` keeps resolved sources inside the dataset root.
         ``"relaxed"`` permits staged links to external sources.
@@ -203,17 +236,12 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     Returns
     -------
     SpatialData
-        Each requested key names a lazy CYX image in the original dtype or
-        an independent unlinked AnnData with zero observations, no ``X`` and one
-        ``var`` row per channel. Multiple regions prefix keys with
-        ``region_001_``, ``region_002_``, etc., in lexical directory order
-        before filtering. Automatically skipped empty folders retain their
-        ordinals. The corresponding records under
-        ``attrs["macsima"]["regions"]`` give per-product labels and source
-        UUIDs in output order. Padded planes record ``padding_yx`` as
-        ``[[top, bottom], [left, right]]`` in native pixels. Unrecognized
-        codes appear under ``unrecognized_image_type``. A single region
-        uses record ``region_001``.
+        Lazy CYX images in the original dtype. Multiple regions prefix
+        keys with ``region_001_``, ``region_002_``, etc., in lexical
+        directory order before filtering. Empty folders retain their
+        ordinals. Under ``attrs["spatialdata_io"]``, each ``elements``
+        record holds ordered ``channels`` and an ``acquisition_id``
+        pointing into ``acquisitions``. A single region uses ``region_001``.
 
     Raises
     ------
@@ -245,12 +273,14 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     when both images are requested. Otherwise only the requested image
     planes determine the grid. Scale maps pixel centres to micrometres
     in ``global`` or the independent region frame, such as ``region_002``.
-    Table-only reads need no physical calibration. Unknown acquisition
-    codes retain their original text in ``image_type``. Table columns are
-    ``marker``, ``cycle`` (uint64),
-    ``image_type``, ``well``, ``roi_id`` (nullable UInt64), ``fluorophore``,
-    ``clone`` and ``exposure_ms`` (float64). Keep TIFFs available until
-    lazy reads or writes finish. A compressed strip may span a whole plane.
+    The reader checks calibration and any declared fluorophore, clone and
+    exposure for each emitted plane. It records the original marker, normalized
+    image type (None for unknown codes), fluorophore, clone and exposure
+    in milliseconds. Its ``source`` records the scan code, decimal cycle
+    string, document UUID, producer declarations and original YX position.
+    ``padding_yx`` gives [[top, bottom], [left, right]] in pixels when
+    applied. Keep TIFFs available until lazy reads or writes finish.
+    A compressed strip may span a whole plane.
 
     References
     ----------
@@ -268,15 +298,15 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     >>> from spatialdata_io import macsima
     >>> sdata = macsima(
     ...     "experiment",
-    ...     elements=("fullres_image", "channel_table"),
+    ...     elements=("fullres_image",),
     ...     layout="multiple_regions",
     ...     regions=("B",),
     ...     cycles=(1,),
     ...     channel_names="cycle_marker",
     ...     scale_factors=(),
     ... )
-    >>> channels = sdata.tables["region_002_channel_table"].var
-    >>> channels.index.tolist()
+    >>> elements = sdata.attrs["spatialdata_io"]["elements"]
+    >>> [ch["name"] for ch in elements["region_002_fullres_image"]["channels"]]
     ['R1 CD3', 'R1 DAPI']
 
     Select the nuclear stain by its original marker and compare the
@@ -284,23 +314,24 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
 
     >>> nuclear = macsima(
     ...     "experiment",
-    ...     elements=("nuclei_channel_table",),
+    ...     elements=("nuclei_image",),
     ...     layout="multiple_regions",
     ...     regions=("B",),
     ...     cycles=(1,),
     ...     nuclei_marker="DAPI",
     ...     channel_names="cycle_marker",
     ... )
-    >>> nuclear.tables["region_002_nuclei_channel_table"].var["marker"].to_dict()
+    >>> elements = nuclear.attrs["spatialdata_io"]["elements"]
+    >>> {ch["name"]: ch["marker"] for ch in elements["region_002_nuclei_image"]["channels"]}
     {'R1 DAPI': 'DAPI'}
     """
-    products = select_elements(elements, get_args(Element)) or FULL_PRODUCTS
+    products = select_elements(elements, get_args(Element)) or frozenset[Element](("fullres_image",))
     if nuclei_marker is not None:
         if not isinstance(nuclei_marker, str):
             message = "nuclei_marker must be a string."
             raise TypeError(message)
-        if not nuclei_marker.strip() or (products != "all" and products.issubset(FULL_PRODUCTS)):
-            message = "nuclei_marker requires a nonblank marker and a nuclear product."
+        if not nuclei_marker.strip() or (products != "all" and "nuclei_image" not in products):
+            message = "nuclei_marker requires a nonblank marker and nuclear image selection."
             raise ValueError(message)
 
     folders = _region_names(layout, regions)
@@ -311,14 +342,6 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     _choice("channel_names", channel_names, ("marker", "cycle_marker"))
 
     raster = make_raster_options(scale_factors, chunks)
-    if (
-        products != "all"
-        and products.isdisjoint(IMAGE_PRODUCTS)
-        and (raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS)
-    ):
-        message = "Nondefault scale_factors or chunks require an image."
-        raise ValueError(message)
-
     discovered = discover_layout(
         path,
         elements=products,

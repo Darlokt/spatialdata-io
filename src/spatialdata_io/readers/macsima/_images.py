@@ -17,6 +17,7 @@ References
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -30,8 +31,6 @@ from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
@@ -82,8 +81,18 @@ def _grid(metadata: TiffMetadata) -> tuple[float, tuple[int, int] | None]:
     return x, (int(py), int(px))
 
 
-def _alignment(region: Region, indices: Sequence[int]) -> tuple[float, dict[int, Padding]]:
-    """Calculate padding in YX order, keyed by the original regional channel index."""
+@dataclass(frozen=True, slots=True)
+class Alignment:
+    """Grid spacing, declared YX positions and applied padding by regional channel index."""
+
+    spacing_um: float
+    positions: dict[int, tuple[int, int] | None]
+    padding: dict[int, Padding]
+
+
+def align_planes(region: Region) -> Alignment:
+    """Inspect the grid once for all planes used by either image."""
+    indices = region.plane_indices
     first = region.channels[indices[0]].source
     with reading(first.context, first.path):
         scale, position = _grid(first.level.metadata)
@@ -120,7 +129,7 @@ def _alignment(region: Region, indices: Sequence[int]) -> tuple[float, dict[int,
     }
     if padding:
         warn_user(f"macsima: zero-padding planes in {region.directory} to a common YX shape of {shape}.")
-    return scale, padding
+    return Alignment(scale, positions, padding)
 
 
 def _validate_extent(scale: float, shape: tuple[int, int]) -> None:
@@ -140,20 +149,16 @@ def _plane(channel: Channel, padding: Padding | None) -> da.Array:
     return da.pad(data, padding, mode="constant", constant_values=0) if padding else data
 
 
-def make_images(region: Region, raster: RasterOptions) -> tuple[dict[str, DataArray | DataTree], dict[int, Padding]]:
+def make_images(region: Region, alignment: Alignment, raster: RasterOptions) -> dict[str, DataArray | DataTree]:
     """Build full and nuclear images on the same local micrometre grid.
 
     A nuclear-only request needs only the matching stain planes. When both
     products are requested, select stains from the full lazy stack using
     their original indices so that channel labels remain aligned.
     """
-    products = [p for p in region.products if p.is_image]
-    if not products:
-        return {}, {}
-
-    # Discovery orders the full image before its subset whenever both are requested.
-    indices = products[0].indices
-    scale, padding = _alignment(region, indices)
+    indices = region.plane_indices
+    scale = alignment.spacing_um
+    padding = alignment.padding
     planes = [_plane(region.channels[i], padding.get(i)) for i in indices]
     if padding:
         # Align chunk boundaries before stacking so distinct offsets do not fragment every channel.
@@ -162,7 +167,7 @@ def make_images(region: Region, raster: RasterOptions) -> tuple[dict[str, DataAr
     factors = raster.image_scale_factors(stack, element=f"MACSima region {region.name!r}")
 
     images = {}
-    for product in products:
+    for product in region.products:
         data = stack if product.indices == indices else stack[list(product.indices)]
         images[product.key] = Image2DModel.parse(
             data,
@@ -173,4 +178,4 @@ def make_images(region: Region, raster: RasterOptions) -> tuple[dict[str, DataAr
             scale_factors=factors,
             transformations={region.frame: Scale([scale, scale], axes=("x", "y"))},
         )
-    return images, padding
+    return images

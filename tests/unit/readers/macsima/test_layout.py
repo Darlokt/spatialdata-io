@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from spatialdata.models import get_channel_names
 
 from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import ReaderFormatError
@@ -50,7 +51,7 @@ def test_prunes_before_descent(tmp_path: Path) -> None:
     (tmp_path / "plain.txt").touch()
     (tmp_path / "nested").symlink_to(tmp_path, target_is_directory=True)
     write_channel(tmp_path / "dir.tif" / "sub", SCAN_CHANNELS[0], stored_name="A.TIFF", index=0)
-    assert macsima(tmp_path).tables["channel_table"].var_names.tolist() == ["CD3"]
+    assert get_channel_names(macsima(tmp_path).images["fullres_image"]) == ["CD3"]
     link = tmp_path / "broken.TiF"
     link.symlink_to(tmp_path / "absent")
     with pytest.raises(FileNotFoundError):
@@ -106,7 +107,7 @@ def test_logical_link_order_and_region_name(tmp_path: Path) -> None:
     (root / "b.tif").symlink_to(root / "0.bin")
     (tmp_path / "linked").symlink_to(root, target_is_directory=True)
     result = macsima(tmp_path, layout="multiple_regions")
-    assert json_object(result.attrs, "macsima", "regions", "region_001")["folder"] == "linked"
+    assert json_object(result.attrs, "spatialdata_io", "acquisitions", "region_001", "source")["folder"] == "linked"
     image = full_resolution(result.images["region_001_fullres_image"])
     np.testing.assert_array_equal(image.data.compute(), np.stack(planes[::-1]))
 

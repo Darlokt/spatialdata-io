@@ -18,23 +18,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.names import colliding_element_names
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.macsima._channels import select_channels
+from spatialdata_io.readers.macsima._channels import reconcile_identity, select_channels
 from spatialdata_io.readers.macsima._metadata import read_channel
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, PathPolicy
-    from spatialdata_io.readers.macsima._channels import Channel
+    from spatialdata_io.readers.macsima._channels import Channel, RegionAnnotations
     from spatialdata_io.readers.macsima._metadata import Header
 
-Element = Literal["fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"]
-FULL_PRODUCTS = frozenset[Element](("fullres_image", "channel_table"))
-IMAGE_PRODUCTS = frozenset[Element](("fullres_image", "nuclei_image"))
+Element = Literal["fullres_image", "nuclei_image"]
 _CONTEXT = SourceIdentity("macsima", "dataset layout")
 
 
@@ -44,7 +42,6 @@ class Product:
 
     key: str
     indices: range | tuple[int, ...]
-    is_image: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +52,14 @@ class Region:
     name: str
     region_id: str
     frame: str
+    annotations: RegionAnnotations
     channels: tuple[Channel, ...]
     products: tuple[Product, ...]
+
+    @property
+    def plane_indices(self) -> range | tuple[int, ...]:
+        """The first image covers all emitted measurements, including any shared stains."""
+        return self.products[0].indices
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,21 +118,18 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
 def _products(
     channels: tuple[Channel, ...], elements: frozenset[Element] | Literal["all"], nuclei_marker: str | None, prefix: str
 ) -> tuple[Product, ...]:
-    """Bind keys and channel positions once, with full products before their nuclear subsets."""
-    full = range(len(channels))
-    marker = nuclei_marker or "DAPI"
-    nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == marker)
+    """Place the full stack first so its planes can also supply the nuclear subset."""
     products = []
-    for element in get_args(Element):
-        if elements != "all" and element not in elements:
-            continue
-        indices = full if element in FULL_PRODUCTS else nuclear
-        if not indices:
-            if elements == "all" and nuclei_marker is None:
-                continue
+    if elements == "all" or "fullres_image" in elements:
+        products.append(Product(prefix + "fullres_image", range(len(channels))))
+    if elements == "all" or "nuclei_image" in elements:
+        marker = nuclei_marker or "DAPI"
+        nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == marker)
+        if nuclear:
+            products.append(Product(prefix + "nuclei_image", nuclear))
+        elif elements != "all" or nuclei_marker is not None:
             message = f"macsima: no stain for nuclei_marker={marker!r} in region containing {channels[0].source.path}."
             raise ValueError(message)
-        products.append(Product(prefix + element, indices, is_image=element in IMAGE_PRODUCTS))
     return tuple(products)
 
 
@@ -172,6 +172,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
             continue
 
         headers = _inspect(root, directory, entry, files)
+        annotations = reconcile_identity(headers)
         channels = select_channels(headers, cycles=cycles, channel_names=channel_names)
         key = f"region_{number:03d}"
         name = entry.name if multiple else Path(path).expanduser().name
@@ -181,6 +182,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
                 name=name if name not in ("", "..") else entry.name,
                 region_id=key,
                 frame=key if multiple else "global",
+                annotations=annotations,
                 channels=channels,
                 products=_products(channels, elements, nuclei_marker, prefix=f"{key}_" if multiple else ""),
             )

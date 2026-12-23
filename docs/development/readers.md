@@ -155,6 +155,7 @@ of the target its rows annotate.
 | Calibration shared by several products | Acquisition metadata for the corresponding source grid |
 | Processing decisions and diagnostics for one product | Metadata associated with its final element key, including any prefix |
 | Current grid, ordered channel labels and spatial mappings | Native axis coordinates and SpatialData transformations |
+| Measurement annotations in C order | `channels` on the image's import record, as in [MACSima](../readers/macsima.md#import-metadata) |
 | Cell, feature or event annotations | `obs`, `var`, points or shapes columns aligned to the corresponding rows |
 | Stored positions and their interpretation | Table `obsm` and `uns["spatialdata_io_positions"]` |
 | Table targets and instance IDs | Table `uns["spatialdata_attrs"]` and the referenced `obs` columns |

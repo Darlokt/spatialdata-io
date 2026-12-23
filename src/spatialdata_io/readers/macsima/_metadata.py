@@ -10,7 +10,7 @@ renamed source only when its UUID identifies this same document.
 
 Inspection closes every source. Reconcile cycle and region identity
 before filtering, then resolve names for selected cycles. Exposure,
-clone and fluorophore are interpreted only for requested table rows.
+clone and fluorophore are interpreted once per emitted measurement.
 
 References
 ----------
@@ -32,7 +32,7 @@ from xml.etree import ElementTree as ET
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.macsima._schemas import ChannelMetadata, exposure_ms, identifier, normalize_image_type
+from spatialdata_io.readers.macsima._schemas import exposure_ms, identifier, normalize_image_type
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.macsima._schemas import AcquisitionProfile, ImageType
+    from spatialdata_io.readers.macsima._schemas import AnnotationProfile, ImageType
 
 type Declaration = tuple[str, str]
 type Fields = defaultdict[str, list[Declaration]]
@@ -64,9 +64,9 @@ def _value(entries: Sequence[Declaration]) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Acquisition:
-    """Known region identifiers that must agree before any cycle selection."""
+    """Profile and acquisition identifiers declared by one plane."""
 
-    profile: AcquisitionProfile
+    profile: AnnotationProfile
     experiment: UUID | None
     plate: UUID | None
     well_id: UUID | None
@@ -77,12 +77,21 @@ class Acquisition:
 
 
 @dataclass(frozen=True, slots=True)
+class ChannelAnnotations:
+    """Optional reagent and exposure annotations for one emitted plane."""
+
+    fluorophore: str | None
+    clone: str | None
+    exposure_ms: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class Header:
     """One inspected YX plane with its acquisition identity and source annotations.
 
     The profile determines the source of each field during inspection.
-    Validate the marker after cycle selection and optical fields only for
-    emitted table rows.
+    Resolve the marker and image type for selected cycles. Validate reagent
+    and exposure annotations only for emitted planes.
     """
 
     path: Path
@@ -91,13 +100,13 @@ class Header:
     acquisition: Acquisition
     file_uuid: str | None
     cycle: int
-    scan: str
+    scan_code: str
     markers: tuple[Declaration, ...]
     clones: tuple[Declaration, ...]
     fluorophores: tuple[Declaration, ...]
     exposures: tuple[Declaration, ...]
     exposure_units: tuple[Declaration, ...]
-    software: str | None
+    software_version: str | None
     preprocessor: str | None
     preprocessor_version: str | None
 
@@ -106,14 +115,14 @@ class Header:
         """Identify this measurement when reporting a channel failure."""
         return SourceIdentity("macsima", "channel image", self.metadata_version)
 
-    def measurement(self) -> tuple[str, ImageType | None]:
+    def marker_and_image_type(self) -> tuple[str, ImageType | None]:
         """Resolve the biological marker and type for a selected cycle."""
-        image_type = normalize_image_type(self.scan)
+        image_type = normalize_image_type(self.scan_code)
         if image_type is None:
-            release = f" ({self.metadata_version})" if self.metadata_version else ""
+            version = f" ({self.metadata_version})" if self.metadata_version else ""
             warn_user(
-                f"macsima channel image{release} {self.path} has unknown image type {self.scan!r}. "
-                "Keeping the original label."
+                f"macsima channel image{version} {self.path} has unknown scan code {self.scan_code!r}. "
+                "This measurement has no assigned image type and cannot enter the nuclear image."
             )
         with reading(self.context, self.path):
             marker = _value(self.markers)
@@ -122,20 +131,14 @@ class Header:
                 raise ReaderFormatError(message)
         return marker, image_type
 
-    def table_row(self, marker: str, image_type: ImageType | None) -> ChannelMetadata:
-        """Interpret optional optical and exposure fields only for emitted rows."""
+    def annotations(self) -> ChannelAnnotations:
+        """Resolve fluorophore, clone and exposure after image selection."""
         with reading(self.context, self.path):
-            clone = _value(self.clones)
             text = _value(self.exposures)
-            return ChannelMetadata(
-                marker,
-                self.cycle,
-                image_type or self.scan,
-                self.acquisition.well,
-                self.acquisition.roi_id,
-                _value(self.fluorophores),
-                clone,
-                exposure_ms(text, _value(self.exposure_units) if text else None),
+            return ChannelAnnotations(
+                fluorophore=_value(self.fluorophores),
+                clone=_value(self.clones),
+                exposure_ms=exposure_ms(text, _value(self.exposure_units) if text else None),
             )
 
 
@@ -203,7 +206,7 @@ def _fields(owner: ET.Element | None, maps: dict[str, Sequence[Map.M]]) -> Field
 
 
 def _identity(
-    root: ET.Element, image: ET.Element, ome: OME, *, profile: AcquisitionProfile, roi: int | None
+    root: ET.Element, image: ET.Element, ome: OME, *, profile: AnnotationProfile, roi: int | None
 ) -> Acquisition:
     """Combine vendor UUIDs with well coordinates and ROI for region-wide consistency checks."""
     experiment = _owner(root, "Experiment", image=image)
@@ -231,7 +234,7 @@ def _cycle(entries: Sequence[Declaration]) -> int:
     return cycles.pop()
 
 
-def _software(instrument: Fields) -> str | None:
+def _software_version(instrument: Fields) -> str | None:
     """Compare both instrument version fields while allowing an optional leading v."""
     versions = [v for key in ("SoftwareVersion", "Software version") if (v := _value(instrument[key]))]
     if len({re.sub(r"^[vV](?=[0-9])", "", v.strip()) for v in versions}) > 1:
@@ -302,9 +305,9 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
 
         mics = _value(fields["MICS cycle type"])
         scan = _value(fields["ScanType"])
-        profile: AcquisitionProfile
+        profile: AnnotationProfile
         if mics and not scan:
-            profile, kind = "MICS cycle type", mics
+            profile, scan_code = "MICS cycle type", mics
             cycle_key, roi_key = "MICS cycle ID", "ROI ID"
             name = next((r.name or "" for screen in ome.screens for r in screen.reagents), "")
             marker, _, clone = name.partition("__")
@@ -312,7 +315,7 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
             clones = (("Clone", clone),) if clone.strip() else ()
             exposure, unit = "Exposure time", "Exposure time unit"
         elif scan and not mics:
-            profile, kind = "ScanType", scan
+            profile, scan_code = "ScanType", scan
             cycle_key, roi_key = "Cycle", "RoiId"
             markers = tuple(reagent["Biomarker"] or channel["Dye"])
             clones = (*reagent["Clone"], *channel["Clone"])
@@ -331,13 +334,13 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
             acquisition=_identity(root, image, ome, profile=profile, roi=roi_id),
             file_uuid=ome.uuid,
             cycle=_cycle(fields[cycle_key] + channel["Cycle"]),
-            scan=kind,
+            scan_code=scan_code,
             markers=markers,
             clones=clones,
             fluorophores=tuple(reagent["Fluorochrome"]),
             exposures=tuple(channel[exposure]),
             exposure_units=tuple(channel[unit]),
-            software=_software(_fields(instrument, maps)),
+            software_version=_software_version(_fields(instrument, maps)),
             preprocessor=_value(fields["Preprocessor"]),
             preprocessor_version=_value(fields["PreprocessorVersion"]),
         )

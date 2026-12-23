@@ -5,8 +5,8 @@
 ## Input
 
 For one region, point it at a folder of **registered, self-contained
-OME-TIFFs, one per measurement**. The reader builds a channel table
-from the annotations in these files. You need no separate metadata file.
+OME-TIFFs, one per measurement**. Each emitted plane needs physical
+pixel sizes. The reader takes channel annotations from the TIFF headers.
 
 ## Quick conversion
 
@@ -33,7 +33,7 @@ python -m spatialdata_io macsima -i run -o sample.zarr
 :::
 ::::
 
-The store contains `fullres_image` and its `channel_table`.
+The store contains `fullres_image` and its channel annotations.
 [Reopen the store](../user-guide/spatialdata/saving.md) or check the
 {option}`command options <python -m spatialdata_io macsima --input>`.
 
@@ -42,24 +42,26 @@ The store contains `fullres_image` and its `channel_table`.
 Continue with `sdata` from the Python tab.
 
 ```python
-channels = sdata.tables["channel_table"].var
-measurements = channels[["marker", "cycle", "image_type"]]
+metadata = sdata.attrs["spatialdata_io"]
+image_record = metadata["elements"]["fullres_image"]
+region = metadata["acquisitions"][image_record["acquisition_id"]]
+print(region["frame"], region["spacing_xy_um"])
+for channel in image_record["channels"]:
+    print(channel["name"], channel["marker"], channel["source"]["cycle"])
 ```
 
-Each row describes one channel of `sdata.images["fullres_image"]` in
-image order. The default reads one region recursively and keeps all measurements,
-including those with unfamiliar acquisition types. If separate folders hold different
-regions, use [multiple-region mode](#multiple-regions). Raw fields and
-experiment backups require processing and registration in MACS iQ View.
+Each entry describes one channel in image order. The default reads one region
+recursively and keeps all measurements, including those with unfamiliar
+acquisition types. If separate folders hold different regions, use
+[multiple-region mode](#multiple-regions). Raw fields and experiment backups
+require processing and registration in MACS iQ View.
 
 ## Output
 
 | Product | Contents | Default |
 | --- | --- | --- |
 | `fullres_image` | Lazy CYX image in the original pixel dtype | Required |
-| `channel_table` | Channel metadata in image order | Required |
 | `nuclei_image` | Lazy CYX subset of matching nuclear stains, including repeats | Explicit |
-| `nuclei_channel_table` | Channel metadata in nuclear image order | Explicit |
 
 For one region the product names are the element keys. With
 `layout="multiple_regions"`, the reader prefixes each key with the directory's
@@ -68,29 +70,49 @@ produces `region_002_fullres_image`. The order includes empty visible directorie
 and precedes selection. Selecting B alone from A and B therefore retains
 `region_002_`. Adding or removing directories can change these ordinals.
 
-### AnnData tables
+### Import metadata
 
-Use `table.var` for the channel metadata. Its index holds the unique display
-labels in image channel order. Each table has zero observations, `X=None`
-and no spatial link. You can read it independently.
+Look up an image by its exact key in `metadata["elements"]`. Its
+`acquisition_id` points to a record in `metadata["acquisitions"]`.
+One region uses `region_001`. Each acquisition gives the coordinate
+`frame`, `units` (`micrometer`), pixel spacing `spacing_xy_um` in X, Y
+order and a `source` with the logical `folder` name and MACS iQ View annotation `profile`.
 
-| Column | Type and meaning |
+The image's `channels` list follows the C axis. For example, two DAPI stains
+can have different `name` values such as `DAPI (1)` and `DAPI (2)` while
+both keep `marker="DAPI"`.
+
+| Channel field | Meaning |
 | --- | --- |
-| `marker` | Biological marker text without display suffixes or cycle prefix |
-| `cycle` | Acquisition cycle, uint64 |
-| `image_type` | `stain`, `bleach`, `autofluorescence` or the original unknown acquisition code |
-| `well` | External well identifier as text |
-| `roi_id` | Region of interest identifier, nullable UInt64 |
-| `fluorophore` | Optical label from the reagent's `Fluorochrome` |
-| `clone` | Antibody clone as text |
-| `exposure_ms` | Exposure time in milliseconds, float64 |
+| `name`, `marker` | Emitted label and original marker before prefixes or suffixes |
+| `image_type` | `stain`, `bleach`, `autofluorescence` or null for an unknown code |
+| `fluorophore`, `clone` | Reagent `Fluorochrome` and antibody clone |
+| `exposure_ms` | Exposure in milliseconds, including zero |
+| `source.cycle`, `source.scan`, `source.file_uuid` | Decimal cycle string, original acquisition code and OME document UUID |
+| `source.software`, `source.metadata_version` | Instrument software release and Image `MetadataVersion` |
+| `source.preprocessor`, `source.preprocessor_version` | Preprocessor and its release for this measurement |
+| `source.position_yx_px` | Declared plane position `[y, x]` in pixels, or null if absent |
+| `padding_yx` | Applied zero padding `[[top, bottom], [left, right]]` in native pixels. Omitted when the plane fills the grid |
 
-Missing optional text and ROI values use pandas missing values. Missing exposure
-is NaN. Cycles and ROI IDs accept unsigned ASCII decimal text with optional
-surrounding whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Exposure
-accepts finite nonnegative decimal numbers, including a decimal point or exponent,
-rounded to float64. A missing unit means milliseconds by reader policy. Other
-explicit units fail.
+The external well identifier `well` and region of interest `roi_id` each
+appear in the acquisition's `source` when every plane declares the value.
+Otherwise each channel's `source` records its own value or null. The reader
+determines this scope before filtering. Missing optional annotations are
+null (`None` in Python). An explicit position `[0, 0]` remains distinguishable
+from a missing position.
+
+Cycles and ROI IDs accept unsigned ASCII decimal text with optional surrounding
+whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Selection and
+ordering use integers. The store uses decimal strings without leading zeros
+to preserve every ID in JSON readers with limited numeric precision. Exposure
+accepts finite nonnegative decimal numbers, including a decimal point or
+exponent, rounded to float64. A missing unit means milliseconds by reader
+policy. Other explicit units fail.
+
+`metadata["format_version"]` is present only when all emitted measurements
+declare the same `MetadataVersion`. The reader omits unknown annotation
+fields and private paths. These records describe the [original import](../user-guide/spatialdata/saving.md#inspect-import-metadata).
+Subsetting or renaming images later can leave records out of date.
 
 ## Supported layouts
 
@@ -132,10 +154,10 @@ with both folder layouts. The producer version alone cannot identify the profile
 
 ## Selecting elements
 
-With `elements="all"`, read the image and channel table per region. Also return a
-nuclear image and nuclear channel table wherever a DAPI stain remains after cycle
-filtering. If you supply `nuclei_marker`, that marker must be present in every
-selected region.
+With `elements="all"`, each region contributes `fullres_image`. The reader
+adds `nuclei_image` wherever a DAPI stain remains after cycle filtering.
+If you supply `nuclei_marker`, that stain must be present in every selected
+region.
 
 An explicit nonempty `elements` sequence replaces the defaults. Every product and
 selected cycle is required in every requested region. Use exact immediate
@@ -148,31 +170,31 @@ from spatialdata_io import macsima
 
 sdata = macsima(
     "experiment",
-    elements=("fullres_image", "channel_table"),
+    elements=("fullres_image",),
     layout="multiple_regions",
     regions=("B",),
     cycles=(1,),
     channel_names="cycle_marker",
     scale_factors=(),
 )
-names = sdata.tables["region_002_channel_table"].var_names.tolist()
+image_record = sdata.attrs["spatialdata_io"]["elements"]["region_002_fullres_image"]
+names = [channel["name"] for channel in image_record["channels"]]
 ```
 
-With the illustrated directory order and cycle 1 stains CD3 and DAPI, the keys are
-`region_002_fullres_image` and `region_002_channel_table`. The labels in
-`names` are `R1 CD3` and `R1 DAPI` in that order.
+With the illustrated directory order and cycle 1 stains CD3 and DAPI,
+`names` contains `R1 CD3` and `R1 DAPI` in that order.
 
-For nuclear products, `nuclei_marker` matches the exact `var["marker"]`
-value. Use `DAPI` (the default) even if `var_names` shows `R1 DAPI` or
-`DAPI (1)`. At least one matching stain must remain in each region after
-cycle selection. A nuclear series stays on C
-even for a single stain. Requesting this subset leaves the full products
-unchanged. To keep only the first and last repeated stains for analysis, select
-those positions downstream on the nuclear C axis.
+For `nuclei_image`, `nuclei_marker` matches the original `marker` exactly.
+Use `DAPI` (the default) even if the display label is `R1 DAPI` or `DAPI (1)`.
+The nuclear image keeps its C axis even for a single stain. Selecting it
+leaves the full image unchanged. To keep only the first and last repeated
+stains for analysis, select those positions downstream on the nuclear C axis.
 
-Image-only reads ignore optional table annotations such as exposure. Table-only
-reads need a valid plane mapping but can omit pixel spacing. They accept only
-default raster options. Malformed OME declarations can still prevent a read.
+Every read returns images. Metadata-only conversion and separate AnnData
+panel tables are unavailable. For each emitted plane, the reader checks
+calibration and any declared fluorophore, clone and exposure. An invalid CD3 exposure or
+conflicting clone fails a full image read. A nuclear-only DAPI read skips
+those CD3 fields. Region identity checks still apply to every measurement.
 
 ## Coordinates and transformations
 
@@ -203,7 +225,7 @@ are outside the measurement. No resampling or stitching takes place.
 When both images are requested, the nuclear image uses the full image grid.
 When only the nuclear image is requested, its grid covers just the matching
 stains. Changing the selected cycles or images can therefore change the local
-origin and extent. Table selection has no effect on the grid.
+origin and extent.
 
 ## Format-specific behavior
 
@@ -226,7 +248,7 @@ origin and extent. Table selection has no effect on the grid.
   `AF` denotes autofluorescence. Both public exports contain stains. OMAP-23 also
   includes bleach. The reader uses the same mapping for both profiles.
   Unfamiliar nonblank codes trigger a warning and retain their original text
-  in `image_type`. They never receive a bleach suffix or enter nuclear products,
+  in `source.scan`. They never receive a bleach suffix or enter the nuclear image,
   even if the vendor text is literally `bleach` or `stain`. Missing or blank
   acquisition types still fail. Tests for `BleachCycle`, `AF`, unknown codes
   and position-aware padding use synthetic data.
@@ -235,16 +257,6 @@ origin and extent. Table selection has no effect on the grid.
   prefix is applied before numbering repeated labels, including the first, as
   `DAPI (1)`, `DAPI (2)` and so on. Selecting different cycles can change
   numbering. A collision with a real marker fails.
-- `sdata.attrs["macsima"]["regions"]["region_001"]` holds the logical folder
-  basename, profile, sorted producer and format versions, preprocessor names and
-  versions, and the frame and unit for images. Under `products`, every emitted key
-  has an ordered `channels` list with `name` and `file_uuid` (null if absent).
-  An unfamiliar code also appears under `unrecognized_image_type`. Each
-  padded image channel records `padding_yx` as
-  `[[top, bottom], [left, right]]` in native pixels. Omitted padding means
-  the plane already covers the image. Table records omit padding.
-  `sdata.attrs["spatialdata_io"]["format_version"]` is present only when
-  all emitted measurements declare the same `MetadataVersion`. Unknown annotation fields and private paths are omitted.
 
 ## Performance and memory
 
@@ -262,7 +274,7 @@ and `--cycles` for additional values.
 
 ```bash
 python -m spatialdata_io macsima -i experiment -o selected.zarr \
-    --elements fullres_image --elements channel_table \
+    --elements fullres_image \
     --layout multiple_regions --regions B --cycles 1 \
     --channel-names cycle_marker --scale-factors none
 ```

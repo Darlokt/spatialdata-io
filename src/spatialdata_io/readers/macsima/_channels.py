@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from spatialdata_io.readers.macsima._metadata import Header
-    from spatialdata_io.readers.macsima._schemas import ImageType
+    from spatialdata_io.readers.macsima._schemas import AnnotationProfile, ImageType
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,10 +43,20 @@ class Channel:
     name: str
 
 
-def _reconcile(headers: Sequence[Header]) -> None:
-    """Reject reused file UUIDs and inconsistent region identities even in omitted cycles."""
+@dataclass(frozen=True, slots=True)
+class RegionAnnotations:
+    """Declarations shared by every measurement before cycle or stain selection."""
+
+    profile: AnnotationProfile
+    well: str | None
+    roi_id: int | None
+
+
+def reconcile_identity(headers: Sequence[Header]) -> RegionAnnotations:
+    """Check all acquisition identities and file UUIDs, then return the shared annotations."""
     documents: dict[str, Path] = {}
     known: dict[str, tuple[str | int | UUID, Path]] = {}
+    missing: set[str] = set()
     for source in headers:
         with reading(source.context, source.path):
             if source.file_uuid is not None:
@@ -59,18 +69,25 @@ def _reconcile(headers: Sequence[Header]) -> None:
             for field in fields(Acquisition):
                 value = getattr(source.acquisition, field.name)
                 if value is None:
+                    missing.add(field.name)
                     continue
                 previous, path = known.setdefault(field.name, (value, source.path))
                 if value != previous:
                     message = f"Expected one {field.name} per region. Found {value!r} versus {previous!r} from {path}."
                     raise ReaderFormatError(message)
 
+    first = headers[0].acquisition
+    return RegionAnnotations(
+        profile=first.profile,
+        well=None if "well" in missing else first.well,
+        roi_id=None if "roi_id" in missing else first.roi_id,
+    )
+
 
 def select_channels(
     headers: Sequence[Header], *, cycles: frozenset[int] | None, channel_names: Literal["marker", "cycle_marker"]
 ) -> tuple[Channel, ...]:
-    """Reconcile the whole region, then order and number the selected cycles before nuclear selection."""
-    _reconcile(headers)
+    """Order and number the selected cycles before nuclear selection."""
     if cycles and (missing := cycles.difference(h.cycle for h in headers)):
         message = f"macsima: cycles {sorted(missing)} missing in region containing {headers[0].path}."
         raise ValueError(message)
@@ -79,11 +96,11 @@ def select_channels(
     for source in headers:
         if cycles is not None and source.cycle not in cycles:
             continue
-        marker, kind = source.measurement()
-        base = f"{marker}_background" if kind == "bleach" else marker
+        marker, image_type = source.marker_and_image_type()
+        base = f"{marker}_background" if image_type == "bleach" else marker
         if channel_names == "cycle_marker":
             base = f"R{source.cycle} {base}"
-        selected.append(Channel(source, marker, kind, base))
+        selected.append(Channel(source, marker, image_type, base))
 
     selected.sort(key=lambda c: (c.source.cycle, c.name, c.source.path.as_posix()))
     return _number_repeats(selected)

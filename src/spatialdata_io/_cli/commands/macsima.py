@@ -36,8 +36,8 @@ if TYPE_CHECKING:
 @click.command(name="macsima")
 @dataset_io_options
 @elements_option(
-    ("fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"),
-    help_text="Repeat for each required product. Defaults to fullres_image and channel_table.",
+    ("fullres_image", "nuclei_image"),
+    help_text="Repeat for each required image. Defaults to fullres_image.",
 )
 @click.option(
     "--layout",

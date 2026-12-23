@@ -1,12 +1,11 @@
-"""MACSiQView annotation vocabularies, units, and the channel-table contract.
+"""MACSiQView annotation vocabularies, identifiers and exposure units.
 
 Both Image discriminators use the same acquisition code mapping.
 Keep unfamiliar codes as text without assigning them a scientific role.
 Parse padded decimal cycle and ROI identifiers as exact uint64 values.
 ExposureTime and Exposure time denote milliseconds in the examples.
 The reader assumes milliseconds when no unit is present and represents
-missing values separately from zero. The Arrow schema fixes the column
-order, types and optional fields of each eager channel table.
+missing values separately from zero.
 
 References
 ----------
@@ -18,11 +17,8 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
-
-import pyarrow as pa
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
@@ -31,7 +27,7 @@ if TYPE_CHECKING:
 
 
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
-type AcquisitionProfile = Literal["MICS cycle type", "ScanType"]
+type AnnotationProfile = Literal["MICS cycle type", "ScanType"]
 
 _IMAGE_TYPES: Mapping[str, ImageType] = MappingProxyType(
     {
@@ -46,38 +42,6 @@ _IMAGE_TYPES: Mapping[str, ImageType] = MappingProxyType(
 # MACSiQView writes exposure times in milliseconds; an absent unit annotation
 # is read as milliseconds.
 EXPOSURE_UNIT = "ms"
-
-
-@dataclass(frozen=True, slots=True)
-class ChannelMetadata:
-    """Acquisition annotations of one channel, normalized across profiles.
-
-    ``marker`` retains the unsuffixed biological name. Cycles and ROI
-    identifiers are nonnegative uint64 values and ``exposure_ms`` is in milliseconds.
-    """
-
-    marker: str
-    cycle: int
-    image_type: str
-    well: str | None
-    roi_id: int | None
-    fluorophore: str | None
-    clone: str | None
-    exposure_ms: float | None
-
-
-CHANNEL_SCHEMA = pa.schema(
-    [
-        pa.field("marker", pa.string(), nullable=False),
-        pa.field("cycle", pa.uint64(), nullable=False),
-        pa.field("image_type", pa.string(), nullable=False),
-        pa.field("well", pa.string()),
-        pa.field("roi_id", pa.uint64()),
-        pa.field("fluorophore", pa.string()),
-        pa.field("clone", pa.string()),
-        pa.field("exposure_ms", pa.float64()),
-    ]
-)
 MAX_ID = 2**64 - 1
 _MAX_DECIMAL_DIGITS = 4300
 
