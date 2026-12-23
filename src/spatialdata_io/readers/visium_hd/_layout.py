@@ -44,8 +44,8 @@ Discovery keeps the requested matrices separate from the native grid
 used for calibration. With ``elements="all"``, a native directory without
 filtered counts can still calibrate larger bins, segmentation or images.
 Explicit source points use just their selected grids. Discovery reads
-identity attributes eagerly through ``_metadata``, which closes each HDF5
-file. The layout holds validated paths and identity values. The reader
+run metadata eagerly through ``_metadata``, which closes each HDF5
+file. The layout holds validated paths and run metadata. The reader
 loads counts and positions later and leaves raster pixels lazy.
 
 References
@@ -69,12 +69,12 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
-from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
+from spatialdata_io.readers.visium_hd._metadata import reconcile_run_metadata
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
-    from spatialdata_io.readers.visium_hd._metadata import Identity
+    from spatialdata_io.readers.visium_hd._metadata import RunMetadata
 
 _BIN_DIRECTORY = re.compile(r"square_(\d{3,})um")
 
@@ -145,7 +145,7 @@ class BinLayout:
 class DepositedBins:
     """Selected grids read independently of a native calibration directory."""
 
-    identity: Identity
+    run_metadata: RunMetadata
     bins: tuple[BinLayout, ...]
 
 
@@ -205,9 +205,9 @@ class ImageLayout:
 
 @dataclass(frozen=True, slots=True)
 class VisiumHDLayout:
-    """Validated immutable paths and the reconciled source identity."""
+    """Validated immutable paths and reconciled run metadata."""
 
-    identity: Identity
+    run_metadata: RunMetadata
     feature_slice: ArtifactFile | None
     base_positions: ArtifactFile
     base_scale_factors: ArtifactFile
@@ -632,7 +632,7 @@ def discover_layout(
     sources = [native.path] if native is not None else []
     sources.extend(grid.matrix.path for grid in bins)
     if base is None or deposited:
-        return DepositedBins(reconcile_identities(sources), bins)
+        return DepositedBins(reconcile_run_metadata(sources), bins)
 
     positions, scale = _grid_files(root, base)
     mappings = tuple(entry for entry in entries if _download_prefix(entry.name, _MAPPING_NAMES) is not None)
@@ -659,7 +659,7 @@ def discover_layout(
             feature = root.file(candidate or "feature_slice.h5")
 
     return VisiumHDLayout(
-        reconcile_identities(sources, feature_slice=feature),
+        reconcile_run_metadata(sources, feature_slice=feature),
         feature,
         positions,
         scale,

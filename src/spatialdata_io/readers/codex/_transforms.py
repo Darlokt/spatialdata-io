@@ -7,7 +7,7 @@ its calibration to locate those positions in micrometres.
 - ``experiment_file`` selects an Akoya ``experiment.json`` declaring
   ``xyResolution`` in nm/pixel. The HuBMAP acquisition schemas share
   ``zPitch``, ``tileWidth`` and ``tileHeight`` with ``xyResolution``. These
-  fields identify the native layout. An optional producer release is
+  fields identify the native layout. An optional experiment version is
   retained as provenance.
 
 If both calibrations are given they must agree exactly. The caller's
@@ -56,13 +56,13 @@ class Calibration:
         Micrometres per native table pixel.
     source
         Human-readable origin, recorded in the positions metadata.
-    producer_version
-        Software release from the experiment declaration when supplied.
+    experiment_version
+        Literal ``version`` from the experiment file when supplied.
     """
 
     pixel_size_um: float
     source: str
-    producer_version: str | None
+    experiment_version: str | None
 
 
 def validate_calibration(pixel_size_um: float | None, image_to_table: Affine | None) -> None:
@@ -84,7 +84,7 @@ def validate_calibration(pixel_size_um: float | None, image_to_table: Affine | N
 
 
 def read_experiment(path: ArtifactFile) -> Calibration:
-    """Read native pixel spacing and the optional producer release.
+    """Read native pixel spacing and the optional experiment version.
 
     Require the acquisition fields that identify an Akoya experiment and
     convert its positive finite XY resolution from nanometres to micrometres.
@@ -93,20 +93,20 @@ def read_experiment(path: ArtifactFile) -> Calibration:
     with reading(context, path):
         metadata = read_json_object(path)
 
-    producer_version = metadata.get("version")
-    if producer_version is not None and (
-        not isinstance(producer_version, str)
-        or not producer_version.strip()
-        or not re.fullmatch(r"[\w.+ ()-]+", producer_version)
+    experiment_version = metadata.get("version")
+    if experiment_version is not None and (
+        not isinstance(experiment_version, str)
+        or not experiment_version.strip()
+        or not re.fullmatch(r"[\w.+ ()-]+", experiment_version)
     ):
-        message = f"Expected a nonblank producer version string. Found {producer_version!r}."
+        message = f"Expected a nonblank experiment version string. Found {experiment_version!r}."
         failure = ReaderFormatError(message)
         add_source_note(failure, context, path)
         raise failure
-    context = SourceIdentity("codex", "experiment calibration", version=producer_version)
+    context = SourceIdentity("codex", "experiment calibration", version=experiment_version)
 
     # Both HuBMAP Akoya acquisition schemas require these fields with the same types.
-    # They identify the layout carrying the nanometre convention, independent of the software release.
+    # They identify the layout carrying the nanometre convention, independent of the experiment version.
     pitch = metadata.get("zPitch")
     width = metadata.get("tileWidth")
     height = metadata.get("tileHeight")
@@ -136,7 +136,7 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         failure = ReaderFormatError(message)
         add_source_note(failure, context, path)
         raise failure
-    return Calibration(size_um, _EXPERIMENT_SOURCE, producer_version)
+    return Calibration(size_um, _EXPERIMENT_SOURCE, experiment_version)
 
 
 def resolve_calibration(pixel_size_um: float | None, experiment: ArtifactFile | None) -> Calibration | None:

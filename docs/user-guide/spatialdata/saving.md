@@ -43,11 +43,11 @@ after reopening the store.
 ```python
 provenance = stored.attrs["spatialdata_io"]
 print(provenance["reader"])
-print(provenance["software_version"])
+print(provenance["package_version"])
 print(provenance.get("format_version"))
 ```
 
-`software_version` identifies the spatialdata-io package used for the import.
+`package_version` identifies the spatialdata-io package used for the import.
 The last line prints `None` when the reader could not establish a format
 version for the selection. See [a Xenium example](../troubleshooting.md#check-a-saved-result)
 for how the format and vendor software versions can differ.

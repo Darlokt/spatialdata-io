@@ -32,7 +32,7 @@ from spatialdata_io.readers.visium_hd._layout import (
 from spatialdata_io.readers.visium_hd._metadata import (
     ScaleFactors,
     read_bin_scale_factors,
-    read_source_metadata,
+    read_feature_slice_metadata,
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame
 from spatialdata_io.readers.visium_hd._transforms import SlideFrame
@@ -62,7 +62,7 @@ def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, CytAssis
     assert layout.images is not None
     assert layout.feature_slice is not None
     assert layout.images.cytassist is not None
-    registration = read_source_metadata(layout.feature_slice).cytassist
+    registration = read_feature_slice_metadata(layout.feature_slice).cytassist
     assert registration is not None
     return (
         layout.images,

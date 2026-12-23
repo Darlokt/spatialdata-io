@@ -66,7 +66,7 @@ class TestCodex:
         assert list(result.images) == (["fullres_image"] if image is not None else [])
         assert not result.labels
         assert not result.points
-        assert result.attrs["spatialdata_io"] == {"reader": "codex", "software_version": __version__}
+        assert result.attrs["spatialdata_io"] == {"reader": "codex", "package_version": __version__}
         assert json_object(result.attrs, "akoya", "regions", "reg001")["source_region"] == "1"
 
         table = result.tables["reg001_table"]
@@ -434,10 +434,10 @@ class TestCodexNativeLayouts:
         experiment = tmp_path / "experiment.json"
         experiment.write_text(json.dumps(experiment_metadata(version, 250)))
         separate = codex(tmp_path, experiment_file=experiment)
-        assert json_object(separate.attrs, "akoya")["experiment_version"] == version
-        assert json_object(separate.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
-        assert json_object(separate.attrs, "spatialdata_io")["format_version"] == "5"
         for data in before_and_after(separate, tmp_path / "separate.zarr"):
+            assert json_object(data.attrs, "akoya")["experiment_version"] == version
+            assert json_object(data.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
+            assert "format_version" not in json_object(data.attrs, "spatialdata_io")
             check_grid(data.images["reg001_fullres_image"], "image_um", first=(0.25, 0.25), spacing=(0.5, 0.5))
 
         affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))

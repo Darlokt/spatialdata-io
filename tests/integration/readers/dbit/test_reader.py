@@ -70,7 +70,7 @@ def test_source_order_and_annotations(tmp_path: Path) -> None:
         assert get_transformation(squares, get_all=True) == {"dbit_table_grid": Identity()}
     for table in (result.tables["table"], stored.tables["table"], ad.read_h5ad(tmp_path / "out.h5ad")):
         _check_table(table, source)
-    assert result.attrs["spatialdata_io"] == {"reader": "dbit", "software_version": __version__}
+    assert result.attrs["spatialdata_io"] == {"reader": "dbit", "package_version": __version__}
 
 
 def _check_table(table: ad.AnnData, source: ad.AnnData) -> None:

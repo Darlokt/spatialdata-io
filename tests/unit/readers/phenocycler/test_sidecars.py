@@ -25,7 +25,6 @@ def _read(source: Path, *names: str) -> dict[str, JsonValue]:
         path if path.suffix == ".csv" else None,
         names=set(names),
         channel_count=len(names),
-        detected_version="5",
     )
 
 
@@ -41,18 +40,17 @@ class TestReadSidecars:
             (".csv", b"Marker,Other\nCD3,too,many\n", "CSV"),
         ],
     )
-    def test_invalid_metadata_reports_path_and_version(
+    def test_invalid_metadata_reports_sidecar_source(
         self, tmp_path: Path, suffix: str, data: bytes, failure: str
     ) -> None:
         path = tmp_path / f"sample{suffix}"
         path.write_bytes(data)
         with pytest.raises(ReaderFormatError, match=failure) as exc:
-            _read(
-                path,
-                "CD3",
-            )
-        assert any("5" in note for note in exc.value.__notes__)
-        assert any(str(path) in note for note in exc.value.__notes__)
+            _read(path, "CD3")
+        artifact = "XPD protocol" if suffix == ".xpd" else "channels.csv"
+        notes = exc.value.__notes__
+        assert any(artifact in note and str(path) in note for note in notes)
+        assert all("(version " not in note for note in notes)
 
     @pytest.mark.parametrize("suffix", [".csv", ".xpd"])
     def test_sidecar_size_is_bounded(self, tmp_path: Path, mocker: MockerFixture, suffix: str) -> None:

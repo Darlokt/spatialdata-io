@@ -106,7 +106,7 @@ def native_bins(
     for source in layout.coarse:
         factor = source.size_um // SPOT_PITCH_UM
         grid = ((shape[0] + factor - 1) // factor, (shape[1] + factor - 1) // factor)
-        yield read_bin(source, grid, frame, version=layout.identity.spaceranger_version)
+        yield read_bin(source, grid, frame, version=layout.run_metadata.spaceranger_version)
 
 
 def deposited_bins(layout: DepositedBins, first: AlignedBin, frame: SlideFrame | None) -> Iterator[AlignedBin]:
@@ -116,7 +116,7 @@ def deposited_bins(layout: DepositedBins, first: AlignedBin, frame: SlideFrame |
     establish a physical extent or require registration across sizes.
     """
     yield first
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     # For n bins of k sites the native count is in ((n-1)k, nk].
     # Intersect the intervals, never assume that the last bin was full.
     factor = first.size_um // SPOT_PITCH_UM

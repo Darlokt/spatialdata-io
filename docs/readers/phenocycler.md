@@ -83,8 +83,13 @@ channels = product["channels"]
 A label record includes its element key and XY `labels_to_image` matrix.
 Masks and bit-depth variants belong to the same acquisition. There is no
 expression table or automatic segmentation.
-`sdata.attrs["spatialdata_io"]["format_version"]` holds the description
-version only when every required scan declares the same version.
+
+Each image product and its reference grid record `description_version`
+when all measured pages declare the same QPI XML version. If declarations
+differ, `page_versions` follows measurement order and uses `None` for a
+missing declaration. The XPD protocol has its own optional
+`region["xpd"]["format_version"]`. PhenoCycler omits the dataset-level
+`format_version`.
 
 ## Supported layouts
 

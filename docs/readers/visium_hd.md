@@ -93,7 +93,7 @@ A partial edge bin hides the precise native extent. The fit uses the
 observed grid to orient `global` and place its origin. These can differ
 slightly from a full import or a different choice of reference. Keep
 the same reference when comparing separate imports. The
-[registration record](#import-metadata) gives `method="coarse_positions"`
+[registration record](#import-metadata) gives `transform_source="coarse_positions"`
 and the reference size in `reference_bin_size_um`. The affine residuals
 measure approximation error on the selected grid. The uncertainty of the
 missing native edge remains unknown.
@@ -134,7 +134,7 @@ names. XY in `fullres_pixels` and `obsm["spatial_pixels"]` come directly
 from `pxl_col_in_fullres` and `pxl_row_in_fullres`. The table retains those
 columns, grid indices and tissue flags. There is no physical `spatial`
 embedding or `global` transform. The [registration record](#import-metadata)
-gives `method="unregistered"`, `frame="fullres_pixels"` and `units="pixel"`.
+gives `transform_source="unregistered"`, `frame="fullres_pixels"` and `units="pixel"`.
 It omits fit diagnostics for both explicit source points and automatic
 fallback. The reader checks the declared `microns_per_pixel` against bin
 size divided by the full-resolution diameter. This scalar alone cannot
@@ -304,7 +304,7 @@ record = sdata.attrs["spatialdata_io"]
 dataset = record["dataset"]
 source = dataset["source"]
 registration = dataset["registration"]
-print(registration["method"], registration["frame"], registration["units"])
+print(registration["transform_source"], registration["frame"], registration["units"])
 print(source["microns_per_pixel"])
 ```
 
@@ -318,7 +318,7 @@ use `frame="global"` and `units="micrometer"`. The record includes the
 reference grid size in `reference_bin_size_um` and the maximum and RMS
 [affine errors](#coordinates-and-transformations) in micrometres.
 
-| `registration["method"]` | Evidence |
+| `registration["transform_source"]` | Evidence |
 | --- | --- |
 | `feature_slice` | Declared microscope transform checked against the native 2 µm positions. |
 | `positions` | Microscope transform fitted from native 2 µm positions. |
@@ -343,7 +343,7 @@ leave the dataset-level `record["format_version"]` unset.
 | Lookup | Meaning |
 | --- | --- |
 | `source["spaceranger_version"]` | Common producer label after removing a leading `spaceranger-`. Any prerelease or vendor suffix must agree. |
-| `source["software_versions"]` | Sorted distinct literal producer labels. |
+| `source["spaceranger_version_labels"]` | Distinct HDF5 `software_version` labels in sorted order. For example, `"4.1.0"` and `"spaceranger-4.1.0"` identify the same release. |
 | `source["count_matrix"]["format_versions"]` | Sorted distinct positive integer HDF5 format versions of selected matrices. |
 | `source["feature_slice"]["format_version"]` | Text version declared by the feature slice. |
 | `source["microns_per_pixel"]` | Nominal size of one full-resolution microscope pixel in µm. |

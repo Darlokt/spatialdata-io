@@ -232,7 +232,7 @@ class TestCosmx:
         assert list(result.points) == ["transcripts"]
         assert result.attrs == {
             "cosmx": {"file_prefix": "Run_1", "transcript_targets": list(fixture.features)},
-            "spatialdata_io": {"reader": "cosmx", "software_version": __version__},
+            "spatialdata_io": {"reader": "cosmx", "package_version": __version__},
         }
         # Without calibration nothing is in global, which always means micrometres.
         assert sorted(result.coordinate_systems) == ["fov_10_pixels", "fov_2_pixels", "global_pixels"]

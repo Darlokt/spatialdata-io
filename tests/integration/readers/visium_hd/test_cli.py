@@ -57,7 +57,7 @@ class TestVisiumHDCommand:
         assert set(reopened.labels) == {"square_006um", "square_016um"}
 
         dataset = json_object(reopened.attrs, "spatialdata_io", "dataset")
-        assert json_object(dataset, "registration")["method"] == "coarse_positions"
+        assert json_object(dataset, "registration")["transform_source"] == "coarse_positions"
         for name, labels in reopened.labels.items():
             table = reopened.tables[name + "_table"]
             assert get_table_keys(table) == (name, "region", "instance_id")

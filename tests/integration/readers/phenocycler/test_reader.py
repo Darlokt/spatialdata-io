@@ -96,7 +96,8 @@ class TestPhenocycler:
         assert scan["generation"] == generation
         assert scan["software"] == software
         provenance = json_object(result.attrs, "spatialdata_io")
-        assert scan["description_version"] == provenance["format_version"] == "5"
+        assert scan["description_version"] == "5"
+        assert "format_version" not in provenance
         assert scan["pixel_size_um"] == [0.5, 0.5]
         assert [channel["page_index"] for channel in json_records(scan["channels"])] == ([0, 0, 0] if rgb else [0, 3])
         assert provenance["reader"] == "phenocycler"
@@ -284,14 +285,16 @@ class TestPhenocycler:
         assert channel["camera_bit_depth"] == 14
         assert channel["camera_offset_counts"] == 0
 
-    def test_mixed_versions_and_portable_fields(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("version", ["6", None])
+    def test_mixed_versions_and_portable_fields(self, tmp_path: Path, version: str | None) -> None:
         path = tmp_path / "mixed.qptiff"
         pixels = np.ones((16, 16), dtype="uint16")
         profile = json.dumps(
             {"experimentDescription": {"wells": [{"items": [{"markerName": "channel_0", "clone": "spurious"}]}]}}
         )
+        declaration = f"<DescriptionVersion>{version}</DescriptionVersion>" if version else ""
         second = (
-            "<PerkinElmer-QPI-ImageDescription><DescriptionVersion>6</DescriptionVersion>"
+            f"<PerkinElmer-QPI-ImageDescription>{declaration}"
             "<ImageType>FullResolution</ImageType><Biomarker>F4/80</Biomarker></PerkinElmer-QPI-ImageDescription>"
         )
         first = QpiPage(pixels, name="../secret", scan_profile=profile)
@@ -303,7 +306,9 @@ class TestPhenocycler:
         reopened = read_zarr(store)
         assert get_channel_names(reopened.images["fullres_image"]) == ["channel_0", "F4/80"]
         info = json_object(reopened.attrs, "akoya", "regions", "mixed")
-        assert json_object(info, "reference")["page_versions"] == ["5", "6"]
+        assert "format_version" not in json_object(reopened.attrs, "spatialdata_io")
+        assert json_object(info, "reference")["page_versions"] == ["5", version]
+        assert json_object(info, "products", "fullres_image")["page_versions"] == ["5", version]
         assert "spurious" not in json.dumps(info)
         assert "secret" not in json.dumps(info)
         other = second.replace("<ImageType>", "<AcquisitionSoftware>Fusion 1.0</AcquisitionSoftware><ImageType>")
@@ -624,7 +629,7 @@ def test_all_available_products(tmp_path: Path) -> None:
     write_qptiff(root / "A.er.qptiff")
     write_qptiff(root / "A.qptiff", dtype="uint8")
     expected = phenocycler(root, elements=("fullres_image", "companion_image"))
-    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected, format_version="5")
+    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected)
 
 
 def test_all_mixed_companions(tmp_path: Path) -> None:

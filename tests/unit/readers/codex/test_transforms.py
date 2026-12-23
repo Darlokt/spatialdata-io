@@ -78,10 +78,10 @@ class TestReadExperiment:
         calibration = read_experiment(ArtifactFile(path))
 
         assert calibration.pixel_size_um == resolution / 1000
-        assert calibration.producer_version == version
+        assert calibration.experiment_version == version
         assert "Akoya experiment xyResolution" in calibration.source
 
-    def test_optional_producer_release(self, tmp_path: Path) -> None:
+    def test_optional_experiment_version(self, tmp_path: Path) -> None:
         path = tmp_path / "experiment.json"
         metadata = experiment_metadata()
         metadata.pop("version")
@@ -90,14 +90,14 @@ class TestReadExperiment:
         calibration = read_experiment(ArtifactFile(path))
 
         assert calibration.pixel_size_um == 0.5
-        assert calibration.producer_version is None
+        assert calibration.experiment_version is None
 
     @pytest.mark.parametrize("value", [1.7, True, "/home/private", "token=secret", "", " \t"])
-    def test_invalid_producer_release(self, tmp_path: Path, value: object) -> None:
+    def test_invalid_experiment_version(self, tmp_path: Path, value: object) -> None:
         path = tmp_path / "experiment.json"
         path.write_text(json.dumps({**experiment_metadata(), "version": value}))
 
-        with pytest.raises(ReaderFormatError, match="producer version"):
+        with pytest.raises(ReaderFormatError, match="experiment version"):
             read_experiment(ArtifactFile(path))
 
     @pytest.mark.parametrize("value", [None, True, "377", 0, -1])
@@ -164,7 +164,7 @@ class TestResolveCalibration:
 
         assert calibration is not None
         assert calibration.pixel_size_um == 0.5
-        assert calibration.producer_version is None
+        assert calibration.experiment_version is None
         assert calibration.source.startswith("Caller-declared")
 
     @pytest.mark.parametrize("pixel_size_um", [None, 0.5])
@@ -176,7 +176,7 @@ class TestResolveCalibration:
 
         assert calibration is not None
         assert calibration.pixel_size_um == 0.5
-        assert calibration.producer_version == "1.5.0.38"
+        assert calibration.experiment_version == "1.5.0.38"
 
     def test_conflict(self, tmp_path: Path) -> None:
         path = tmp_path / "experiment.json"

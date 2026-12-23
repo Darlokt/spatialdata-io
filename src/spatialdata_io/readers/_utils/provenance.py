@@ -35,9 +35,10 @@ def set_reader_provenance(
     Returns
     -------
     dict
-        The new ``spatialdata_io`` record. Readers can add sections directly.
+        The new ``spatialdata_io`` record with the reader name, installed
+        ``package_version`` and optional ``format_version``.
     """
-    record: dict[str, JsonValue] = {"reader": reader, "software_version": __version__}
+    record: dict[str, JsonValue] = {"reader": reader, "package_version": __version__}
     if format_version is not None:
         record["format_version"] = format_version
     attrs["spatialdata_io"] = record

@@ -31,7 +31,7 @@ def _replace_metadata(path: ArtifactFile, text: str) -> None:
         handle.attrs["metadata_json"] = text
 
 
-class TestReadSourceMetadata:
+class TestReadFeatureSliceMetadata:
     """Verify read source metadata contracts."""
 
     def test_independent_homogeneous_scales(self, tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ class TestReadSourceMetadata:
         for key in ("spot_colrow_to_microscope_colrow", "microscope_colrow_to_spot_colrow"):
             matrices[key] = (np.array(matrices[key]) * 1e160).tolist()
         _replace_metadata(path, json.dumps(values))
-        actual = metadata.read_source_metadata(path)
+        actual = metadata.read_feature_slice_metadata(path)
         assert actual.microscope is not None
         np.testing.assert_allclose(actual.microscope / actual.microscope[2, 2], HOMOGRAPHY)
 
@@ -57,7 +57,7 @@ class TestReadSourceMetadata:
                 values["transform_matrices"][f"spot_colrow_to_{null}_colrow"] = None
                 values["transform_matrices"][f"{null}_colrow_to_spot_colrow"] = None
                 handle.attrs["metadata_json"] = json.dumps(values)
-        result = metadata.read_source_metadata(_source(tmp_path))
+        result = metadata.read_feature_slice_metadata(_source(tmp_path))
         assert result.shape == (17, 17)
         assert (result.microscope is None) == (null == "microscope")
         if result.microscope is not None:
@@ -75,7 +75,7 @@ class TestReadSourceMetadata:
         write_bundle(tmp_path)
         _replace_metadata(_source(tmp_path), text)
         with pytest.raises(ReaderFormatError):
-            metadata.read_source_metadata(_source(tmp_path))
+            metadata.read_feature_slice_metadata(_source(tmp_path))
 
     @pytest.mark.parametrize(
         "mode",
@@ -131,7 +131,7 @@ class TestReadSourceMetadata:
             matrices[key] = matrix_replacements[mode]
         _replace_metadata(path, json.dumps(values))
         with pytest.raises(ReaderFormatError):
-            metadata.read_source_metadata(path)
+            metadata.read_feature_slice_metadata(path)
 
     def test_unconsumed_fields_are_ignored(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -141,7 +141,7 @@ class TestReadSourceMetadata:
         del values["sample_id"]
         values["hd_layout_json"] = "not JSON"
         _replace_metadata(path, json.dumps(values))
-        result = metadata.read_source_metadata(path)
+        result = metadata.read_feature_slice_metadata(path)
         assert result.shape == (17, 17)
         np.testing.assert_array_equal(result.microscope, HOMOGRAPHY)
 
@@ -153,7 +153,7 @@ class TestReadSourceMetadata:
             # h5py stores Python bytes as a variable-length string and returns "\udcff".
             handle.attrs["metadata_json"] = value
         with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'metadata_json'"):
-            metadata.read_source_metadata(path)
+            metadata.read_feature_slice_metadata(path)
 
     def test_missing_attribute_and_io(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -161,15 +161,15 @@ class TestReadSourceMetadata:
         with h5py.File(path, "r+") as handle:
             del handle.attrs["metadata_json"]
         with pytest.raises(ReaderFormatError, match="attribute 'metadata_json' with value type NoneType"):
-            metadata.read_source_metadata(path)
+            metadata.read_feature_slice_metadata(path)
         path.unlink()
         with pytest.raises(FileNotFoundError) as error:
-            metadata.read_source_metadata(path)
+            metadata.read_feature_slice_metadata(path)
         assert error.value.errno == errno.ENOENT
 
 
-class TestReadIdentity:
-    """Verify read identity contracts."""
+class TestReadRunMetadata:
+    """Read run identifiers and version labels from one HDF5 artifact."""
 
     @pytest.mark.parametrize(
         "version",
@@ -180,13 +180,13 @@ class TestReadIdentity:
         with h5py.File(path, "w") as handle:
             handle.attrs["software_version"] = version
             handle.attrs["library_ids"] = np.array([b"sample"])
-        result = metadata.read_identity(path)
+        result = metadata.read_run_metadata(path)
         assert result.spaceranger_version == version.removeprefix("spaceranger-")
-        assert result.source_software_versions == (version,)
+        assert result.spaceranger_version_labels == (version,)
         assert result.library_id == "sample"
         with h5py.File(path, "r+") as handle:
             del handle.attrs["library_ids"]
-        assert metadata.read_identity(path).library_id is None
+        assert metadata.read_run_metadata(path).library_id is None
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -210,9 +210,9 @@ class TestReadIdentity:
                 handle.attrs["software_version"] = value
             handle.attrs["library_ids"] = np.array([b"sample"])
         original = value.decode() if isinstance(value, bytes) else value
-        result = metadata.read_identity(path)
+        result = metadata.read_run_metadata(path)
         assert result.spaceranger_version == expected
-        assert result.source_software_versions == (() if original is None else (original,))
+        assert result.spaceranger_version_labels == (() if original is None else (original,))
         assert result.library_id == "sample"
 
     @pytest.mark.parametrize(
@@ -229,7 +229,7 @@ class TestReadIdentity:
         with h5py.File(path, "w") as handle:
             handle.attrs["software_version"] = value
         with pytest.raises(ReaderFormatError) as error:
-            metadata.read_identity(path)
+            metadata.read_run_metadata(path)
         assert any(str(path) in note for note in error.value.__notes__)
         assert found in str(error.value)
 
@@ -249,7 +249,7 @@ class TestReadIdentity:
             handle.attrs["software_version"] = "4.1.0"
             handle.attrs["library_ids"] = value
         with pytest.raises(ReaderFormatError) as error:
-            metadata.read_identity(path)
+            metadata.read_run_metadata(path)
         assert any("4.1.0" in note for note in error.value.__notes__)
         assert found in str(error.value)
 
@@ -263,7 +263,7 @@ class TestReadIdentity:
         with h5py.File(path, "w") as handle:
             handle.attrs["software_version"] = "4.1.0"
             handle.attrs["library_ids"] = value
-        assert metadata.read_identity(path) == metadata.Identity("4.1.0", "sample", ("4.1.0",))
+        assert metadata.read_run_metadata(path) == metadata.RunMetadata("4.1.0", "sample", ("4.1.0",))
 
     def test_rejects_malformed_matrix_format_version(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "counts.h5")
@@ -271,7 +271,7 @@ class TestReadIdentity:
             handle.attrs["version"] = -2
 
         with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as error:
-            metadata.read_identity(path)
+            metadata.read_run_metadata(path)
         assert any(str(path) in note for note in error.value.__notes__)
 
     def test_feature_slice_version_requires_text(self, tmp_path: Path) -> None:
@@ -280,7 +280,7 @@ class TestReadIdentity:
             handle.attrs["version"] = 2
 
         with pytest.raises(ReaderFormatError, match="attribute 'version'") as error:
-            metadata.read_identity(path, feature_slice=True)
+            metadata.read_run_metadata(path, feature_slice=True)
         assert any(str(path) in note for note in error.value.__notes__)
 
     def test_attribute_io_failure_is_attributed_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -291,14 +291,14 @@ class TestReadIdentity:
         mocker.patch.object(h5py.AttributeManager, "__getitem__", side_effect=failure)
 
         with pytest.raises(OSError, check=lambda error: error is failure):
-            metadata.read_identity(path)
+            metadata.read_run_metadata(path)
 
         assert sum("visium_hd count identity" in note for note in failure.__notes__) == 1
 
     def test_unreadable_file(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "identity.h5")
         with pytest.raises(FileNotFoundError) as error:
-            metadata.read_identity(path)
+            metadata.read_run_metadata(path)
         assert "count identity" in "".join(error.value.__notes__)
 
 
@@ -376,7 +376,7 @@ class TestReadBinScaleFactors:
                 metadata.read_bin_scale_factors(path, 2)
 
 
-class TestReconcileIdentities:
+class TestReconcileRunMetadata:
     """Every consumed source must belong to one coherent producer export."""
 
     @staticmethod
@@ -394,7 +394,7 @@ class TestReconcileIdentities:
         self._write(paths[1], "4.0.1", "sample")
         if reverse:
             paths.reverse()
-        assert metadata.reconcile_identities(paths) == metadata.Identity(
+        assert metadata.reconcile_run_metadata(paths) == metadata.RunMetadata(
             "4.0.1", "sample", ("4.0.1", "spaceranger-4.0.1")
         )
 
@@ -402,8 +402,8 @@ class TestReconcileIdentities:
         paths = [ArtifactFile(tmp_path / name) for name in ("raw.h5", "feature_slice.h5")]
         for path in paths:
             self._write(path, "3.1.2", None)
-        spy = mocker.spy(metadata, "read_identity")
-        assert metadata.reconcile_identities([paths[0], paths[1], paths[0]]) == metadata.Identity(
+        spy = mocker.spy(metadata, "read_run_metadata")
+        assert metadata.reconcile_run_metadata([paths[0], paths[1], paths[0]]) == metadata.RunMetadata(
             "3.1.2", None, ("3.1.2",)
         )
         assert spy.call_count == 2
@@ -415,7 +415,7 @@ class TestReconcileIdentities:
         self._write(paths[0], "4.0.1", "sample")
         self._write(paths[1], version, "sample")
         with pytest.raises(ReaderFormatError) as caught:
-            metadata.reconcile_identities(paths)
+            metadata.reconcile_run_metadata(paths)
         assert any(str(paths[1]) in note for note in caught.value.__notes__)
         assert any(version in note for note in caught.value.__notes__)
 
@@ -424,7 +424,7 @@ class TestReconcileIdentities:
         for path, library_id in zip(paths, (None, "sample", "other"), strict=True):
             self._write(path, "4.0.1", library_id)
         with pytest.raises(ReaderFormatError) as caught:
-            metadata.reconcile_identities(paths)
+            metadata.reconcile_run_metadata(paths)
         assert any(str(paths[2]) in note for note in caught.value.__notes__)
         assert any("4.0.1" in note for note in caught.value.__notes__)
         assert "sample" in str(caught.value)
@@ -432,7 +432,7 @@ class TestReconcileIdentities:
 
     def test_empty_sources(self) -> None:
         with pytest.raises(ReaderFormatError, match="identity-bearing"):
-            metadata.reconcile_identities([])
+            metadata.reconcile_run_metadata([])
 
     @pytest.mark.parametrize("position", [0, 1, 2])
     def test_sources_without_version_do_not_constrain(self, tmp_path: Path, position: int) -> None:
@@ -441,7 +441,9 @@ class TestReconcileIdentities:
         paths = [ArtifactFile(tmp_path / f"{index}.h5") for index in range(3)]
         for path, version in zip(paths, versions, strict=True):
             self._write(path, version, None)
-        assert metadata.reconcile_identities(paths) == metadata.Identity("4.1.0", None, ("4.1.0", "spaceranger-4.1.0"))
+        assert metadata.reconcile_run_metadata(paths) == metadata.RunMetadata(
+            "4.1.0", None, ("4.1.0", "spaceranger-4.1.0")
+        )
 
     def test_no_source_with_version(self, tmp_path: Path) -> None:
         paths = [ArtifactFile(tmp_path / name) for name in ("first.h5", "second.h5")]
@@ -449,14 +451,14 @@ class TestReconcileIdentities:
         self._write(paths[1], None, None)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            assert metadata.reconcile_identities(paths) == metadata.Identity(None, "sample")
+            assert metadata.reconcile_run_metadata(paths) == metadata.RunMetadata(None, "sample")
 
     def test_conflict_across_source_without_version(self, tmp_path: Path) -> None:
         paths = [ArtifactFile(tmp_path / name) for name in ("first.h5", "second.h5", "third.h5")]
         for path, version in zip(paths, ("4.0.1", None, "spaceranger-4.1.0"), strict=True):
             self._write(path, version, None)
         with pytest.raises(ReaderFormatError) as caught:
-            metadata.reconcile_identities(paths)
+            metadata.reconcile_run_metadata(paths)
         assert any(str(paths[2]) in note for note in caught.value.__notes__)
         assert "software_version='4.1.0'" in str(caught.value)
         assert "software_version='4.0.1' shared by all consumed sources" in str(caught.value)
@@ -466,5 +468,5 @@ class TestReconcileIdentities:
         self._write(paths[0], "4.0.1", "sample")
         self._write(paths[1], None, "other")
         with pytest.raises(ReaderFormatError) as caught:
-            metadata.reconcile_identities(paths)
+            metadata.reconcile_run_metadata(paths)
         assert any(str(paths[1]) in note for note in caught.value.__notes__)

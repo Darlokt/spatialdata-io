@@ -463,13 +463,11 @@ def _assemble(
 
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
     akoya: dict[str, JsonValue] = {"regions": metadata}
-    if calibration and calibration.producer_version:
-        akoya["experiment_version"] = calibration.producer_version
+    if calibration and calibration.experiment_version:
+        akoya["experiment_version"] = calibration.experiment_version
     result.attrs["akoya"] = akoya
 
-    versions = {scan.format_version for scan in scans.values()}
-    version = versions.pop() if len(versions) == 1 and len(scans) == len(layout.regions) else None
-    set_reader_provenance(result.attrs, reader="codex", format_version=version)
+    set_reader_provenance(result.attrs, reader="codex")
     return result
 
 

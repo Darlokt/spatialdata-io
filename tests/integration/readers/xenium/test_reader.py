@@ -143,7 +143,7 @@ class TestXenium:
             np.testing.assert_array_equal(translation.translation, [HALF, HALF])
         assert isinstance(global_transform(result.points["transcripts"]), Identity)
 
-        provenance = {"reader": "xenium", "software_version": __version__}
+        provenance = {"reader": "xenium", "package_version": __version__}
         if profile.version is not None:
             provenance["format_version"] = ".".join(str(part) for part in profile.version if part is not None)
         assert result.attrs["spatialdata_io"] == provenance

@@ -102,12 +102,12 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class Identity:
+class RunMetadata:
     """Optional run identity and separately scoped HDF5 schema declarations."""
 
     spaceranger_version: str | None
     library_id: str | None
-    source_software_versions: tuple[str, ...] = ()
+    spaceranger_version_labels: tuple[str, ...] = ()
     count_matrix_format_versions: tuple[int, ...] = ()
     feature_slice_format_version: str | None = None
 
@@ -122,7 +122,7 @@ class ScaleFactors:
 
 
 @dataclass(frozen=True, slots=True)
-class SourceMetadata:
+class FeatureSliceMetadata:
     """Grid shape in row, column order and forward maps retained after closing the feature slice."""
 
     shape: tuple[int, int]
@@ -187,7 +187,7 @@ def _library_id(raw: object) -> str | None:
     return None if raw is None else decode_hdf5_text(raw, attribute="library_ids")
 
 
-def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identity:
+def read_run_metadata(path: ArtifactFile, *, feature_slice: bool = False) -> RunMetadata:
     """Read the selected HDF5 artifact's run identity and format declaration.
 
     Keep the original software label alongside the normalized release.
@@ -199,31 +199,31 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
     version: str | None = None
     try:
         with h5py.File(path, "r") as source:
-            software: tuple[str, ...] = ()
+            labels: tuple[str, ...] = ()
             if "software_version" in source.attrs:
                 text = decode_hdf5_text(source.attrs["software_version"], attribute="software_version")
                 version = text.removeprefix("spaceranger-") or text
-                software = (text,)
+                labels = (text,)
 
             library_id = _library_id(source.attrs.get("library_ids"))
             declared: object = source.attrs.get("version")
             if declared is None:
-                return Identity(version, library_id, software)
+                return RunMetadata(version, library_id, labels)
             if feature_slice:
-                return Identity(
+                return RunMetadata(
                     version,
                     library_id,
-                    software,
+                    labels,
                     feature_slice_format_version=decode_hdf5_text(declared, attribute="version"),
                 )
 
-            return Identity(version, library_id, software, (decode_matrix_version(declared),))
+            return RunMetadata(version, library_id, labels, (decode_matrix_version(declared),))
     except Exception as error:
         add_source_note(error, SourceIdentity("visium_hd", artifact, version), path)
         raise
 
 
-def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: ArtifactFile | None = None) -> Identity:
+def reconcile_run_metadata(counts: Sequence[ArtifactFile], *, feature_slice: ArtifactFile | None = None) -> RunMetadata:
     """Reconcile declared run identities across the selected HDF5 artifacts.
 
     Read a shared matrix once, even when it supplies both bins and
@@ -241,12 +241,12 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
 
     version: str | None = None
     library_id: str | None = None
-    software_versions: set[str] = set()
+    labels: set[str] = set()
     matrix_versions: set[int] = set()
     feature_version: str | None = None
     for path in paths:
         is_feature_slice = path == feature_slice
-        candidate = read_identity(path, feature_slice=is_feature_slice)
+        candidate = read_run_metadata(path, feature_slice=is_feature_slice)
         artifact = "feature slice identity" if is_feature_slice else "count identity"
         context = SourceIdentity("visium_hd", artifact, candidate.spaceranger_version or version)
 
@@ -260,7 +260,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
                 add_source_note(failure, context, path)
                 raise failure
             version = candidate.spaceranger_version
-            software_versions.update(candidate.source_software_versions)
+            labels.update(candidate.spaceranger_version_labels)
 
         if candidate.library_id is not None:
             if library_id is not None and candidate.library_id != library_id:
@@ -277,9 +277,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
         if is_feature_slice:
             feature_version = candidate.feature_slice_format_version
 
-    return Identity(
-        version, library_id, tuple(sorted(software_versions)), tuple(sorted(matrix_versions)), feature_version
-    )
+    return RunMetadata(version, library_id, tuple(sorted(labels)), tuple(sorted(matrix_versions)), feature_version)
 
 
 def _matrix(value: object, *, name: str) -> NDArray[np.float64] | None:
@@ -341,7 +339,7 @@ def _matrix_pair(values: dict[str, object], frame: str) -> NDArray[np.float64] |
     return first
 
 
-def read_source_metadata(path: ArtifactFile) -> SourceMetadata:
+def read_feature_slice_metadata(path: ArtifactFile) -> FeatureSliceMetadata:
     """Validate feature metadata, retaining dimensions and the forward registration maps.
 
     Require the manufactured 2 µm pitch. For each camera, check that
@@ -367,12 +365,12 @@ def read_source_metadata(path: ArtifactFile) -> SourceMetadata:
 
     rows = _dimension(values, "nrows")
     cols = _dimension(values, "ncols")
-    return SourceMetadata((rows, cols), microscope, cytassist)
+    return FeatureSliceMetadata((rows, cols), microscope, cytassist)
 
 
 def read_deposited_scales(layout: DepositedBins) -> dict[str, JsonValue]:
     """Publish preview scales for grids that share the finest grid's nominal pixel size."""
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     bins: dict[str, JsonValue] = {}
     pixel_size = None
     for source in layout.bins:
@@ -389,14 +387,14 @@ def read_deposited_scales(layout: DepositedBins) -> dict[str, JsonValue]:
     return {"microns_per_pixel": pixel_size, "bins": bins}
 
 
-def source_declarations(identity: Identity) -> dict[str, JsonValue]:
+def source_record(run_metadata: RunMetadata) -> dict[str, JsonValue]:
     """Keep the reconciled producer release separate from each HDF5 schema."""
     source: dict[str, JsonValue] = {}
-    if identity.spaceranger_version is not None:
-        source["spaceranger_version"] = identity.spaceranger_version
-        source["software_versions"] = list(identity.source_software_versions)
-    if identity.count_matrix_format_versions:
-        source["count_matrix"] = {"format_versions": list(identity.count_matrix_format_versions)}
-    if identity.feature_slice_format_version is not None:
-        source["feature_slice"] = {"format_version": identity.feature_slice_format_version}
+    if run_metadata.spaceranger_version is not None:
+        source["spaceranger_version"] = run_metadata.spaceranger_version
+        source["spaceranger_version_labels"] = list(run_metadata.spaceranger_version_labels)
+    if run_metadata.count_matrix_format_versions:
+        source["count_matrix"] = {"format_versions": list(run_metadata.count_matrix_format_versions)}
+    if run_metadata.feature_slice_format_version is not None:
+        source["feature_slice"] = {"format_version": run_metadata.feature_slice_format_version}
     return source

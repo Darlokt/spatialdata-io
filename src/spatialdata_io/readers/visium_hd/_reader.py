@@ -55,8 +55,8 @@ from spatialdata_io.readers.visium_hd._layout import (
 from spatialdata_io.readers.visium_hd._metadata import (
     read_bin_scale_factors,
     read_deposited_scales,
-    read_source_metadata,
-    source_declarations,
+    read_feature_slice_metadata,
+    source_record,
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame, read_grid_shape
 from spatialdata_io.readers.visium_hd._schemas import validate_bin_barcodes
@@ -73,7 +73,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.visium_hd._bins import BinProducts
     from spatialdata_io.readers.visium_hd._counts import Counts
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
-    from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
+    from spatialdata_io.readers.visium_hd._metadata import FeatureSliceMetadata, ScaleFactors
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 _MIN_VERIFIABLE_SITES = 5
@@ -162,13 +162,15 @@ def _selection(  # noqa: PLR0913 - Public product choices.
     return selection
 
 
-def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, CytAssistImage | None]:
+def _read_calibration(
+    layout: VisiumHDLayout,
+) -> tuple[FeatureSliceMetadata | None, ScaleFactors, CytAssistImage | None]:
     """Check selected calibrations and registration prerequisites before a grid scan."""
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     metadata = None
     if layout.feature_slice is not None:
         with reading(SourceIdentity("visium_hd", "feature slice metadata", version), layout.feature_slice):
-            metadata = read_source_metadata(layout.feature_slice)
+            metadata = read_feature_slice_metadata(layout.feature_slice)
     cytassist = None
     if layout.images is not None and layout.images.cytassist is not None:
         if metadata is None or metadata.cytassist is None:
@@ -200,7 +202,7 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tu
         return None
     if native is not None and layout.native is not None and layout.native.role == "raw":
         return native.counts
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     raw = read_counts(nuclei.raw, role="raw", version=version)
     with reading(SourceIdentity("visium_hd", "matrix barcodes", version), raw.path):
         validate_bin_barcodes(raw.obs.index, SPOT_PITCH_UM, shape)
@@ -208,10 +210,10 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tu
 
 
 def _native_reference(
-    layout: VisiumHDLayout, metadata: SourceMetadata | None
+    layout: VisiumHDLayout, metadata: FeatureSliceMetadata | None
 ) -> tuple[SlideFrame, tuple[int, int], AlignedBin | None]:
     """Fit the native grid, collecting rows only when a native matrix was selected."""
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     if metadata is None:
         with reading(SourceIdentity("visium_hd", "tissue positions", version), layout.base_positions):
             shape = read_grid_shape(layout.base_positions)
@@ -246,7 +248,7 @@ def _deposit_reference(
     selected grids have been verified and the result assembled.
     """
     reference = layout.bins[0]
-    version = layout.identity.spaceranger_version
+    version = layout.run_metadata.spaceranger_version
     size = reference.size_um
     with reading(SourceIdentity("visium_hd", "tissue positions", version), reference.positions):
         shape = read_grid_shape(reference.positions)
@@ -282,11 +284,13 @@ def _deposit_reference(
 
 
 def _registration(
-    frame: SlideFrame, method: Literal["coarse_positions", "positions", "feature_slice"], reference_bin_size_um: int
+    frame: SlideFrame,
+    transform_source: Literal["coarse_positions", "positions", "feature_slice"],
+    reference_bin_size_um: int,
 ) -> dict[str, JsonValue]:
     """Describe the microscope affine over the grid used to fit it."""
     return {
-        "method": method,
+        "transform_source": transform_source,
         "frame": "global",
         "units": "micrometer",
         "reference_bin_size_um": reference_bin_size_um,
@@ -304,8 +308,8 @@ def _publish_metadata(
 ) -> None:
     """Attach the shared registration and describe only the products actually emitted."""
     dataset: dict[str, JsonValue] = {"source": source, "registration": registration}
-    if layout.identity.library_id is not None:
-        dataset["library_id"] = layout.identity.library_id
+    if layout.run_metadata.library_id is not None:
+        dataset["library_id"] = layout.run_metadata.library_id
     if isinstance(layout, DepositedBins):
         dataset["bin_counts"] = layout.bins[0].matrix.role
     if bins.points:
@@ -330,8 +334,8 @@ def _read_products(
     make_var_names_unique: bool,
 ) -> SpatialData:
     """Calibrate once, consume shared counts and assemble the selected products in order."""
-    version = layout.identity.spaceranger_version
-    source = source_declarations(layout.identity)
+    version = layout.run_metadata.spaceranger_version
+    source = source_record(layout.run_metadata)
     build_bins = partial(
         bin_products,
         version=version,
@@ -348,12 +352,16 @@ def _read_products(
         source.update(read_deposited_scales(layout))
         frame, first, warning = _deposit_reference(layout, bin_geometry)
         if frame is None:
-            registration: dict[str, JsonValue] = {"method": "unregistered", "frame": "fullres_pixels", "units": "pixel"}
+            registration: dict[str, JsonValue] = {
+                "transform_source": "unregistered",
+                "frame": "fullres_pixels",
+                "units": "pixel",
+            }
         else:
             registration = _registration(frame, "coarse_positions", first.size_um)
         products = build_bins(deposited_bins(layout, first, frame), frame)
     else:
-        metadata, scales, cytassist = _metadata(layout)
+        metadata, scales, cytassist = _read_calibration(layout)
         frame, shape, native = _native_reference(layout, metadata)
         fitted = metadata is None or metadata.microscope is None
         source["microns_per_pixel"] = scales.microns_per_pixel

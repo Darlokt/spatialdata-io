@@ -91,7 +91,7 @@ def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ru
     bundle.root.rename("offline")
     namespace: dict[str, object] = {}
     run_guide("user-guide/spatialdata/saving.md", namespace)
-    assert namespace["provenance"] == {"reader": "xenium", "software_version": __version__, "format_version": "5.0.0"}
+    assert namespace["provenance"] == {"reader": "xenium", "package_version": __version__, "format_version": "5.0.0"}
     for path in ("python.zarr", "sample.zarr"):
         stored = read_zarr(path)
         assert {(kind, name) for kind, name, _ in stored.gen_elements()} == {

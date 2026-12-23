@@ -87,9 +87,14 @@ For unnumbered CIM scans see [scan selection](#instrument-manager-scans).
 The regional `source_region` preserves the literal cell region. CIM metadata
 retains the complete `scan_stem`, measured spacing and stage coordinates
 when available. Channel summaries describe emitted marker sets and CIM
-images. `sdata.attrs["spatialdata_io"]["format_version"]` holds the QPI
-description version only when all regions share it. Acquisition software releases and FCS encodings are
-independent of this version.
+images.
+
+Each CIM region records the QPI XML `description_version` when all measured
+pages agree. If declarations differ, `page_versions` follows measurement
+order and uses `None` for a missing declaration. The optional
+`sdata.attrs["akoya"]["experiment_version"]` comes from `experiment.json`.
+Acquisition software and FCS encodings have independent versions.
+CODEX omits the dataset-level `format_version`.
 
 ### AnnData tables
 
@@ -187,8 +192,8 @@ scans such as `Sample_reg002.qptiff` use `reg002` independently of those
 ranks. For other QPI generations see [PhenoCycler](phenocycler.md).
 
 The supported layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
-CIM scans and experiment declarations from releases 1.5.0.38 and 1.7.0.6.
-Identify the layout by its files. The experiment release alone is insufficient.
+CIM scans and experiment files declaring `version` values `1.5.0.38` and
+`1.7.0.6`. The files and their fields identify the layout.
 
 ## Selecting elements
 

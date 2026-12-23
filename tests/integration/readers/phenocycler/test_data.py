@@ -145,7 +145,7 @@ class TestPhenoCyclerPublicScans:
         assert len(set(names)) == scan.shape[0]
         provenance = json_object(sdata.attrs, "spatialdata_io")
         assert provenance["reader"] == "phenocycler"
-        assert provenance["format_version"] == scan.version
+        assert "format_version" not in provenance
         metadata = json_object(sdata.attrs, "akoya", "regions", scan.region, "products", element)
         channels = json_records(metadata["channels"])
         assert metadata["generation"] == scan.generation
@@ -184,9 +184,10 @@ class TestPhenoCyclerPublicScans:
         codex_data = codex(source, scale_factors=(), chunks=(1, 512, 512))
         provenance = json_object(codex_data.attrs, "spatialdata_io")
         assert provenance["reader"] == "codex"
-        assert provenance["format_version"] == "3"
+        assert "format_version" not in provenance
         region = "Arlene_Tonsil_9x9"
         cim = json_object(codex_data.attrs, "akoya", "regions", region)
+        assert cim["description_version"] == "3"
         product = json_object(pheno.attrs, "akoya", "regions", region, "products", "fullres_image")
         for field in ("channels", "description_version", "generation", "stage_position_um", "pixel_size_um"):
             assert cim[field] == product[field]

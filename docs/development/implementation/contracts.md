@@ -176,8 +176,9 @@ open their own handles and close them on failure as well as success.
 
 Call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_version=version)`
 once after assembly. It replaces `result.attrs["spatialdata_io"]` with a fresh
-record containing `reader` and `software_version`. Pass a known dataset format
-as `format_version` or omit it when unknown. Passing `None` also omits the field.
+record containing `reader` and the installed spatialdata-io `package_version`.
+Pass a known dataset format as `format_version`. Omit it or pass `None`
+when the version is unknown.
 The helper returns the new record. Add `dataset`, `acquisitions` or `elements`
 directly to it when the selection has additional metadata. See the
 [Visium HD example](../../readers/visium_hd.md#import-metadata).
@@ -189,9 +190,12 @@ Document how unknown summary fields are handled. See [Xenium metadata](../../rea
 Build [reader metadata](../readers.md#choose-where-metadata-belongs) from
 the validated inputs and calculations already used for the selected products.
 Keep each producer and release with the source that declares them. A file
-schema version alone cannot establish the dataset format. Keep source
-declarations separate from reader choices and fit diagnostics. Reuse the
-typed inputs for calibration and linkage without reading back published JSON.
+schema version alone cannot establish the dataset format. Reserve `source`
+for a nonempty object of declarations on a dataset, acquisition, element or
+channel. Put reader choices and fit diagnostics on the record they describe.
+For example, Visium HD records the origin of its microscope mapping in
+`dataset["registration"]["transform_source"]`. Reuse the typed inputs for
+calibration and linkage without reading back published JSON.
 
 - Use string keys, lists and finite JSON values. Omit absent sections.
   Preserve zero, false and valid empty strings. Use `null` where a missing

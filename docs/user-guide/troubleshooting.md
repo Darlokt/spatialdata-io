@@ -70,11 +70,11 @@ stored = read_zarr("mouse-ileum.zarr")
 print(stored)
 provenance = stored.attrs["spatialdata_io"]
 print(provenance["reader"])
-print(provenance["software_version"])
+print(provenance["package_version"])
 print(provenance.get("format_version"))
 ```
 
-The software version identifies the spatialdata-io package used for the
+`package_version` identifies the spatialdata-io release used for the
 conversion. A reader also records the on-disk format version when it can
 identify one. The two versions can differ from the vendor's software release.
 For example, the tutorial uses Xenium Onboard Analysis 3.0 data with file

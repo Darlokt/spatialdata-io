@@ -60,7 +60,7 @@ def _check_provenance(data: SpatialData, reader: str, format_version: str | None
         {"spatialdata_io_reader", "spatialdata_io_software_version", "spatialdata_io_format_version"}
     )
     record = json_object(data.attrs, "spatialdata_io")
-    expected = {"reader": reader, "software_version": __version__}
+    expected = {"reader": reader, "package_version": __version__}
     if format_version is not None:
         expected["format_version"] = format_version
     sections = {"dataset", "acquisitions", "elements"}

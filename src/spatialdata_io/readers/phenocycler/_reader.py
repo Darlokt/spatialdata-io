@@ -158,9 +158,9 @@ def _region_attributes(region: Region, grid: Placement) -> dict[str, JsonValue]:
     """Record the reference grid and compare sidecars with measured channel identities."""
     scan = region.reference
     reference: dict[str, JsonValue] = {"role": region.role, "shape_yx": list(grid.shape)}
-    if scan.format_version is not None:
-        reference["description_version"] = scan.format_version
-    elif len(set(scan.page_versions)) > 1:
+    if scan.description_version is not None:
+        reference["description_version"] = scan.description_version
+    elif scan.page_versions:
         reference["page_versions"] = list(scan.page_versions)
     if scan.pixel_size_um is not None:
         reference["pixel_size_um"] = list(scan.pixel_size_um)
@@ -177,7 +177,6 @@ def _region_attributes(region: Region, grid: Placement) -> dict[str, JsonValue]:
             region.channels_csv,
             names=marker_names,
             channel_count=len(scan.channels),
-            detected_version=scan.format_version,
         ),
     }
 
@@ -197,12 +196,10 @@ def _assemble(
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
     attrs: dict[str, JsonValue] = {}
-    versions = set()
 
     for region in regions:
         grid = grids[region.prefix.removesuffix("_")]
         products: dict[str, JsonValue] = {}
-        versions.add(region.reference.format_version)
         attrs[region.name] = _region_attributes(region, grid) | {"products": products}
 
         for product, scan in _intensities(region, elements).items():
@@ -216,7 +213,6 @@ def _assemble(
                 context=SourceIdentity("phenocycler", product),
             )
             products[product] = {"key": key, **scan_attributes(scan, coordinates)}
-            versions.add(scan.format_version)
 
         if region.mask is not None:
             key = region.prefix + "instance_labels"
@@ -227,9 +223,7 @@ def _assemble(
             products["instance_labels"] = {"key": key, "labels_to_image": [list(row) for row in matrix]}
 
     result = SpatialData(images=images, labels=labels, attrs={"akoya": {"regions": attrs}})
-    set_reader_provenance(
-        result.attrs, reader="phenocycler", format_version=next(iter(versions)) if len(versions) == 1 else None
-    )
+    set_reader_provenance(result.attrs, reader="phenocycler")
     return result
 
 

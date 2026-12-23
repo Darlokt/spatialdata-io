@@ -140,7 +140,7 @@ class QpiScan:
     shape: tuple[int, int]
     dtype: np.dtype[np.generic]
     generation: str
-    format_version: str | None
+    description_version: str | None
     page_versions: tuple[str | None, ...]
     software: str | None
     slide_id: str | None
@@ -366,9 +366,9 @@ def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool
     with reading(context, path):
         metadata = inspect_tiff(path, include_pages=True)
     pages, descriptions, versions = _full_resolution(metadata, context=context)
-    version = versions[0] if len(set(versions)) == 1 else None
-
-    known_versions = set(versions) - {None}
+    known_versions = set(versions)
+    mixed = len(known_versions) > 1
+    known_versions.discard(None)
     context = replace(context, version=next(iter(known_versions)) if len(known_versions) == 1 else None)
 
     generations = {scan_generation(root) for root in descriptions} - {"qpi_other"}
@@ -399,8 +399,8 @@ def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool
             shape=shape,
             dtype=pages[0].dtype,
             generation=generation,
-            page_versions=versions,
-            format_version=version,
+            description_version=None if mixed else versions[0],
+            page_versions=versions if mixed else (),
             software=portable_text(text(baseline, "AcquisitionSoftware")),
             slide_id=_slide_id(descriptions),
             pixel_size_um=calibrated,
@@ -443,7 +443,7 @@ def read_scan(
     context: SourceIdentity,
 ) -> DataArray | DataTree:
     """Construct one lazy QPI CYX image and optional generated pyramid."""
-    pixels = _read_pixels(scan, replace(context, version=scan.format_version))
+    pixels = _read_pixels(scan, replace(context, version=scan.description_version))
     scale_factors = options.image_scale_factors(pixels, element=f"QPI scan {scan.tiff.path.name!r}")
     return Image2DModel.parse(
         pixels,
@@ -460,13 +460,13 @@ def scan_attributes(scan: QpiScan, channel_names: tuple[str, ...]) -> dict[str, 
     """Build a portable summary of the scan, independent of filenames or raw XML."""
     attrs: dict[str, JsonValue] = {
         "generation": scan.generation,
-        "description_version": scan.format_version,
+        "description_version": scan.description_version,
         "software": scan.software,
         "pixel_size_um": None if scan.pixel_size_um is None else list(scan.pixel_size_um),
         "nominal_pixel_size_um": scan.nominal_pixel_size_um,
         "stage_position_um": None if scan.stage_position_um is None else list(scan.stage_position_um),
         "channels": [ch.attributes(name) for ch, name in zip(scan.channels, channel_names, strict=True)],
     }
-    if len(set(scan.page_versions)) > 1:
+    if scan.page_versions:
         attrs["page_versions"] = list(scan.page_versions)
     return attrs

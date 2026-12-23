@@ -128,15 +128,14 @@ def read_sidecars(
     *,
     names: set[str],
     channel_count: int,
-    detected_version: str | None,
 ) -> dict[str, JsonValue]:
     """Compare distinct biological names independently of the measured sample count."""
     result: dict[str, JsonValue] = {}
     if xpd is not None:
-        with reading(SourceIdentity("phenocycler", "XPD protocol", detected_version), xpd):
+        with reading(SourceIdentity("phenocycler", "XPD protocol"), xpd):
             details, markers = _xpd(xpd)
         result["xpd"] = details | _summary(markers, names, xpd)
     if channels_csv is not None:
-        with reading(SourceIdentity("phenocycler", "channels.csv", detected_version), channels_csv):
+        with reading(SourceIdentity("phenocycler", "channels.csv"), channels_csv):
             result["channels_csv"] = _channels_csv(channels_csv, names, channel_count)
     return result

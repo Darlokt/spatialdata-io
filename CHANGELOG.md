@@ -95,16 +95,21 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - Read [import metadata](docs/user-guide/spatialdata/saving.md#inspect-import-metadata)
   from `sdata.attrs["spatialdata_io"]`. Dataset readers and new Generic
-  conversions now store `reader`, `software_version` and the optional
+  conversions now store `reader`, `package_version` and the optional
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
 - [Visium HD](docs/readers/visium_hd.md#import-metadata) moves the former
   `visium_hd` attributes and per-image diagnostics into `sdata.attrs["spatialdata_io"]`.
   Use `dataset` for library identity and bin choices, `dataset["source"]`
-  for source versions and calibration, and `dataset["registration"]` for
-  the microscope method, frame, units and fit errors. CytAssist interpolation
+  for calibration and versions including `spaceranger_version_labels`, and
+  `dataset["registration"]` for the microscope `transform_source`, frame,
+  units and fit errors. CytAssist interpolation
   now survives a Zarr round trip in `elements["cytassist_image"]["interpolation"]`.
+
+- [PhenoCycler](docs/readers/phenocycler.md) and [CODEX](docs/readers/codex.md)
+  omit the dataset-level `format_version`. Read the QPI XML version from
+  `description_version` on the scan or `page_versions` when declarations differ.
 
 - Update bookmarks to the [reader guides](docs/readers/index.md),
   [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).

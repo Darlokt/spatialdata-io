@@ -143,7 +143,7 @@ class TestVisiumHDData:
         assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         metadata = json_object(result.attrs, "spatialdata_io", "dataset", "source")
         assert metadata["spaceranger_version"] == "4.0.1"
-        assert metadata["software_versions"] == ["spaceranger-4.0.1"]
+        assert metadata["spaceranger_version_labels"] == ["spaceranger-4.0.1"]
         assert json_object(metadata, "count_matrix")["format_versions"] == [2]
         assert json_object(metadata, "feature_slice")["format_version"] == "0.1.0"
 

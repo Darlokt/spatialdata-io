@@ -257,13 +257,14 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
         return primary
     companion = inspect_scan(ordinary, context=_COMPANION)
     if issue := _pair_conflict(primary, companion):
+        version = f" (XML description version {primary.description_version})" if primary.description_version else ""
         message = (
-            f"Expected the same acquisition, ordered measurements and spatial grid. "
-            f"Found incompatible {issue} relative to {reference} (version {primary.format_version})."
+            "Expected the same acquisition, ordered measurements and spatial grid. "
+            f"Found incompatible {issue} relative to {reference}{version}."
         )
         failure = ReaderFormatError(message)
         add_source_note(
-            failure, SourceIdentity("phenocycler", "ordinary companion", companion.format_version), ordinary
+            failure, SourceIdentity("phenocycler", "ordinary companion", companion.description_version), ordinary
         )
         raise failure
     return ScanPair(primary, companion)

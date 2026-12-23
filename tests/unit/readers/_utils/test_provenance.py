@@ -18,13 +18,13 @@ class TestSetReaderProvenance:
         set_reader_provenance(attrs, reader="xenium", format_version="3.0.1")
 
         assert attrs == {
-            "spatialdata_io": {"reader": "xenium", "software_version": __version__, "format_version": "3.0.1"}
+            "spatialdata_io": {"reader": "xenium", "package_version": __version__, "format_version": "3.0.1"}
         }
 
     def test_replaces_entire_record_and_preserves_unrelated_attributes(self) -> None:
         previous: dict[str, JsonValue] = {
             "reader": "xenium",
-            "software_version": "0.1",
+            "package_version": "0.1",
             "format_version": "3.0.1",
             "dataset": {"sample_id": "007"},
         }
@@ -37,7 +37,7 @@ class TestSetReaderProvenance:
         assert attrs == {
             "spatialdata_io": {
                 "reader": "visium_hd",
-                "software_version": __version__,
+                "package_version": __version__,
                 "dataset": {"library_id": "001"},
             },
             "study": study,

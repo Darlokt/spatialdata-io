@@ -53,7 +53,7 @@ def test_lazy_pyramid_and_source_order(iss_dataset: IssDataset, tmp_path: Path) 
     with Callback(pretask=lambda key, *_: tasks.append(key)):
         result = iss(iss_dataset.root, chunks=(1, 16, 16), scale_factors=(2,))
     assert tasks == []
-    assert result.attrs == {"spatialdata_io": {"reader": "iss", "software_version": __version__}}
+    assert result.attrs == {"spatialdata_io": {"reader": "iss", "package_version": __version__}}
     store = tmp_path / "pyramid.zarr"
     result.write(store)
     for source in (result, read_zarr(store)):

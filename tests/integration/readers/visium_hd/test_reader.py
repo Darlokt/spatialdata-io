@@ -93,7 +93,11 @@ class TestSourcePoints:
         assert "elements" not in record
         dataset = json_object(record, "dataset")
         assert dataset["bin_geometry"] == "source_points"
-        assert dataset["registration"] == {"method": "unregistered", "frame": "fullres_pixels", "units": "pixel"}
+        assert dataset["registration"] == {
+            "transform_source": "unregistered",
+            "frame": "fullres_pixels",
+            "units": "pixel",
+        }
 
     def test_auto_multiple_sizes(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
         bundle = write_bundle(tmp_path, sizes=(16, 6, 8), segmented=False, microscope=_REFLECTED)
@@ -118,7 +122,7 @@ class TestSourcePoints:
             assert dataset["bin_geometry"] == "labels"
             assert dataset["bin_counts"] == "filtered"
             assert dataset["registration"] == {
-                "method": "coarse_positions",
+                "transform_source": "coarse_positions",
                 "frame": "global",
                 "units": "micrometer",
                 "reference_bin_size_um": 6,
@@ -352,7 +356,7 @@ class TestVisiumHD:
         assert "format_version" not in record
         assert "elements" not in record
         dataset = json_object(record, "dataset")
-        assert json_object(dataset, "registration")["method"] == registration
+        assert json_object(dataset, "registration")["transform_source"] == registration
         bin_names = {f"square_{size:03d}um" for size in sizes}
         assert set(result.tables) == {f"{name}_table" for name in bin_names} | ({"cell_table"} if segmented else set())
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
@@ -361,7 +365,7 @@ class TestVisiumHD:
         assert dataset["bin_geometry"] == "squares"
         assert dataset["source"] == {
             "spaceranger_version": version,
-            "software_versions": [f"spaceranger-{version}"],
+            "spaceranger_version_labels": [f"spaceranger-{version}"],
             "count_matrix": {"format_versions": [2]},
             "feature_slice": {"format_version": "0.1.0"},
             "microns_per_pixel": MICRONS_PER_PIXEL,
@@ -890,7 +894,7 @@ class TestRegistration:
         with pytest.warns(UserWarning, match="missing feature slice.*Fitted.*spatialdata_io.*dataset.*registration"):
             result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
         dataset = json_object(result.attrs, "spatialdata_io", "dataset")
-        assert json_object(dataset, "registration")["method"] == "positions"
+        assert json_object(dataset, "registration")["transform_source"] == "positions"
         assert "feature_slice" not in json_object(dataset, "source")
         table = result.tables["square_008um_table"]
         assert isinstance(table.X, csr_array)
@@ -1176,7 +1180,7 @@ def test_all_available_products(tmp_path: Path, null_pair: Literal["microscope"]
     assert "visium_hd" not in reopened.attrs
     # Independent least-squares fit over all 17 x 17 sites of the projective fixture.
     assert json_object(record, "dataset", "registration") == {
-        "method": "positions" if null_pair else "feature_slice",
+        "transform_source": "positions" if null_pair else "feature_slice",
         "frame": "global",
         "units": "micrometer",
         "reference_bin_size_um": 2,

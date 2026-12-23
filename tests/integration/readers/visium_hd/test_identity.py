@@ -148,7 +148,7 @@ class TestSourceIdentity:
         write_bundle(tmp_path)
         raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
         _set_library(raw, "raw-library")
-        identity = mocker.spy(_metadata, "read_identity")
+        identity = mocker.spy(_metadata, "read_run_metadata")
         decode = mocker.spy(_counts, "read_10x_h5")
 
         result = visium_hd(
@@ -209,7 +209,7 @@ class TestSourceIdentity:
         assert "format_version" not in provenance
         metadata = json_object(provenance, "dataset", "source")
         assert "spaceranger_version" not in metadata
-        assert "software_versions" not in metadata
+        assert "spaceranger_version_labels" not in metadata
         assert json_object(metadata, "feature_slice")["format_version"] == "0.1.0"
 
     @pytest.mark.parametrize("unused_counts", [False, True], ids=["no-count-files", "unused-count-files"])
@@ -232,7 +232,7 @@ class TestSourceIdentity:
             result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table") if segmented else ("bins",))
         metadata = json_object(result.attrs, "spatialdata_io", "dataset", "source")
         assert metadata["spaceranger_version"] == version
-        assert metadata["software_versions"] == sorted([version, f"spaceranger-{version}"])
+        assert metadata["spaceranger_version_labels"] == sorted([version, f"spaceranger-{version}"])
         assert set(result.tables) == {"square_002um_table", "square_008um_table", "square_016um_table"} | (
             {"cell_table", "nucleus_table"} if segmented else set()
         )
