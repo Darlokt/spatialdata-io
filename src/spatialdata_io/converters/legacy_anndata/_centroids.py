@@ -21,7 +21,6 @@ from spatialdata.transformations import get_transformation
 if TYPE_CHECKING:
     from anndata import AnnData
     from numpy.typing import NDArray
-    from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -101,9 +100,7 @@ def _target_affine(target: LinkedTarget, frame: str) -> NDArray[np.float64]:
         message = f"Export target {target.name!r} requires XY axes; found {axes!r}."
         raise ValueError(message)
 
-    # get_all=True is documented to return a mapping; upstream annotations
-    # do not discriminate it from the single-transformation return type.
-    transformations = cast("dict[str, BaseTransformation]", get_transformation(target.element, get_all=True))
+    transformations = get_transformation(target.element, get_all=True)
     if frame not in transformations:
         message = f"Export target {target.name!r} has no transformation to frame {frame!r}."
         raise ValueError(message)

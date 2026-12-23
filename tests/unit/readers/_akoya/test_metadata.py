@@ -13,12 +13,12 @@ from spatialdata_io.readers._akoya._metadata import (
     parse_description,
     portable_text,
     profile_channels,
-    scan_generation,
+    scan_acquisition,
 )
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, FUSION_PROFILE
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, FUSION_PROFILE
 
-pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
+pytestmark = [pytest.mark.akoya_qptiff, pytest.mark.codex]
 _ROOT = "PerkinElmer-QPI-ImageDescription"
 
 
@@ -43,11 +43,28 @@ class TestParseDescription:
         assert "IFD 1" in str(exc.value)
 
 
+class TestScanAcquisition:
+    def test_later_producer_and_unfamiliar_release(self) -> None:
+        first, _ = parse_description(_description(""), page_index=0)
+        later, _ = parse_description(
+            _description("<AcquisitionSoftware>Fusion 12.7.4</AcquisitionSoftware>"), page_index=1
+        )
+        assert scan_acquisition((first, later)) == ("fusion", "fusion12", "Fusion 12.7.4")
+
+    def test_cim_profile_conflicts_with_fusion_even_on_one_page(self) -> None:
+        description = _description(
+            f"<AcquisitionSoftware>Fusion 2.4</AcquisitionSoftware><ScanProfile>{CIM_PROFILE}</ScanProfile>"
+        )
+        document, _ = parse_description(description, page_index=0)
+        with pytest.raises(ReaderFormatError, match="conflicting acquisition families"):
+            scan_acquisition((document,))
+
+
 class TestProfileChannels:
     def test_cim_cycles_wavelengths_and_resolution(self) -> None:
         description = _description(f"<ScanProfile>{CIM_PROFILE}</ScanProfile>")
         document, _ = parse_description(description, page_index=0)
-        assert scan_generation(document) == "cim_qptiff"
+        assert scan_acquisition([document]) == ("cim", "cim_qptiff", None)
         assert nominal_pixel_size_um(document) == 0.5
         assert profile_channels(document) == (
             ProfileChannel("DAPI", 1, 1, 20.0, 458.0),

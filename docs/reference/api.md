@@ -19,7 +19,7 @@ sdata = xenium("mouse-ileum", elements=("table", "cell_labels"))
 print(sdata)
 ```
 
-Most readers take a directory. CODEX and PhenoCycler also accept an
+Most readers take a directory. CODEX and Akoya QPTIFF also accept an
 individual scan and resolve relative file options from its parent directory.
 See [dataset paths](../user-guide/spatialdata/paths.md), [raster options](../user-guide/spatialdata/rasters.md) and
 [table conventions](../user-guide/spatialdata/tables.md) for shared behavior.
@@ -30,6 +30,7 @@ See [dataset paths](../user-guide/spatialdata/paths.md), [raster options](../use
 .. autosummary::
     :toctree: api
 
+    akoya_qptiff
     atera
     codex
     cosmx
@@ -38,7 +39,6 @@ See [dataset paths](../user-guide/spatialdata/paths.md), [raster options](../use
     macsima
     mcmicro
     merscope
-    phenocycler
     seqfish
     steinbock
     stereoseq

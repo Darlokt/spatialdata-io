@@ -4,7 +4,8 @@ Use the staged names, so pairing does not depend on symlink targets.
 After filtering out raw acquisitions with ``is_qptiff``, group files such as
 ``A.er.qptiff`` and ``A.qptiff`` in the same directory as encodings of one
 scan. Prefer the extended range and reject duplicates of the selected
-encoding. None of these operations opens the files.
+encoding. The shared panel suffixes identify possible annotations for the
+scan reader and exclude them from implicit CODEX tables. No files are opened.
 
 References
 ----------
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+PANEL_SUFFIXES = (".channels.csv", "_channels.csv", "-channels.csv")
 _EXTENSION = re.compile(r"(?:\.er\.qptiff|\.qptiff|\.ome\.tiff?|\.tiff?)$", re.IGNORECASE)
 
 

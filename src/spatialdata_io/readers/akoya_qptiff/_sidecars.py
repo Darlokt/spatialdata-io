@@ -11,7 +11,7 @@ Each sidecar is read once with a 4 MiB limit and closed before parsing.
 The result contains only the selected protocol summaries or annotation fields.
 
 Label-free and repeated measurements each require a HuBMAP row. Only
-distinct measured marker names count towards marker agreement. The Fusion
+distinct measured biomarker or band names count towards panel agreement. The Fusion
 JSON interpretation follows the observed well and item structure.
 
 References
@@ -33,7 +33,7 @@ from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import csv_errors, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
-from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
+from spatialdata_io.readers.akoya_qptiff._schemas import channel_schema, hubmap_annotations
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -129,13 +129,13 @@ def read_sidecars(
     names: set[str],
     channel_count: int,
 ) -> dict[str, JsonValue]:
-    """Compare distinct biological names independently of the measured sample count."""
+    """Compare source names independently of the measured sample count."""
     result: dict[str, JsonValue] = {}
     if xpd is not None:
-        with reading(SourceIdentity("phenocycler", "XPD protocol"), xpd):
+        with reading(SourceIdentity("akoya_qptiff", "XPD protocol"), xpd):
             details, markers = _xpd(xpd)
         result["xpd"] = details | _summary(markers, names, xpd)
     if channels_csv is not None:
-        with reading(SourceIdentity("phenocycler", "channels.csv"), channels_csv):
+        with reading(SourceIdentity("akoya_qptiff", "channels.csv"), channels_csv):
             result["channels_csv"] = _channels_csv(channels_csv, names, channel_count)
     return result

@@ -6,7 +6,7 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.phenocycler._schemas import HUBMAP_CHANNEL_FIELDS, channel_schema, hubmap_annotations
+from spatialdata_io.readers.akoya_qptiff._schemas import HUBMAP_CHANNEL_FIELDS, channel_schema, hubmap_annotations
 
 
 class TestChannelSchema:

@@ -27,15 +27,13 @@ References
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
-from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._akoya._images import QpiScan, scan_attributes
+from spatialdata_io.readers._akoya._images import QpiScan
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
@@ -58,7 +56,7 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from geopandas import GeoDataFrame
     from spatialdata.transformations import Affine
-    from xarray import DataArray
+    from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -402,8 +400,11 @@ def _assemble(
         for entry in layout.regions
         if entry.raster and isinstance(entry.raster.image, QpiScan)
     }
-    placements = scan_placements(scans, reader="codex")
     multiple = len(layout.regions) > 1
+    independent_frame = None
+    if len(scans) == 1 and (multiple or isinstance(layout.regions[0], CellRegion)):
+        independent_frame = f"{next(iter(scans))}_image" if multiple else "image"
+    placements = scan_placements(scans, reader="codex", independent_frame=independent_frame)
 
     tables: dict[str, AnnData] = {}
     shapes: dict[str, GeoDataFrame] = {}
@@ -422,13 +423,9 @@ def _assemble(
         mask_dtype = None
         ref = entry.raster
         if ref:
-            scan = placements.get(name)
-            # A lone scan must not implicitly share the global frame with an unregistered table.
-            if scan and len(scans) == 1 and (multiple or isinstance(entry, CellRegion)):
-                scan = replace(scan, frame=prefix + ("image_um" if scan.unit == "micrometer" else "image_pixels"))
             placement = image_placement(
                 ref.image,
-                scan,
+                placements.get(name),
                 prefix=prefix,
                 has_cells=isinstance(entry, CellRegion),
                 frame=frame,
@@ -441,11 +438,9 @@ def _assemble(
                 images[ref.image_key] = read_image(ref.image, placement, options, sidecar=ref.sidecar)
                 products["fullres_image"] = {"key": ref.image_key, "source_region": ref.region}
             if ref.mask:
-                mask = read_mask(
+                labels[ref.label_key], mask_dtype = read_mask(
                     ref.mask, placement, options=options, context=SourceIdentity("codex", "segmentation mask")
                 )
-                labels[ref.label_key] = mask
-                mask_dtype = (mask["scale0"]["image"] if isinstance(mask, DataTree) else mask).dtype
                 products["cell_labels"] = {"key": ref.label_key, "source_region": ref.region}
 
         if isinstance(entry, CellRegion):
@@ -474,10 +469,31 @@ def _assemble(
 def _image_metadata(ref: RasterSource) -> dict[str, JsonValue]:
     """Publish acquisition declarations without implying measurements on a grid-only read."""
     if isinstance(ref.image, QpiScan):
-        info = scan_attributes(ref.image, ref.image.channel_ids)
-        info["scan_stem"] = ref.stem
-        if ref.image_key is None:
-            del info["channels"]
+        scan = ref.image
+        info: dict[str, JsonValue] = {
+            "scan_stem": ref.stem,
+            "generation": scan.generation,
+            "description_version": scan.description_version,
+            "software": scan.software,
+            "pixel_size_um": None if scan.pixel_size_um is None else list(scan.pixel_size_um),
+            "nominal_pixel_size_um": scan.nominal_pixel_size_um,
+            "stage_position_um": None if scan.stage_position_um is None else list(scan.stage_position_um),
+        }
+        if scan.page_versions:
+            info["page_versions"] = list(scan.page_versions)
+        if ref.image_key:
+            channels: list[JsonValue] = []
+            for ch in scan.channels:
+                details = ch.source_fields()
+                details.update(
+                    id=ch.channel_id, name=ch.channel_id, source_name=ch.sample or ch.matching_name or ch.channel_id
+                )
+                if ch.biomarker is not None:
+                    details["biomarker"] = ch.biomarker
+                if ch.profile and ch.profile.clone is not None:
+                    details["profile_clone"] = ch.profile.clone
+                channels.append(details)
+            info["channels"] = channels
         return info
     if ref.image_key and isinstance(ref.image.source, MarkerSet):
         return {

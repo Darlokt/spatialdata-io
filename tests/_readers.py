@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 STABLE = (
+    "akoya_qptiff",
     "atera",
     "codex",
     "cosmx",
@@ -12,7 +13,6 @@ STABLE = (
     "macsima",
     "mcmicro",
     "merscope",
-    "phenocycler",
     "seqfish",
     "steinbock",
     "stereoseq",

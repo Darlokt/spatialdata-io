@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from spatialdata_io._cli.commands.phenocycler import phenocycler_command
+from spatialdata_io._cli.commands.akoya_qptiff import akoya_qptiff_command
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,15 +16,15 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
-class TestPhenoCyclerCommand:
+class TestAkoyaQptiffCommand:
     def test_help_describes_products(self, runner: CliRunner) -> None:
-        assert "default fullres_image" in runner.invoke(phenocycler_command, ["--help"]).output
+        assert "default fullres_image" in runner.invoke(akoya_qptiff_command, ["--help"]).output
 
     def test_typed_associations(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler")
+        reader = mocker.patch("spatialdata_io.readers.akoya_qptiff.akoya_qptiff")
         output = tmp_path / "out.zarr"
         result = runner.invoke(
-            phenocycler_command,
+            akoya_qptiff_command,
             [
                 "-i",
                 str(tmp_path),
@@ -91,6 +91,6 @@ class TestPhenoCyclerCommand:
         ],
     )
     def test_invalid_syntax(self, tmp_path: Path, runner: CliRunner, args: list[str]) -> None:
-        result = runner.invoke(phenocycler_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), *args])
+        result = runner.invoke(akoya_qptiff_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), *args])
         assert result.exit_code == 2
         assert args[0] in result.output

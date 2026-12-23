@@ -19,7 +19,9 @@ demand, and the raster model builds the requested chunks and pyramid levels.
 The reader compares measured descriptions, retains page versions when they
 differ and accepts compatible unfamiliar releases. A grid-only inspection
 skips reagent parsing. RGB sample roles remain separate from marker names.
-Only the projected measurement fields enter public attributes.
+Inspection closes the TIFF before graph construction. Both readers use the
+same slide, calibration and source names. Only the scan reader accepts
+display overrides.
 
 References
 ----------
@@ -46,7 +48,7 @@ from spatialdata_io.readers._akoya._metadata import (
     parse_description,
     portable_text,
     profile_channels,
-    scan_generation,
+    scan_acquisition,
     text,
 )
 from spatialdata_io.readers._akoya._transforms import Placement, scan_grid
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
     import numpy as np
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._akoya._metadata import ScanFamily
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
@@ -97,19 +100,15 @@ class QpiChannel:
     quantities: tuple[tuple[str, PageQuantity], ...]
 
     @property
-    def marker(self) -> str | None:
+    def matching_name(self) -> str | None:
         """A declared name usable for matching, independent of display names."""
         return self.biomarker or self.band
 
-    def attributes(self, name: str) -> dict[str, JsonValue]:
-        """Pair this channel's display name with its measured and matched profile metadata."""
+    def source_fields(self) -> dict[str, JsonValue]:
+        """Project the measured page and matched protocol fields in their declared units."""
         details: dict[str, JsonValue] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
         details.update(
-            id=self.channel_id,
-            source_name=self.sample or self.marker or self.channel_id,
-            name=name,
             page_index=self.page_index,
-            biomarker=self.biomarker,
             band_name=self.band,
             imaging_cycle_zero_based=self.page_cycle,
         )
@@ -121,7 +120,6 @@ class QpiChannel:
                 profile_channel=profile.channel,
                 profile_exposure_ms=profile.exposure_ms,
                 profile_wavelength_nm=profile.wavelength_nm,
-                profile_clone=profile.clone,
                 profile_reporter=profile.reporter,
                 profile_reagent_barcode=profile.reagent_barcode,
                 profile_dye=profile.dye,
@@ -139,6 +137,7 @@ class QpiScan:
     pages: tuple[int, ...]
     shape: tuple[int, int]
     dtype: np.dtype[np.generic]
+    family: ScanFamily
     generation: str
     description_version: str | None
     page_versions: tuple[str | None, ...]
@@ -240,21 +239,17 @@ def _channels(
     Only CIM cycle indices can fill in a missing page cycle.
     """
     colors = raster_channel_names(pages[0].color, samples=True, ome=None)
-    if colors is not None:
-        pages = [pages[0]] * len(colors)
-        descriptions = [descriptions[0]] * len(colors)
-
     markers = [text(root, "Biomarker") for root in descriptions]
     if any(value is not None and portable_text(value) is None for value in markers):
         message = "Expected portable target identifiers. Found unsafe Biomarker."
         raise ReaderFormatError(message)
     bands = [portable_text(text(root, "Name")) for root in descriptions]
     names = [marker or band for marker, band in zip(markers, bands, strict=True)]
-    ids = _channel_ids(colors or [name or f"channel_{i}" for i, name in enumerate(names)])
 
     cycles = [declared_index(root, "ImagingCycle") for root in descriptions]
     records = match_profile(names, profile_channels(descriptions[0]), cim_cycles=cycles if cim else None)
 
+    ids = colors or _channel_ids([name or f"channel_{i}" for i, name in enumerate(names)])
     channels = []
     for i, (page, root, profile) in enumerate(zip(pages, descriptions, records, strict=True)):
         cycle = cycles[i]
@@ -272,18 +267,21 @@ def _channels(
             if (bound := _sample_value(value)) is not None:
                 quantities[key] = bound
 
-        channels.append(
+        # Each RGB sample belongs to the same measured IFD. Parse its declarations once.
+        fields = tuple(quantities.items())
+        channels.extend(
             QpiChannel(
-                channel_id=ids[i],
+                channel_id=channel_id,
                 page_index=page.index,
                 biomarker=markers[i],
                 band=bands[i],
-                sample=colors[i] if colors else None,
+                sample=channel_id if colors else None,
                 page_cycle=cycles[i],
                 cycle=cycle,
                 profile=profile,
-                quantities=tuple(quantities.items()),
+                quantities=fields,
             )
+            for channel_id in colors or (ids[i],)
         )
 
     return tuple(channels)
@@ -371,55 +369,27 @@ def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool
     known_versions.discard(None)
     context = replace(context, version=next(iter(known_versions)) if len(known_versions) == 1 else None)
 
-    generations = {scan_generation(root) for root in descriptions} - {"qpi_other"}
-    if len(generations) > 1 or (
-        any(g.startswith("fusion") for g in generations)
-        and any(root.find("ScanProfile/ExperimentV4") is not None for root in descriptions)
-    ):
-        message = (
-            f"Expected a single QPI acquisition family and generation. "
-            f"Found conflicting acquisition generations {sorted(generations)}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
-    generation = next(iter(generations), "qpi_other")
-
-    # The first measured page carries the scan-wide profile.
     baseline = descriptions[0]
     with reading(context, path):
+        family, generation, software = scan_acquisition(descriptions)
         shape = _validate_pages(pages)
         calibrated, stage = scan_grid(pages)
-    nominal = nominal_pixel_size_um(baseline)
-
-    with reading(context, path):
         return QpiScan(
             tiff=metadata,
             pages=tuple(page.index for page in pages),
             shape=shape,
             dtype=pages[0].dtype,
+            family=family,
             generation=generation,
             description_version=None if mixed else versions[0],
             page_versions=versions if mixed else (),
-            software=portable_text(text(baseline, "AcquisitionSoftware")),
+            software=software,
             slide_id=_slide_id(descriptions),
             pixel_size_um=calibrated,
-            nominal_pixel_size_um=nominal,
+            nominal_pixel_size_um=nominal_pixel_size_um(baseline),
             stage_position_um=stage,
-            channels=() if grid_only else _channels(pages, descriptions, cim=generation == "cim_qptiff"),
+            channels=() if grid_only else _channels(pages, descriptions, cim=family == "cim"),
         )
-
-
-def display_names(scan: QpiScan, names: tuple[str, ...] | None) -> tuple[str, ...]:
-    """Choose source channel coordinates or check the length of the caller's override."""
-    if names is None:
-        return scan.channel_ids
-    if len(names) != len(scan.channels):
-        message = (
-            f"channel_names has {len(names)} entries, but {scan.tiff.path.name!r} has {len(scan.channels)} channels."
-        )
-        raise ValueError(message)
-    return names
 
 
 def _read_pixels(scan: QpiScan, context: SourceIdentity) -> da.Array:
@@ -454,19 +424,3 @@ def read_scan(
         scale_factors=scale_factors,
         chunks=options.image_chunks(),
     )
-
-
-def scan_attributes(scan: QpiScan, channel_names: tuple[str, ...]) -> dict[str, JsonValue]:
-    """Build a portable summary of the scan, independent of filenames or raw XML."""
-    attrs: dict[str, JsonValue] = {
-        "generation": scan.generation,
-        "description_version": scan.description_version,
-        "software": scan.software,
-        "pixel_size_um": None if scan.pixel_size_um is None else list(scan.pixel_size_um),
-        "nominal_pixel_size_um": scan.nominal_pixel_size_um,
-        "stage_position_um": None if scan.stage_position_um is None else list(scan.stage_position_um),
-        "channels": [ch.attributes(name) for ch, name in zip(scan.channels, channel_names, strict=True)],
-    }
-    if scan.page_versions:
-        attrs["page_versions"] = list(scan.page_versions)
-    return attrs

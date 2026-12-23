@@ -19,8 +19,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
-_CONTEXT = SourceIdentity("phenocycler", "segmentation mask")
+pytestmark = [pytest.mark.akoya_qptiff, pytest.mark.codex]
+_CONTEXT = SourceIdentity("akoya_qptiff", "segmentation mask")
 _XY = ("x", "y")
 
 
@@ -59,12 +59,13 @@ class TestReadMask:
             metadata={"axes": "YX", "PhysicalSizeX": 1.0, "PhysicalSizeY": 0.5},
         )
         mapping = Affine(np.array([[2, 0, 1], [0, 2, 4], [0, 0, 1]]), _XY, _XY)
-        mask = read_mask(
+        mask, dtype = read_mask(
             MaskSource.from_affine(require_file(path), mapping),
             image,
             options=make_raster_options(),
             context=_CONTEXT,
         )
+        assert dtype == np.uint32
         transform = get_transformation(mask, to_coordinate_system="global")
         np.testing.assert_allclose(transform.to_affine_matrix(_XY, _XY), [[1, 0, 0.5], [0, 0.5, 1], [0, 0, 1]])
         with pytest.raises(ReaderFormatError, match="pixel size"):

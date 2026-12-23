@@ -53,7 +53,7 @@ import pandas as pd
 from anndata.utils import make_index_unique
 from spatialdata.models import Image2DModel
 
-from spatialdata_io.readers._akoya._images import QpiScan, inspect_scan, read_scan
+from spatialdata_io.readers._akoya._images import QpiScan, read_scan
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -135,17 +135,6 @@ class TiffImage:
     shape: tuple[int, int]
     pixel_size_um: tuple[float, float] | None
     data_axes: str | None
-
-
-def inspect_cim(path: ArtifactFile, *, grid_only: bool) -> QpiScan:
-    """Restrict the shared QPI decoder to CODEX Instrument Manager."""
-    scan = inspect_scan(path, context=_IMAGE_CONTEXT, grid_only=grid_only)
-    if scan.generation != "cim_qptiff":
-        message = f"Expected a CODEX Instrument Manager scan. Found {scan.generation}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, path)
-        raise failure
-    return scan
 
 
 def _grid(level: TiffLevelSelection, override: str | None, *, montage: bool) -> dict[str, int]:

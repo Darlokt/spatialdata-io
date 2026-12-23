@@ -46,10 +46,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Native levels refine selected rasters. Plane shapes retain source row
   numbers and repeated cell IDs. [Pyxa reader guide](docs/readers/pyxa.md)
 
-- PhenoCycler reads processed Akoya QPTIFF scans and inForm component images
+- Akoya QPTIFF reads processed PhenoCycler scans and inForm component images
   with per-channel metadata and physical coordinates when calibrated. CODEX
   also reads native Processor marker sets and selected regions.
-  [PhenoCycler](docs/readers/phenocycler.md), [CODEX](docs/readers/codex.md)
+  [Akoya QPTIFF](docs/readers/akoya_qptiff.md), [CODEX](docs/readers/codex.md)
 
 - Generic GeoJSON imports can use top-level Feature IDs as shape indexes.
   [Generic GeoJSON](docs/readers/generic.md#geojson), [#249](https://github.com/scverse/spatialdata-io/issues/249)
@@ -107,9 +107,15 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   units and fit errors. CytAssist interpolation
   now survives a Zarr round trip in `elements["cytassist_image"]["interpolation"]`.
 
-- [PhenoCycler](docs/readers/phenocycler.md) and [CODEX](docs/readers/codex.md)
-  omit the dataset-level `format_version`. Read the QPI XML version from
-  `description_version` on the scan or `page_versions` when declarations differ.
+- **Akoya QPTIFF (breaking).** The scan reader is now `akoya_qptiff()`
+  and the command is `akoya-qptiff`. These replace `phenocycler()` and
+  `phenocycler`. Use `sdata.attrs["spatialdata_io"]["elements"][key]`
+  and its `acquisition_id` to find the scan, grid and measured channels.
+  [Import metadata](docs/readers/akoya_qptiff.md#import-metadata)
+
+- Akoya QPTIFF and [CODEX](docs/readers/codex.md) keep XML versions with
+  their sources and omit the dataset-level `format_version`. Both recognize
+  hyphenated `-channels.csv` panels alongside the dot and underscore forms.
 
 - Update bookmarks to the [reader guides](docs/readers/index.md),
   [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).
@@ -137,7 +143,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `morphology_focus_level` and `transcript_feature_names` for focus resolution
   and molecule selection. [Atera selection](docs/readers/atera.md#selecting-elements)
 
-- [PhenoCycler](docs/readers/phenocycler.md#selecting-elements) selects
+- [Akoya QPTIFF](docs/readers/akoya_qptiff.md#selecting-elements) selects
   `fullres_image`, `companion_image` and `instance_labels` through `elements`.
   Use exact scan stems for `regions`, `label_files` and `labels_to_image`.
   Product keys and regional metadata now distinguish acquisitions from their
@@ -145,7 +151,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - CODEX and MACSima recognize their acquisition metadata by its fields.
   Visium and Visium HD record the producing Space Ranger software separately
-  from the encodings of their selected files. PhenoCycler reads the Fusion
+  from the encodings of their selected files. Akoya QPTIFF reads the Fusion
   acquisition generation from the scan when checking bit-depth companions.
   [Reader version policy](docs/development/readers.md#bind-format-differences-at-discovery)
 
@@ -409,9 +415,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   is unknown. To import an image already on the morphology grid with
   `xenium_aligned_image()`, pass `already_registered=True`.
   [Xenium image registration](docs/readers/xenium.md)
-- PhenoCycler associates XPD protocols and channel annotations with the complete
+- Akoya QPTIFF associates XPD protocols and channel annotations with the complete
   scan basename, including when adjacent scans have overlapping names.
-  [PhenoCycler scans](docs/readers/phenocycler.md)
+  [Akoya QPTIFF scans](docs/readers/akoya_qptiff.md)
 - Legacy AnnData centroid export accepts a destination frame registered on every
   linked target. Supply `coordinate_system_units` when the table has no
   declaration for that frame. [Centroid export](docs/user-guide/spatialdata/legacy_anndata.md), [#318](https://github.com/scverse/spatialdata-io/issues/318)

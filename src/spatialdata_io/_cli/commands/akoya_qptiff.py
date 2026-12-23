@@ -1,8 +1,9 @@
-"""Translate explicit scan and mask selections for unattended PhenoCycler conversion.
+"""Translate explicit scan and mask selections for unattended Akoya QPTIFF conversion.
 
 Repeated associations keep paths relative to the input root. The command
 constructs XY affines only during invocation and leaves registration and
-scientific validation to the reader.
+scientific validation to the reader. Compression applies only when writing
+the returned SpatialData to Zarr.
 """
 
 from __future__ import annotations
@@ -27,9 +28,9 @@ if TYPE_CHECKING:
     from typing import Literal, Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions
-    from spatialdata_io.readers.phenocycler._layout import Element
+    from spatialdata_io.readers.akoya_qptiff._layout import Element
 
-    class _PhenoCyclerOptions(RasterWriteOptions):
+    class _AkoyaQptiffOptions(RasterWriteOptions):
         """Scan selections and literal region associations before grouping."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
         path_policy: Literal["strict", "relaxed"]
 
 
-@click.command(name="phenocycler")
+@click.command(name="akoya-qptiff")
 @scan_io_options
 @elements_option(
     ("fullres_image", "companion_image", "instance_labels"),
@@ -81,11 +82,15 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def phenocycler_command(input_path: Path, output_path: Path, **options: Unpack[_PhenoCyclerOptions]) -> None:
-    """Read PhenoCycler or quantitative pathology scans."""
-    from spatialdata_io.readers.phenocycler import phenocycler  # noqa: PLC0415, RUF100
+def akoya_qptiff_command(input_path: Path, output_path: Path, **options: Unpack[_AkoyaQptiffOptions]) -> None:
+    """Read standalone Akoya QPTIFF or QPI component scans.
 
-    result = phenocycler(
+    Select PhenoCycler-Fusion or Instrument Manager scans, paired encodings
+    and optional masks. Use codex for Processor cell measurements.
+    """
+    from spatialdata_io.readers.akoya_qptiff import akoya_qptiff  # noqa: PLC0415, RUF100
+
+    result = akoya_qptiff(
         input_path,
         elements=options["elements"],
         regions=options["regions"] or None,

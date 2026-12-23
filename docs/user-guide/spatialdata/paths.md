@@ -10,7 +10,7 @@ elsewhere, pass its absolute path. Relative options and paths in the dataset's
 metadata cannot use `..` to escape the dataset directory.
 
 For readers that also accept a single scan, such as [CODEX](../../readers/codex.md)
-and [PhenoCycler](../../readers/phenocycler.md), the scan's parent directory
+and [Akoya QPTIFF](../../readers/akoya_qptiff.md), the scan's parent directory
 serves as the input directory. A relative scan follows that directory’s
 symlink policy. You can also supply an absolute scan path.
 

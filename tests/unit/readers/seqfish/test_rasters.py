@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pickle
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
-    from spatialdata.transformations import BaseTransformation
 
 
 def _write_dapi(path: Path, *, names: list[str] | None = None, compression: str | None = None) -> NDArray[np.uint16]:
@@ -185,8 +184,7 @@ class TestReadImage:
         assert image.dims == ("c", "y", "x")
         assert image.data.chunks == ((1, 1), (16, 16, 16), (16, 16, 16, 16))
         assert image.coords["c"].values.tolist() == ["DAPI", "CD3"]
-        # Upstream overload does not narrow the single-coordinate-system result.
-        transformation = cast("BaseTransformation", get_transformation(image, to_coordinate_system="Roi1"))
+        transformation = get_transformation(image, to_coordinate_system="Roi1")
         np.testing.assert_array_equal(
             transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
             [[0.2, 0, -0.1], [0, 0.5, -0.25], [0, 0, 1]],

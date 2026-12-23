@@ -61,7 +61,7 @@ For a directory with one unambiguous export, `codex("run")` returns the
 available images and tables with their circles. If both signal variants
 are present, choose `compensation="compensated"` or `"uncompensated"`.
 Passing a single supported file selects only that file and companions you
-specify. For a standalone Akoya scan, see [PhenoCycler](phenocycler.md).
+specify. For a standalone Akoya scan, see [Akoya QPTIFF](akoya_qptiff.md).
 
 Relative overrides resolve under the input directory or the direct file's
 parent. Absolute overrides may point elsewhere. Use `path_policy="relaxed"`
@@ -130,6 +130,12 @@ are supported. Choose one `cell_table_file` or `fullres_image_file` if
 several candidates compete. The logical filename of a link declares the
 format and signal. File overrides apply to a single selected region.
 
+Discovery excludes `channels.csv`, panels ending in `.channels.csv`,
+`_channels.csv` or `-channels.csv`, and the Processor reports
+`channelNames_report.csv`, `tilemap.csv` and `regionmap.csv`, regardless
+of case. Use `cell_table_file` to select a valid cell table explicitly
+if its name matches one of these patterns.
+
 ### Akoya Processor images and tables
 
 ```text
@@ -189,7 +195,7 @@ Multiple unnumbered scans receive
 subsetting, including when overriding a file within that inventory.
 Direct files and external overrides form one-file inventories. Numbered
 scans such as `Sample_reg002.qptiff` use `reg002` independently of those
-ranks. For other QPI generations see [PhenoCycler](phenocycler.md).
+ranks. For other QPI generations see [Akoya QPTIFF](akoya_qptiff.md).
 
 The supported layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
 CIM scans and experiment files declaring `version` values `1.5.0.38` and

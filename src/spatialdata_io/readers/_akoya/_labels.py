@@ -62,8 +62,8 @@ class MaskSource:
 
 def read_mask(
     source: MaskSource, grid: Placement, *, options: RasterOptions, context: SourceIdentity
-) -> DataArray | DataTree:
-    """Place a lazy integer YX mask in its associated image frame.
+) -> tuple[DataArray | DataTree, np.dtype[np.integer]]:
+    """Return a lazy YX mask in its image frame and its native integer dtype.
 
     Without an explicit registration the caller asserts a shared pixel grid,
     so the spatial shapes must match. Otherwise compose mask-to-image with
@@ -116,10 +116,11 @@ def read_mask(
             )
 
     scale_factors = options.label_scale_factors(pixels, element=f"mask {source.path.name!r}")
-    return Labels2DModel.parse(
+    labels = Labels2DModel.parse(
         pixels,
         dims=("y", "x"),
         transformations={grid.frame: composed},
         chunks=options.label_chunks(),
         scale_factors=scale_factors,
     )
+    return labels, pixels.dtype

@@ -47,7 +47,7 @@ class TestCliPackage:
                 assert input_type.file_okay is True
                 assert input_type.dir_okay is False
             else:
-                assert input_type.file_okay == (name in {"codex", "phenocycler"})
+                assert input_type.file_okay == (name in {"codex", "akoya-qptiff"})
                 assert input_type.dir_okay is True
 
     def test_vendor_options_have_help_and_visible_defaults(self) -> None:

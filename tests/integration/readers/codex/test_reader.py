@@ -23,6 +23,7 @@ from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, numeric_array
 from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     experiment_metadata,
@@ -33,7 +34,6 @@ from tests.integration.readers.codex._fixtures import (
     write_processor_table,
     write_uploader_montage,
 )
-from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -411,7 +411,7 @@ class TestCodexNativeLayouts:
         report = tmp_path / "report.csv"
         write_csv(report)
         discovered = codex(tmp_path)
-        override = report.rename(tmp_path / "Sample.channels.csv")
+        override = report.rename(tmp_path / "Sample-channels.csv")
         explicit = codex(tmp_path, cell_table_file=override.name)
         for data in (discovered, explicit):
             assert list(data.images) == ["reg001_fullres_image"]

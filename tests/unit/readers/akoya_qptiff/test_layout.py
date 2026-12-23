@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Literal
 
 import pytest
 
-from spatialdata_io import phenocycler
+from spatialdata_io import akoya_qptiff
 from spatialdata_io.readers._akoya._images import QpiChannel
 from spatialdata_io.readers._akoya._metadata import ProfileChannel
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.phenocycler._layout import QpiLayout, _channel_conflict, discover_layout
-from tests.integration.readers.phenocycler._fixtures import write_qptiff
+from spatialdata_io.readers.akoya_qptiff._layout import Element, QpiLayout, _channel_conflict, discover_layout
+from tests.integration.readers.akoya_qptiff._fixtures import write_qptiff
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -27,9 +27,12 @@ def _discover(
     path_policy: Literal["strict", "relaxed"] = "strict",
     masks: dict[str, str] | None = None,
 ) -> QpiLayout:
+    elements: set[Element] = {"fullres_image"}
+    if masks is not None:
+        elements.add("instance_labels")
     return discover_layout(
         path,
-        elements=("fullres_image",) if masks is None else ("fullres_image", "instance_labels"),
+        elements=frozenset(elements),
         regions=regions,
         label_files=masks or {},
         labels_to_image={},
@@ -73,28 +76,28 @@ class TestDiscoverLayout:
         relative = scan.relative_to(tmp_path)
         with pytest.raises(ReaderFormatError, match="outside"):
             _discover(relative)
-        assert _discover(relative, path_policy="relaxed").regions[0].name == "sample"
-        assert _discover(scan).regions[0].name == "sample"
+        assert _discover(relative, path_policy="relaxed").regions[0].stem == "sample"
+        assert _discover(scan).regions[0].stem == "sample"
 
     def test_inaccessible_scan_directory(self, tmp_path: Path, mocker: MockerFixture) -> None:
         failure = PermissionError("access denied")
-        mocker.patch("spatialdata_io.readers.phenocycler._layout.list_directory", side_effect=failure)
+        mocker.patch("spatialdata_io.readers.akoya_qptiff._layout.list_directory", side_effect=failure)
         with pytest.raises(PermissionError) as error:
             _discover(tmp_path)
         assert error.value is failure
-        assert any("phenocycler" in note and str(tmp_path) in note for note in failure.__notes__)
+        assert any("akoya_qptiff" in note and str(tmp_path) in note for note in failure.__notes__)
 
     def test_missing_mask_names_selected_role(self, tmp_path: Path) -> None:
         (tmp_path / "A.qptiff").touch()
         with pytest.raises(FileNotFoundError) as error:
             _discover(tmp_path, masks={"A": "mask.tif"})
         assert error.value.filename == str(tmp_path / "mask.tif")
-        assert any("phenocycler" in note and "mask" in note for note in error.value.__notes__)
+        assert any("akoya_qptiff" in note and "mask" in note for note in error.value.__notes__)
 
     def test_invalid_mask_owner(self, tmp_path: Path) -> None:
         (tmp_path / "A.qptiff").touch()
         with pytest.raises(ValueError, match="Unknown regions"):
-            phenocycler(tmp_path, elements=["fullres_image", "instance_labels"], label_files={"B": "mask"})
+            akoya_qptiff(tmp_path, elements=["fullres_image", "instance_labels"], label_files={"B": "mask"})
 
     @pytest.mark.parametrize(
         ("dtype", "markers", "error"),
@@ -108,7 +111,7 @@ class TestDiscoverLayout:
         write_qptiff(tmp_path / "S.er.qptiff")
         write_qptiff(tmp_path / "S.qptiff", dtype=dtype, markers=markers)
         with pytest.raises(ReaderFormatError, match=error) as exc:
-            phenocycler(tmp_path, elements=["companion_image"])
+            akoya_qptiff(tmp_path, elements=["companion_image"])
         assert "S.er.qptiff" in str(exc.value)
         assert any(str(tmp_path / "S.qptiff") in note for note in exc.value.__notes__)
 
@@ -118,7 +121,13 @@ class TestDiscoverLayout:
         ordinary.touch()
         (tmp_path / "mask.tif").hardlink_to(ordinary)
         with pytest.raises(ValueError, match="same file"):
-            phenocycler(tmp_path, elements=["instance_labels", "companion_image"], label_files={"A": "mask.tif"})
+            akoya_qptiff(tmp_path, elements=["instance_labels", "companion_image"], label_files={"A": "mask.tif"})
+
+    def test_subset_cannot_disambiguate_panel_owners(self, tmp_path: Path) -> None:
+        for name in ("A.qptiff", "A.qptiff.qptiff", "A.qptiff-channels.csv"):
+            (tmp_path / name).touch()
+        with pytest.raises(ReaderFormatError, match="competing scan owners"):
+            _discover(tmp_path, regions=("A",))
 
     def test_complete_stems_and_sidecar_ownership(self, tmp_path: Path) -> None:
         for name in ("A.qptiff", "A.tif.qptiff", "A.er.qptiff", "A_8bit.qptiff", "My slide_REG1_Scan2.qptiff"):
@@ -126,7 +135,7 @@ class TestDiscoverLayout:
         sidecar = tmp_path / "A.tif.xpd"
         sidecar.touch()
         groups = _discover(tmp_path).regions
-        assert [(g.name, g.xpd) for g in groups] == [
+        assert [(g.stem, g.xpd) for g in groups] == [
             ("A", None),
             ("A.tif", sidecar),
             ("A_8bit", None),
@@ -139,6 +148,7 @@ class TestDiscoverLayout:
         ("paths", "match"),
         [
             (("nothing.txt",), "no processed QPTIFF"),
+            (("~private.qptiff",), "unsafe scan stem"),
             (("A.qptiff", "a.qptiff"), "ambiguous region"),
             (("A.qptiff", "A.QPTIFF"), "same bit-depth rank"),
             (("A.qptiff", "A.xpd", "A.qptiff.xpd"), "multiple sidecars"),
@@ -162,7 +172,7 @@ class TestDiscoverLayout:
         with pytest.raises(IsADirectoryError) as error:
             _discover(tmp_path)
         assert error.value.filename == str(tmp_path / "image.qptiff")
-        assert any("phenocycler" in note and "QPI scan" in note for note in error.value.__notes__)
+        assert any("akoya_qptiff" in note and "QPI scan" in note for note in error.value.__notes__)
 
     def test_selection_error_has_available_names(self, tmp_path: Path) -> None:
         (tmp_path / "name.qptiff").touch()
@@ -179,7 +189,7 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="outside"):
             _discover(root)
         result = _discover(root, path_policy="relaxed")
-        assert result.regions[0].name == "sample"
+        assert result.regions[0].stem == "sample"
 
         (root / "recursion").symlink_to(root, target_is_directory=True)
         with pytest.raises(ReaderFormatError, match="recursive directory symlink"):
@@ -193,7 +203,7 @@ class TestDiscoverLayout:
         sidecar.touch()
         result = _discover(tmp_path)
         assert result.regions[0].xpd == sidecar
-        assert result.regions[0].name == "sample"
+        assert result.regions[0].stem == "sample"
 
     def test_documented_hubmap_sidecar_needs_one_corresponding_scan(self, tmp_path: Path) -> None:
         images = tmp_path / "raw" / "images"
@@ -224,7 +234,10 @@ class TestDiscoverLayout:
         assert scoped.regions[0].channels_csv == local
 
         masked = _discover(tmp_path, regions=("sample",), masks={"sample": "mask.tif"})
-        assert masked.regions[0].prefix == scoped.regions[0].prefix == "region_002_"
+        assert masked.regions[0].acquisition_id == scoped.regions[0].acquisition_id == "region_002"
+        assert masked.regions[0].images[0].key == scoped.regions[0].images[0].key == "region_002_fullres_image"
+        assert masked.regions[0].mask is not None
+        assert masked.regions[0].mask.key == "region_002_instance_labels"
 
 
 class TestCompanionIdentity:

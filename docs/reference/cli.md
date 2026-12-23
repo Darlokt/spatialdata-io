@@ -65,7 +65,7 @@ python -m spatialdata_io visium-hd --help
 | Read staged files | Relative overrides and discovered files resolve inside the dataset by default. Explicit absolute overrides may point elsewhere. See [paths and symlinks](../user-guide/spatialdata/paths.md) before using `--path-policy relaxed`. |
 
 Most dataset commands take a directory. [CODEX](../readers/codex.md) and
-[PhenoCycler](../readers/phenocycler.md) also accept individual scans.
+[Akoya QPTIFF](../readers/akoya_qptiff.md) also accept individual scans.
 [Generic](../readers/generic.md#coordinate-systems-and-stores) takes a single
 file and requires `--coordinate-system`. Use `--append` with Generic to add
 an unused key to an existing store.

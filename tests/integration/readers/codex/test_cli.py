@@ -12,17 +12,17 @@ from spatialdata import read_zarr
 from spatialdata.models import get_channel_names, get_table_keys
 from spatialdata.transformations import Affine
 
-from spatialdata_io import phenocycler
+from spatialdata_io import akoya_qptiff
 from spatialdata_io._cli import cli
 from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, json_records
 from tests.integration._coordinates import check_grid
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
 from tests.integration.readers.codex._fixtures import (
     write_csv,
     write_processor_markers,
     write_processor_table,
 )
-from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from spatialdata import SpatialData
 
 
-@pytest.mark.phenocycler
+@pytest.mark.akoya_qptiff
 def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both defaults select the same measured pages. Only CODEX imports the independent population."""
     root = tmp_path / "run"
@@ -49,9 +49,10 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
         dtype="uint8",
     )
     write_csv(root / "Sample_reg001_compensated.csv")
-    scan = phenocycler(root)
+    (root / "Sample_reg001-channels.csv").write_text("Marker\nDAPI\nCD3\n")
+    scan = akoya_qptiff(root)
     run = codex(root)
-    for command in ("phenocycler", "codex"):
+    for command in ("akoya-qptiff", "codex"):
         result = runner.invoke(cli, [command, "-i", "run", "-o", f"{command}.zarr"])
         assert result.exit_code == 0, (result.output, result.exception)
 
@@ -61,11 +62,12 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
         assert set(run.coordinate_systems) == {"image_um", "table_pixels"}
         assert get_table_keys(run.tables["reg001_table"]) == ("reg001_cell_circles", "region", "cell_id")
         assert run.shapes["reg001_cell_circles"].index.tolist() == [7, 2, 11]
-        product = json_object(scan.attrs, "akoya", "regions", "Sample_reg001", "products", "fullres_image")
+        product = json_object(scan.attrs, "spatialdata_io", "elements", "fullres_image")
         region = json_object(run.attrs, "akoya", "regions", "reg001")
-        assert product["software"] == region["software"] == software
-        assert product["channels"] == region["channels"]
-        assert [channel["page_index"] for channel in json_records(product["channels"])] == [0, 3]
+        assert json_object(product, "source")["acquisition_software"] == region["software"] == software
+        channels = json_records(product["channels"])
+        assert [ch["marker"] for ch in channels] == [ch["biomarker"] for ch in json_records(region["channels"])]
+        assert [json_object(ch, "source")["page_index"] for ch in channels] == [0, 3]
         for data, key, frame in ((scan, "fullres_image", "global"), (run, "reg001_fullres_image", "image_um")):
             assert list(data.images) == [key]
             image = data.images[key]
@@ -75,7 +77,7 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
 
     check_defaults(scan, run)
     root.rename(tmp_path / "offline")
-    stored_scan = read_zarr("phenocycler.zarr")
+    stored_scan = read_zarr("akoya-qptiff.zarr")
     stored_run = read_zarr("codex.zarr")
     assert stored_scan.attrs == scan.attrs
     assert stored_run.attrs == run.attrs

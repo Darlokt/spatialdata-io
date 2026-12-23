@@ -45,12 +45,13 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._akoya._images import inspect_scan
 from spatialdata_io.readers._akoya._labels import MaskSource
-from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff
+from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, group_scans, is_qptiff
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
-from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_cim, inspect_image
+from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_image
 from spatialdata_io.readers.codex._schemas import CELL_TABLE
 
 if TYPE_CHECKING:
@@ -177,11 +178,7 @@ def _compensation(path: Path) -> Literal["compensated", "uncompensated"] | None:
 def _is_cell_candidate(path: Path) -> bool:
     """Recognize possible cell tables by extension while excluding known sidecars."""
     name = path.name.casefold()
-    return (
-        path.suffix.casefold() in _CELL_FORMATS
-        and name not in _TABLE_SIDECARS
-        and not name.endswith((".channels.csv", "_channels.csv"))
-    )
+    return path.suffix.casefold() in _CELL_FORMATS and name not in _TABLE_SIDECARS and not name.endswith(PANEL_SUFFIXES)
 
 
 @dataclass(slots=True)
@@ -532,7 +529,12 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
         _claim(file, used)
 
     if stem is not None:
-        image = inspect_cim(files[0], grid_only=not emit)
+        image = inspect_scan(files[0], context=_IMAGE_CONTEXT, grid_only=not emit)
+        if image.family != "cim":
+            message = f"Expected a CODEX Instrument Manager scan. Found {image.generation}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("codex", "QPI scan", image.description_version), files[0])
+            raise failure
     else:
         image = inspect_image(
             files,

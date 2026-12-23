@@ -90,20 +90,26 @@ def validate_xy_affine(affine: Affine, *, option: str) -> None:
         raise ValueError(msg)
 
 
-def scan_placements(scans: Mapping[str, QpiScan], *, reader: str) -> dict[str, Placement]:
-    """Resolve local or common-slide physical coordinates for selected primary scans."""
+def scan_placements(
+    scans: Mapping[str, QpiScan], *, reader: str, independent_frame: str | None = None
+) -> dict[str, Placement]:
+    """Resolve local or common-slide coordinates for selected primary scans.
+
+    A lone reference alongside unrelated products needs its own frame.
+    The caller supplies its base name and the grid determines the unit suffix.
+    """
     slides = {scan.slide_id for scan in scans.values()}
     together = (
-        len(slides) == 1
+        len(scans) > 1
+        and len(slides) == 1
         and None not in slides
         and all(scan.pixel_size_um is not None and scan.stage_position_um is not None for scan in scans.values())
     )
     result: dict[str, Placement] = {}
     for region, scan in scans.items():
+        local = region if len(scans) > 1 else independent_frame
         if scan.pixel_size_um is None:
-            result[region] = Placement(
-                scan.shape, f"{region}_pixels" if len(scans) > 1 else "image_pixels", "pixel", Identity()
-            )
+            result[region] = Placement(scan.shape, f"{local or 'image'}_pixels", "pixel", Identity())
         else:
             scale = Scale(list(scan.pixel_size_um), axes=_XY)
             transform: BaseTransformation = (
@@ -111,7 +117,7 @@ def scan_placements(scans: Mapping[str, QpiScan], *, reader: str) -> dict[str, P
                 if scan.stage_position_um is None
                 else Sequence([scale, Translation(list(scan.stage_position_um), axes=_XY)])
             )
-            frame = "global" if len(scans) == 1 or together else f"{region}_um"
+            frame = "global" if local is None or together else f"{local}_um"
             result[region] = Placement(scan.shape, frame, "micrometer", transform)
 
     unscaled = [item.frame for item in result.values() if item.unit == "pixel"]

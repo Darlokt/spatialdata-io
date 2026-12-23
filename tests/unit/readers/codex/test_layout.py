@@ -12,6 +12,7 @@ import tifffile
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
 from spatialdata_io.readers.codex._layout import CellRegion, discover_layout
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     write_csv,
@@ -19,7 +20,6 @@ from tests.integration.readers.codex._fixtures import (
     write_processor_markers,
     write_processor_table,
 )
-from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,6 +54,23 @@ class TestDiscoverLayout:
         assert region.cell_table.path == (tmp_path / "cells.CSV").resolve()
         assert region.cell_table.kind == "csv"
         assert region.raster is None
+
+    def test_only_complete_panel_suffixes_are_excluded(self, tmp_path: Path) -> None:
+        for name in (
+            "sample.channels.csv",
+            "sample_CHANNELS.CSV",
+            "sample.er.qptiff-Channels.csv",
+            "channels.csv",
+            "channelNames_report.csv",
+            "tilemap.csv",
+            "regionmap.csv",
+        ):
+            (tmp_path / name).touch()
+        table = tmp_path / "mychannels.csv"
+        write_csv(table)
+        (region,) = discover_layout(tmp_path).regions
+        assert isinstance(region, CellRegion)
+        assert region.cell_table.path == table
 
     def test_missing_table(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="no matching regions") as error:

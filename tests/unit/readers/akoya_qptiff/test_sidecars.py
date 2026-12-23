@@ -8,7 +8,7 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
-from spatialdata_io.readers.phenocycler._sidecars import read_sidecars
+from spatialdata_io.readers.akoya_qptiff._sidecars import read_sidecars
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,7 +54,7 @@ class TestReadSidecars:
 
     @pytest.mark.parametrize("suffix", [".csv", ".xpd"])
     def test_sidecar_size_is_bounded(self, tmp_path: Path, mocker: MockerFixture, suffix: str) -> None:
-        mocker.patch("spatialdata_io.readers.phenocycler._sidecars._SIDECAR_BYTES", 7)
+        mocker.patch("spatialdata_io.readers.akoya_qptiff._sidecars._SIDECAR_BYTES", 7)
         path = tmp_path / f"sample{suffix}"
         path.write_bytes(b"Marker\nCD3\n")
         with pytest.raises(ReaderFormatError, match="exceeding 7 bytes"):

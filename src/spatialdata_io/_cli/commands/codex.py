@@ -132,7 +132,10 @@ if TYPE_CHECKING:
 @shapes_geometry_encoding_option
 @path_policy_option
 def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexOptions]) -> None:
-    """Read CODEX regions or Instrument Manager scans."""
+    """Read CODEX Processor tables and regional images.
+
+    Use akoya-qptiff for standalone Instrument Manager scans or paired encodings.
+    """
     from spatialdata_io.readers.codex import codex  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     transform = options["image_to_table"]

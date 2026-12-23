@@ -15,7 +15,7 @@ from spatialdata.models import get_channel_names
 from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray
 
-from spatialdata_io import codex, phenocycler
+from spatialdata_io import akoya_qptiff, codex
 from spatialdata_io._cli import cli
 from tests._assertions import json_object, json_records
 
@@ -41,7 +41,7 @@ class _PublicScan:
     reagent: tuple[int, dict[str, str | int | float]] | None = None
 
 
-class TestPhenoCyclerPublicScans:
+class TestAkoyaQptiffPublicScans:
     @pytest.mark.parametrize(
         ("dataset", "scan"),
         [
@@ -63,7 +63,6 @@ class TestPhenoCyclerPublicScans:
                             "profile_cycle": 2,
                             "profile_channel": 2,
                             "profile_exposure_ms": 200.0,
-                            "profile_clone": "x",
                             "profile_reporter": "RX002",
                             "profile_reagent_barcode": "BX002",
                             "profile_dye": "ATTO550",
@@ -131,7 +130,7 @@ class TestPhenoCyclerPublicScans:
         self, require_test_dataset: Callable[[str], Path], dataset: str, scan: _PublicScan
     ) -> None:
         source = require_test_dataset(dataset) / scan.filename
-        sdata = phenocycler(source, scale_factors=(), chunks=(1, 512, 512))
+        sdata = akoya_qptiff(source, scale_factors=(), chunks=(1, 512, 512))
         element = "fullres_image"
         assert list(sdata.images) == [element]
         image = sdata.images[element]
@@ -144,22 +143,28 @@ class TestPhenoCyclerPublicScans:
         assert tuple(names[: len(scan.first_channels)]) == scan.first_channels
         assert len(set(names)) == scan.shape[0]
         provenance = json_object(sdata.attrs, "spatialdata_io")
-        assert provenance["reader"] == "phenocycler"
+        assert provenance["reader"] == "akoya_qptiff"
         assert "format_version" not in provenance
-        metadata = json_object(sdata.attrs, "akoya", "regions", scan.region, "products", element)
-        channels = json_records(metadata["channels"])
+        product = json_object(provenance, "elements", element)
+        metadata = json_object(product, "source")
+        grid = json_object(provenance, "acquisitions", "region_001")
+        assert json_object(grid, "source")["scan_stem"] == scan.region
         assert metadata["generation"] == scan.generation
         assert metadata["description_version"] == scan.version
+        channels = json_records(product.get("channels", []))
         if scan.reagent is not None:
             position, reagent = scan.reagent
             channel = channels[position]
-            assert {field: channel[field] for field in reagent} == reagent
+            source_fields = json_object(channel, "source")
+            assert {field: source_fields[field] for field in reagent} == reagent
+            if scan.generation == "fusion1":
+                assert channel["clone"] == "x"
 
         numerator, denominator = scan.pixels_per_cm
         pixel_um = 10000 * denominator / numerator
         stage_x, stage_y = (position * 10000 for position in scan.stage_position_cm)
-        assert metadata["pixel_size_um"] == pytest.approx([pixel_um, pixel_um])
-        assert metadata["stage_position_um"] == pytest.approx([stage_x, stage_y])
+        assert grid["spacing_xy_um"] == pytest.approx([pixel_um, pixel_um])
+        assert json_object(grid, "source")["stage_position_um"] == pytest.approx([stage_x, stage_y])
         transform = get_transformation(image, to_coordinate_system="global")
         assert isinstance(transform, BaseTransformation)
         np.testing.assert_allclose(
@@ -171,16 +176,21 @@ class TestPhenoCyclerPublicScans:
         # band. Reading a full RGB page here would materialize about 2.5 GB.
         y, x = scan.window_origin
         expected, expected_channels = _reference_window(source, y, x)
-        assert [channel["name"] for channel in channels] == names
-        assert [
-            (channel["page_index"], channel.get("biomarker"), channel.get("band_name")) for channel in channels
-        ] == expected_channels
+        if channels:
+            assert [channel["name"] for channel in channels] == names
+            assert [
+                (json_object(ch, "source")["page_index"], ch.get("marker"), json_object(ch, "source").get("band_name"))
+                for ch in channels
+            ] == expected_channels
+        else:
+            assert names == ["r", "g", "b"]
+            assert all(marker is None and band is None for _, marker, band in expected_channels)
         np.testing.assert_array_equal(image.data[:, y : y + 8, x : x + 8].compute(scheduler="synchronous"), expected)
 
     @pytest.mark.codex
     def test_cim_public_readers_agree(self, require_test_dataset: Callable[[str], Path]) -> None:
         source = require_test_dataset("phenocycler_cim_tonsil") / "Arlene_Tonsil_9x9.qptiff"
-        pheno = phenocycler(source, scale_factors=(), chunks=(1, 512, 512))
+        pheno = akoya_qptiff(source, scale_factors=(), chunks=(1, 512, 512))
         codex_data = codex(source, scale_factors=(), chunks=(1, 512, 512))
         provenance = json_object(codex_data.attrs, "spatialdata_io")
         assert provenance["reader"] == "codex"
@@ -188,9 +198,16 @@ class TestPhenoCyclerPublicScans:
         region = "Arlene_Tonsil_9x9"
         cim = json_object(codex_data.attrs, "akoya", "regions", region)
         assert cim["description_version"] == "3"
-        product = json_object(pheno.attrs, "akoya", "regions", region, "products", "fullres_image")
-        for field in ("channels", "description_version", "generation", "stage_position_um", "pixel_size_um"):
-            assert cim[field] == product[field]
+        record = json_object(pheno.attrs, "spatialdata_io")
+        product = json_object(record, "elements", "fullres_image")
+        grid = json_object(record, "acquisitions", "region_001")
+        for field in ("description_version", "generation"):
+            assert cim[field] == json_object(product, "source")[field]
+        assert cim["stage_position_um"] == json_object(grid, "source")["stage_position_um"]
+        assert cim["pixel_size_um"] == grid["spacing_xy_um"]
+        for page, channel in zip(json_records(cim["channels"]), json_records(product["channels"]), strict=True):
+            assert page["name"] == channel["name"]
+            assert page["page_index"] == json_object(channel, "source")["page_index"]
         element = "fullres_image"
         assert list(codex_data.images) == [element]
         pheno_image = pheno.images["fullres_image"]
@@ -239,18 +256,18 @@ def _reference_window(
 
 
 @pytest.mark.cli
-class TestPhenoCyclerDataset:
+class TestAkoyaQptiffDataset:
     def test_akoya_inform_component_image(
         self, require_test_dataset: Callable[[str], Path], tmp_path: Path, runner: CliRunner
     ) -> None:
         root = require_test_dataset("phenocycler_inform")
         source = root / "FIHC4__0929309_HP_IM3_2_component_data.tif"
         output = tmp_path / "components.zarr"
-        result = runner.invoke(cli, ["phenocycler", "-i", str(source), "-o", str(output)])
+        result = runner.invoke(cli, ["akoya-qptiff", "-i", str(source), "-o", str(output)])
         assert result.exit_code == 0, (result.output, result.exception)
 
         stored = read_zarr(output)
-        assert json_object(stored.attrs, "spatialdata_io")["reader"] == "phenocycler"
+        assert json_object(stored.attrs, "spatialdata_io")["reader"] == "akoya_qptiff"
         assert len(stored.images) == 1
         image = next(iter(stored.images.values()))
         assert image.dims == ("c", "y", "x")

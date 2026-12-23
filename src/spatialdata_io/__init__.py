@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from spatialdata_io._version import __version__ as __version__
 
 _LAZY_IMPORTS: dict[str, str] = {
+    "akoya_qptiff": "spatialdata_io.readers.akoya_qptiff",
     "atera": "spatialdata_io.readers.atera",
     "codex": "spatialdata_io.readers.codex",
     "cosmx": "spatialdata_io.readers.cosmx",
@@ -20,7 +21,6 @@ _LAZY_IMPORTS: dict[str, str] = {
     "macsima": "spatialdata_io.readers.macsima",
     "mcmicro": "spatialdata_io.readers.mcmicro",
     "merscope": "spatialdata_io.readers.merscope",
-    "phenocycler": "spatialdata_io.readers.phenocycler",
     "seqfish": "spatialdata_io.readers.seqfish",
     "steinbock": "spatialdata_io.readers.steinbock",
     "stereoseq": "spatialdata_io.readers.stereoseq",
@@ -34,6 +34,7 @@ _LAZY_IMPORTS: dict[str, str] = {
 }
 
 __all__ = [
+    "akoya_qptiff",
     "atera",
     "codex",
     "cosmx",
@@ -46,7 +47,6 @@ __all__ = [
     "macsima",
     "mcmicro",
     "merscope",
-    "phenocycler",
     "seqfish",
     "steinbock",
     "stereoseq",
@@ -67,6 +67,7 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
+    from spatialdata_io.readers.akoya_qptiff import akoya_qptiff
     from spatialdata_io.readers.atera import atera
     from spatialdata_io.readers.codex import codex
     from spatialdata_io.readers.cosmx import cosmx
@@ -76,7 +77,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.macsima import macsima
     from spatialdata_io.readers.mcmicro import mcmicro
     from spatialdata_io.readers.merscope import merscope
-    from spatialdata_io.readers.phenocycler import phenocycler
     from spatialdata_io.readers.seqfish import seqfish
     from spatialdata_io.readers.steinbock import steinbock
     from spatialdata_io.readers.stereoseq import stereoseq

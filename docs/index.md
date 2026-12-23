@@ -130,8 +130,9 @@ Command line (CLI) <reference/cli>
 :maxdepth: 1
 
 Find a reader <readers/index>
+Akoya QPTIFF scans <readers/akoya_qptiff>
 Atera <readers/atera>
-readers/codex
+CODEX Processor <readers/codex>
 readers/cosmx
 readers/curio
 readers/dbit
@@ -140,7 +141,6 @@ readers/iss
 readers/macsima
 readers/mcmicro
 readers/merscope
-PhenoCycler <readers/phenocycler>
 readers/pyxa
 readers/seqfish
 readers/steinbock

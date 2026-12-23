@@ -1,7 +1,9 @@
 """Interpret QPI page descriptions and acquisition profiles.
 
 The PerkinElmer-QPI-ImageDescription XML gives each physical TIFF page its
-image type. Each measured page can declare a description version.
+image type. Each measured page can declare an XML description
+version independently of the acquisition software release. Reconcile
+producer declarations across measured pages before interpreting cycles.
 Read the acquisition profile from the first measured page. CODEX Instrument
 Manager (CIM) stores cycle and channel indices in ExperimentV4 XML. Fusion
 stores an experiment description as JSON in ScanProfile, with one-based
@@ -42,7 +44,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
@@ -172,14 +174,35 @@ def parse_description(
     return root, image_type
 
 
-def scan_generation(root: ET.Element) -> str:
-    """Recognize the acquisition family from the acquisition software or CIM profile."""
-    software = text(root, "AcquisitionSoftware") or ""
-    if match := _FUSION_VERSION.match(software):
-        return f"fusion{match[1]}"
-    if "instrument manager" in software.lower() or root.find("ScanProfile/ExperimentV4") is not None:
-        return "cim_qptiff"
-    return "qpi_other"
+type ScanFamily = Literal["cim", "fusion", "other"]
+
+
+def scan_acquisition(descriptions: Sequence[ET.Element]) -> tuple[ScanFamily, str, str | None]:
+    """Reconcile software and CIM profile evidence across measured pages.
+
+    A producer may be missing on some pages. Keep the release with its
+    producer and classify Fusion by major generation, independently of the
+    XML description version. A CIM profile also identifies a scan on its own.
+    """
+    producers: set[str] = set()
+    cim = False
+    for root in descriptions:
+        if software := portable_text(text(root, "AcquisitionSoftware")):
+            producers.add(software)
+        cim = cim or root.find("ScanProfile/ExperimentV4") is not None
+
+    if len(producers) > 1:
+        message = "Expected one AcquisitionSoftware declaration. Found conflicting acquisition generations or releases."
+        raise ReaderFormatError(message)
+    software = next(iter(producers), None)
+    if match := _FUSION_VERSION.match(software or ""):
+        if cim:
+            message = "Found conflicting acquisition families from Fusion software and a CIM ExperimentV4 profile."
+            raise ReaderFormatError(message)
+        return "fusion", f"fusion{match[1]}", software
+    if cim or (software and "instrument manager" in software.casefold()):
+        return "cim", "cim_qptiff", software
+    return "other", "qpi_other", software
 
 
 def nominal_pixel_size_um(root: ET.Element) -> float | None:

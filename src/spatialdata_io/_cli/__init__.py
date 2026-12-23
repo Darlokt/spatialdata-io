@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from spatialdata_io._cli._group import cli
+from spatialdata_io._cli.commands.akoya_qptiff import akoya_qptiff_command
 from spatialdata_io._cli.commands.atera import atera_command
 from spatialdata_io._cli.commands.atera_exports import (
     write_atera_cell_feature_matrix_command,
@@ -17,7 +18,6 @@ from spatialdata_io._cli.commands.iss import iss_command
 from spatialdata_io._cli.commands.macsima import macsima_command
 from spatialdata_io._cli.commands.mcmicro import mcmicro_command
 from spatialdata_io._cli.commands.merscope import merscope_command
-from spatialdata_io._cli.commands.phenocycler import phenocycler_command
 from spatialdata_io._cli.commands.pyxa import pyxa_command
 from spatialdata_io._cli.commands.seqfish import seqfish_command
 from spatialdata_io._cli.commands.steinbock import steinbock_command
@@ -26,6 +26,7 @@ from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io._cli.commands.visium_hd import visium_hd_command
 from spatialdata_io._cli.commands.xenium import xenium_command
 
+cli.add_command(akoya_qptiff_command)
 cli.add_command(atera_command)
 cli.add_command(write_atera_proseg_command)
 cli.add_command(write_atera_cell_feature_matrix_command)
@@ -38,7 +39,6 @@ cli.add_command(iss_command)
 cli.add_command(macsima_command)
 cli.add_command(mcmicro_command)
 cli.add_command(merscope_command)
-cli.add_command(phenocycler_command)
 cli.add_command(pyxa_command)
 cli.add_command(seqfish_command)
 cli.add_command(steinbock_command)

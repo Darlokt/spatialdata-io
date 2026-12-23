@@ -233,6 +233,7 @@ addopts = [
   "--cov-report=term-missing",
 ]
 markers = [
+  "akoya_qptiff: tests for the Akoya QPTIFF reader",
   "array_api: Array API cases declared by anndata.tests.helpers",
   "atera: tests for the Atera reader",
   "cli: command-line interface tests",
@@ -248,7 +249,6 @@ markers = [
   "macsima: tests for the macsima reader",
   "mcmicro: tests for the mcmicro reader",
   "merscope: tests for the merscope reader",
-  "phenocycler: tests for the PhenoCycler reader",
   "pyxa: tests for the Pyxa reader",
   "seqfish: tests for the seqfish reader",
   "skip_with_pyarrow_strings: Dask test marker loaded by spatialdata.testing",

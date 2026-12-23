@@ -1,9 +1,10 @@
-# PhenoCycler and Akoya QPTIFF
+# Akoya QPTIFF
 
-{func}`spatialdata_io.phenocycler` opens a processed QPTIFF, a directory
-of scans, or a single inForm component TIFF. A directory can contain several
-independent acquisitions. For CODEX Processor cell tables and stitched
-marker planes, see [CODEX](codex.md).
+{func}`spatialdata_io.akoya_qptiff` reads standalone PhenoCycler-Fusion
+and CODEX Instrument Manager (CIM) scans, other quantitative pathology
+images (QPI) and tagged inForm component TIFFs. Use [CODEX](codex.md)
+for Processor cell measurements, including a CIM reference alongside a
+cell table, stitched marker planes or a Nolan montage.
 
 ## Input
 
@@ -20,9 +21,9 @@ until writing finishes.
 :sync: python
 
 ```python
-from spatialdata_io import phenocycler
+from spatialdata_io import akoya_qptiff
 
-sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())
+sdata = akoya_qptiff("scans/Tonsil_Scan1.qptiff", scale_factors=())
 sdata.write("sample.zarr")
 ```
 :::
@@ -30,7 +31,7 @@ sdata.write("sample.zarr")
 :sync: cli
 
 ```bash
-python -m spatialdata_io phenocycler -i scans/Tonsil_Scan1.qptiff -o sample.zarr \
+python -m spatialdata_io akoya-qptiff -i scans/Tonsil_Scan1.qptiff -o sample.zarr \
     --scale-factors none
 ```
 :::
@@ -38,7 +39,7 @@ python -m spatialdata_io phenocycler -i scans/Tonsil_Scan1.qptiff -o sample.zarr
 
 The store contains `fullres_image` at native resolution.
 [Reopen the store](../user-guide/spatialdata/saving.md) or check the
-{option}`command options <python -m spatialdata_io phenocycler --input>`.
+{option}`command options <python -m spatialdata_io akoya-qptiff --input>`.
 
 ### Inspect the result in Python
 
@@ -68,28 +69,56 @@ the compound suffix. For example, selecting only B in an A/B directory
 returns `region_002_fullres_image`. Reversing the request or adding masks
 keeps the keys. Adding or removing scans on disk can change the positions.
 
-`sdata.attrs["akoya"]["regions"]` maps complete stems to acquisitions.
-Each record has a `reference` grid, `frame`, `unit` and `products`.
-The frame unit is `micrometer` or `pixel`. For example, find the actual key
-and ordered channel records of an emitted reference image with
-
-```python
-region = sdata.attrs["akoya"]["regions"]["Tonsil_Scan1"]
-product = region["products"]["fullres_image"]
-image = sdata.images[product["key"]]
-channels = product["channels"]
-```
-
-A label record includes its element key and XY `labels_to_image` matrix.
 Masks and bit-depth variants belong to the same acquisition. There is no
 expression table or automatic segmentation.
 
-Each image product and its reference grid record `description_version`
-when all measured pages declare the same QPI XML version. If declarations
-differ, `page_versions` follows measurement order and uses `None` for a
-missing declaration. The XPD protocol has its own optional
-`region["xpd"]["format_version"]`. PhenoCycler omits the dataset-level
-`format_version`.
+## Import metadata
+
+Start with the image key in the returned dataset. This example follows the
+single scan from [Quick conversion](#quick-conversion) to its grid.
+
+```python
+metadata = sdata.attrs["spatialdata_io"]
+product = metadata["elements"]["fullres_image"]
+acquisition = metadata["acquisitions"][product["acquisition_id"]]
+stem = acquisition["source"]["scan_stem"]
+channels = product.get("channels", [])
+```
+
+The same lookup works after reopening the Zarr store. The record describes
+the import. Renaming, subsetting or combining datasets later can leave it
+out of date. Use the native elements for current coordinates and mappings.
+
+| Record | What it contains |
+| --- | --- |
+| `metadata` | `reader="akoya_qptiff"`, `package_version`, `acquisitions` and `elements`. Current exports have no dataset-level `format_version`. |
+| `acquisition` | One grid per scan, with `frame` and `units` (`micrometer` or `pixel`). Known slide identity and measured sampling appear as `slide_id` and `spacing_xy_um`. |
+| `acquisition["source"]` | Complete `scan_stem`, `reference_encoding` (extended, ordinary or component), `shape_yx`, available `stage_position_um` and selected `xpd` or `channels_csv` summaries. |
+| `metadata["elements"][key]` | Each emitted image or mask has an `acquisition_id` such as `region_001`, even when the element key has no prefix. A mask also records its XY `labels_to_image` matrix, which defaults to the identity. |
+| `product["source"]` | The encoding's acquisition `generation` and available `acquisition_software` including the release, XML version and `nominal_pixel_size_um`. |
+| `product["channels"]` | Annotated measurements in C order. Plain RGB with no further measurement evidence omits this field. |
+
+An image's `description_version` describes the QPI XML. If versions differ
+or some are missing, `page_versions` follows measured page order with
+`None` in missing positions. Each encoding keeps its own declarations.
+For a mask or companion without the reference image, look under
+`acquisition["source"]["reference"]` for that reference's declarations.
+The XPD protocol has its own optional `xpd["format_version"]`.
+
+Each channel's `name` is the emitted C label. `channel_id` is the unique
+label before display overrides. `source_name` preserves the original
+biomarker or band when available, including repeats. For example, bands
+`A`, `A`, `A (2)` receive IDs `A`, `A (3)`, `A (2)`. A `marker` requires
+a declared biomarker or a matched profile marker. A matched reagent
+can also supply `clone`.
+
+Channel `source` records the zero-based TIFF `page_index` and, when
+available, RGB `sample`, `band_name`, `imaging_cycle_zero_based`, exposure,
+sample extrema, signal and scaling fields, camera settings and color.
+Matched `profile_` fields retain cycle, channel, exposure, wavelength,
+reporter, reagent barcode, dye and marker class. When a matched profile
+spells the page biomarker differently, `profile_marker` retains its spelling.
+Unknown fields are ignored. Measured values retain their original order and scale.
 
 ## Supported layouts
 
@@ -154,6 +183,21 @@ PhenoImager HT fluorescence, paired encodings, HuBMAP panels and compatible
 later Fusion declarations has also been checked with synthetic data.
 The producer release and QPI XML description version can differ.
 
+To read the example deposit with its panel or the component file alone,
+use the corresponding input path in either interface.
+
+```python
+from spatialdata_io import akoya_qptiff
+
+akoya_qptiff("deposit").write("deposit.zarr")
+akoya_qptiff("components/Sample.tif").write("component.zarr")
+```
+
+```bash
+python -m spatialdata_io akoya-qptiff -i deposit -o deposit.zarr
+python -m spatialdata_io akoya-qptiff -i components/Sample.tif -o component.zarr
+```
+
 ## Selecting elements
 
 With `elements="all"`, read the preferred scan in each region and its ordinary
@@ -187,14 +231,14 @@ mapping for your own data.
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io import phenocycler
+from spatialdata_io import akoya_qptiff
 
 registration = Affine(
     np.array([[-2.0, 0.0, 48.0], [0.0, -2.0, 32.0], [0.0, 0.0, 1.0]]),
     input_axes=("x", "y"),
     output_axes=("x", "y"),
 )
-sdata = phenocycler(
+sdata = akoya_qptiff(
     "scans",
     elements=("fullres_image", "companion_image", "instance_labels"),
     regions=("Tonsil_Scan1",),
@@ -255,8 +299,12 @@ In the example above, mask centre (5.5, 9.5) lands at reference coordinates
   It uses occurrence order for unresolved groups of equal multiplicity.
   Conflicting evidence fails. The paired-file policy requires matching
   grids, sample roles, ordered markers and bands, generation, slide
-  and compatible cycle and reagent identities.
-- Scan-specific sidecars match complete stems or filenames. A local
+  and compatible cycle and reagent identities. Conflicting software
+  declarations within a scan fail. Compatible releases of one Fusion
+  generation may differ between the two files.
+- Scan-specific sidecars match complete stems or actual scan filenames
+  followed by `.xpd`, `.channels.csv`, `_channels.csv` or `-channels.csv`,
+  ignoring case. Ownership is checked before subsetting. A local
   match takes priority over a deposit match. A generic
   `qptiff.channels.csv` in the processed directory requires exactly
   one acquisition before selection. Ambiguous or malformed selected
@@ -265,7 +313,7 @@ In the example above, mask centre (5.5, 9.5) lands at reference coordinates
 - A HuBMAP panel requires one unique `channel id` per measured sample
   and three Yes/No fields for nuclei segmentation, cell segmentation and
   antibody status. The reader keeps their submission order in
-  `region["channels_csv"]["annotations"]`. Row order implies no biomarker
+  `acquisition["source"]["channels_csv"]["annotations"]`. Row order implies no biomarker
   assignment. Extra fields, private paths and raw protocols are excluded.
   Unsafe required identifiers fail. Unsafe optional descriptions are omitted.
 
@@ -286,7 +334,7 @@ paired-scan Python example. Choose a fresh destination. Each `--label-files` tak
 numbers after a `--labels-to-image` region give the first two matrix rows.
 
 ```bash
-python -m spatialdata_io phenocycler -i scans -o tonsil.zarr \
+python -m spatialdata_io akoya-qptiff -i scans -o tonsil.zarr \
     --elements fullres_image --elements companion_image --elements instance_labels \
     --regions Tonsil_Scan1 --label-files Tonsil_Scan1 cells.tif \
     --labels-to-image Tonsil_Scan1 -2 0 48 0 -2 32 --scale-factors none

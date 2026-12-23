@@ -19,8 +19,9 @@ If your format is missing, [propose or write a reader](../development/add-reader
 
 | Reader | Look for | Tested versions or layouts |
 | --- | --- | --- |
+| [Akoya QPTIFF](akoya_qptiff.md) | Standalone `.qptiff`, `.er.qptiff` or inForm QPI component TIFF (PerkinElmer, Akoya, Quanterix) | PhenoCycler-Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager (CIM), Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |
 | [Atera](atera.md) | 10x Genomics native ROI with `experiment.spatial` | Atera output format 1.2 |
-| [CODEX](codex.md) | Akoya Processor cell tables, marker TIFFs, Uploader montages or CIM QPTIFF | Regional and montage layouts. Calibration JSON 1.5.0.38 and 1.7.0.6 |
+| [CODEX](codex.md) | Akoya Processor CSV or FCS cell tables, marker TIFFs, CIM `.qptiff` references or Nolan Uploader montages | Regional exports, `reg001_montage.tif` and `channelNames.txt`. Calibration JSON 1.5.0.38 and 1.7.0.6 |
 | [CosMx](cosmx.md) | NanoString or Bruker `_metadata_file.csv` and `_exprMat_file.csv` | 2021 SMI and AtoMx flat files. Check [registration limits](cosmx.md#coordinates-and-transformations) for images. |
 | [Curio Seeker](curio.md) | Curio or Takara Bio `_anndata.h5ad` with optional analysis reports | Unversioned Primary Analysis Pipeline export |
 | [DBiT-seq](dbit.md) | Prepared H5AD and `barcode_list.txt`, or tissue image | Single acquisition, unversioned |
@@ -29,7 +30,6 @@ If your format is missing, [propose or write a reader](../development/add-reader
 | [MACSima](macsima.md) | Miltenyi Biotec MACS iQ View, one registered OME-TIFF per measurement | OME annotations with `MICS cycle type` or `ScanType`, tested on 0.15.3 and 1.1.1 |
 | [MCMICRO](mcmicro.md) | Labsyspharm `qc/params.yml` or nf-core/mcmicro `pipeline_info/params_*.json` | Registered images, Backsub, TMA cores and linked MCQuant measurements |
 | [MERSCOPE](merscope.md) | Vizgen MERFISH region with `cell_by_gene.csv` and `cell_metadata.csv` | Instrument output and VPT Cellpose, Cellpose2 and Watershed |
-| [PhenoCycler](phenocycler.md) | Akoya whole-slide QPTIFF or component TIFF | Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager, Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |
 | [Pyxa {bdg}`Experimental`](pyxa.md) | Stellaromics `cell_by_gene_v<N>.csv` and `cell_metadata_v<N>.csv` | Flat or instrument export of one region |
 | [seqFISH](seqfish.md) | Spatial Genomics GenePS `_CellxGene.csv` and `_CellCoordinates.csv` | Flat export with pixel-index boundaries |
 | [Steinbock](steinbock.md) | `ome/`, `masks/` or `cells.h5ad` with its segmentation | Unversioned Steinbock project |
@@ -47,9 +47,10 @@ If your format is missing, [propose or write a reader](../development/add-reader
   [Visium](visium.md) for classic spot positions in a CSV file.
 - **10x manifests.** For an Atera preview converted to `experiment.xenium`,
   use [Xenium](xenium.md). Use [Atera](atera.md) for the native ROI.
-- **Akoya.** Choose [CODEX](codex.md) for Processor tables or a CIM scan
-  with measurements. Use [PhenoCycler](phenocycler.md) for a standalone
-  QPTIFF or inForm component image.
+- **Akoya** — Use [Akoya QPTIFF](akoya_qptiff.md) for a standalone scan
+  (including CIM), paired encodings or a tagged inForm component TIFF.
+  Choose [CODEX](codex.md) for Processor measurements, a CIM reference
+  alongside a cell table, regional marker planes or a Nolan montage.
 
 ## Individual image and shape files
 

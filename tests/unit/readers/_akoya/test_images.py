@@ -12,18 +12,18 @@ import pytest
 import tifffile
 from xarray import DataArray
 
-from spatialdata_io.readers._akoya._images import display_names, inspect_scan, read_scan, scan_attributes
+from spatialdata_io.readers._akoya._images import inspect_scan, read_scan
 from spatialdata_io.readers._akoya._transforms import scan_placements
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import require_file
-from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, QpiPage, write_pages, write_qptiff
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, QpiPage, write_pages, write_qptiff
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
-_CONTEXT = SourceIdentity("phenocycler", "QPI scan")
+pytestmark = [pytest.mark.akoya_qptiff, pytest.mark.codex]
+_CONTEXT = SourceIdentity("akoya_qptiff", "QPI scan")
 _PIXELS = np.arange(32 * 48, dtype=np.uint16).reshape(32, 48)
 _BASE = QpiPage(_PIXELS, name="Fluor", marker="CD3", stage_position=(1.0, 2.0))
 
@@ -98,6 +98,16 @@ class TestInspectScan:
             inspect_scan(require_file(path), context=_CONTEXT)
         assert any("5" in note for note in exc.value.__notes__)
 
+    def test_band_names_match_before_suffixing(self, tmp_path: Path) -> None:
+        path = tmp_path / "bands.qptiff"
+        bands = ("Band 01", "Band 01", "Band 01 (2)")
+        write_qptiff(path, markers=(None, None, None), names=bands)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
+        assert scan.channel_ids == ("Band 01", "Band 01 (3)", "Band 01 (2)")
+        assert tuple(ch.matching_name for ch in scan.channels) == bands
+        assert all(ch.biomarker is None for ch in scan.channels)
+        assert scan.pages == (0, 3, 4)
+
     def test_duplicate_name_resolution_reserves_source_names(self, tmp_path: Path) -> None:
         path = tmp_path / "duplicates.qptiff"
         expected = write_qptiff(
@@ -113,7 +123,7 @@ class TestInspectScan:
             scan,
             options=make_raster_options((), chunks=(1, 16, 16)),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan}, reader="phenocycler")[""],
+            placement=scan_placements({"": scan}, reader="akoya_qptiff")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)
@@ -129,7 +139,7 @@ class TestReadScan:
             scan,
             options=make_raster_options(),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan}, reader="phenocycler")[""],
+            placement=scan_placements({"": scan}, reader="akoya_qptiff")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)
@@ -146,14 +156,14 @@ class TestReadScan:
             scan,
             options=make_raster_options(),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan}, reader="phenocycler")[""],
+            placement=scan_placements({"": scan}, reader="akoya_qptiff")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)
         np.testing.assert_array_equal(data.data.compute(), np.stack((_PIXELS, _PIXELS + 1)))
 
 
-class TestScanAttributes:
+class TestSourceFields:
     def test_reagent_metadata_only_enriches_matched_measured_channels(self, tmp_path: Path) -> None:
         profile = escape(
             json.dumps(
@@ -183,14 +193,9 @@ class TestScanAttributes:
             ],
         )
         scan = inspect_scan(require_file(path), context=_CONTEXT)
-        attrs = scan_attributes(scan, ("first", "second", "third"))
-        assert attrs["channels"] == [
+        assert [channel.source_fields() for channel in scan.channels] == [
             {
-                "id": "CD3",
-                "source_name": "CD3",
-                "name": "first",
                 "page_index": 0,
-                "biomarker": "CD3",
                 "band_name": "Fluor",
                 "exposure_us": 12000,
                 "profile_cycle": 1,
@@ -199,32 +204,18 @@ class TestScanAttributes:
                 "profile_reporter": "RX002",
             },
             {
-                "id": "CD4",
-                "source_name": "CD4",
-                "name": "second",
                 "page_index": 1,
-                "biomarker": "CD4",
                 "band_name": "Fluor",
                 "profile_cycle": 1,
                 "profile_channel": 1,
-                "profile_clone": "EPR6855",
                 "profile_reagent_barcode": "BX003",
                 "profile_dye": "CY5",
             },
-            {
-                "id": "CD8",
-                "source_name": "CD8",
-                "name": "third",
-                "page_index": 2,
-                "biomarker": "CD8",
-                "band_name": "Fluor",
-            },
+            {"page_index": 2, "band_name": "Fluor"},
         ]
-        assert "private" not in repr(attrs)
-
-    def test_rejects_override_with_incorrect_length(self, tmp_path: Path) -> None:
-        path = tmp_path / "channels.qptiff"
-        write_pages(path, [_BASE])
-        scan = inspect_scan(require_file(path), context=_CONTEXT)
-        with pytest.raises(ValueError, match="has 2 entries"):
-            display_names(scan, ("first", "second"))
+        first, second, third = scan.channels
+        assert first.profile is not None
+        assert first.profile.clone is None
+        assert second.profile is not None
+        assert second.profile.clone == "EPR6855"
+        assert third.profile is None

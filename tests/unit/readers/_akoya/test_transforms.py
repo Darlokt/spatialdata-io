@@ -8,7 +8,7 @@ from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._akoya._transforms import matching_pixel_sizes, matching_stage_positions, validate_xy_affine
 
-pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
+pytestmark = [pytest.mark.akoya_qptiff, pytest.mark.codex]
 
 
 def test_invalid_xy_registration() -> None:
