@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -18,7 +18,6 @@ from spatialdata_io.readers._utils.paths.artifacts import require_file
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata.transformations import BaseTransformation
 
 pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
 _CONTEXT = SourceIdentity("phenocycler", "segmentation mask")
@@ -66,7 +65,7 @@ class TestReadMask:
             options=make_raster_options(),
             context=_CONTEXT,
         )
-        transform = cast("BaseTransformation", get_transformation(mask, to_coordinate_system="global"))
+        transform = get_transformation(mask, to_coordinate_system="global")
         np.testing.assert_allclose(transform.to_affine_matrix(_XY, _XY), [[1, 0, 0.5], [0, 0.5, 1], [0, 0, 1]])
         with pytest.raises(ReaderFormatError, match="pixel size"):
             read_mask(

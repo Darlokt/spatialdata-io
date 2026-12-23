@@ -288,6 +288,27 @@ class TestCodexNativeLayouts:
         assert isinstance(image, DataArray)
         assert image.c.to_numpy().tolist() == names
 
+    @pytest.mark.parametrize(
+        ("axes", "order", "names"),
+        [
+            ("TCYX", [0, 1, 2, 3, 4, 5], ["DAPI", "CD3", "CD4", "CD3-1", "CD8", "DAPI-1"]),
+            ("CTYX", [0, 3, 1, 4, 2, 5], ["DAPI", "CD3", "CD3-1", "CD8", "CD4", "DAPI-1"]),
+        ],
+    )
+    def test_montages_share_sample_labels(self, tmp_path: Path, axes: str, order: list[int], names: list[str]) -> None:
+        _, seventh = write_uploader_montage(tmp_path, "reg007", offset=2000)
+        _, third = write_uploader_montage(tmp_path, "reg003")
+        # CTYX reverses the two CD3 planes, so suffixes must follow output order.
+        (tmp_path / "channelNames.txt").write_text("DAPI\nCD3\nCD4\nCD3\nCD8\nDAPI\n")
+
+        result = codex(tmp_path, data_axes=axes)
+
+        assert list(result.images) == ["reg003_fullres_image", "reg007_fullres_image"]
+        for image, pixels in zip(result.images.values(), (third, seventh), strict=True):
+            assert isinstance(image, DataArray)
+            assert image.c.to_numpy().tolist() == names
+            np.testing.assert_array_equal(image.values, pixels[order], strict=True)
+
     def test_image_only_bypasses_ambiguous_tables(self, tmp_path: Path) -> None:
         write_processor_markers(tmp_path, "reg001")
         selected = write_processor_table(tmp_path, 1)
@@ -337,6 +358,24 @@ class TestCodexNativeLayouts:
         selected = codex(tmp_path, regions=("reg001",), compensation="compensated")
         assert list(selected.tables) == ["reg001_table"]
 
+    def test_uncompensated_fcs_without_images(self, tmp_path: Path) -> None:
+        write_fcs(tmp_path / "reg001_uncompensated.fcs")
+        (tmp_path / "reg001_compensated.csv").touch()
+        (tmp_path / "reg001.qptiff").touch()
+
+        linked = codex(tmp_path, elements=("table", "cell_circles"), compensation="uncompensated")
+        circles = codex(tmp_path, elements=("cell_circles",), compensation="uncompensated")
+
+        assert not circles.tables
+        for data in (linked, circles):
+            assert not data.images
+            assert data.shapes["reg001_cell_circles"].index.tolist() == [7, 2, 11]
+        table = linked.tables["reg001_table"]
+        assert table.uns["spatialdata_io_compensation"] == "uncompensated"
+        assert table.uns["spatialdata_io_source_region"] == "1"
+        assert isinstance(table.X, sparse.csr_array)
+        np.testing.assert_array_equal(table.X.data, np.array([2, 3.25, -1.5, 5.5], dtype=np.float32), strict=True)
+
     def test_cim_scan_uses_its_own_calibration(self, tmp_path: Path) -> None:
         path = tmp_path / "example_reg002.qptiff"
         pixels = write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
@@ -366,6 +405,18 @@ class TestCodexNativeLayouts:
             codex(tmp_path, regions=("reg001",))
         selected = codex(tmp_path, regions=("reg001",), cell_table_file="cells.csv")
         assert list(selected.tables) == ["table"]
+
+    def test_flat_table_with_cim_reference(self, tmp_path: Path) -> None:
+        write_qptiff(tmp_path / "Sample_reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        report = tmp_path / "report.csv"
+        write_csv(report)
+        discovered = codex(tmp_path)
+        override = report.rename(tmp_path / "Sample.channels.csv")
+        explicit = codex(tmp_path, cell_table_file=override.name)
+        for data in (discovered, explicit):
+            assert list(data.images) == ["reg001_fullres_image"]
+            assert get_table_keys(data.tables["table"]) == ("cell_circles", "region", "cell_id")
+            assert data.shapes["cell_circles"].index.tolist() == [7, 2, 11]
 
     def test_multiple_named_flat_tables_are_separate_regions(self, tmp_path: Path) -> None:
         write_csv(tmp_path / "reg001_compensated.csv")

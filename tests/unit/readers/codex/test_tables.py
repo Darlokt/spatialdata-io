@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-from spatialdata.transformations import BaseTransformation, Identity, get_transformation
+from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers.codex._tables import _make_shapes, _set_positions
@@ -32,7 +30,7 @@ class TestMakeShapes:
         pd.testing.assert_index_equal(result.index, pd.Index(identifiers, name="cell_id"))
         assert result.index.dtype == np.dtype(np.uint64)
         assert identifiers.tolist() == [7, 2]
-        transform = cast("BaseTransformation", get_transformation(result, to_coordinate_system="table_pixels"))
+        transform = get_transformation(result, to_coordinate_system="table_pixels")
         np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.eye(3))
 
 

@@ -124,13 +124,13 @@ def write_processor_markers(root: Path, region: str) -> NDArray[np.uint16]:
 
 
 def write_uploader_montage(
-    root: Path, region: str, *, labels: list[str] | None = None
+    root: Path, region: str, *, labels: list[str] | None = None, offset: int = 0
 ) -> tuple[Path, NDArray[np.uint16]]:
     """Write a Nolan ImageJ montage in cycle-major, channel-minor order."""
     directory = root / "bestFocus" / "stitched"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{region}_montage.tif"
-    pixels = np.arange(2 * 3 * 16 * 20, dtype=np.uint16).reshape(2, 3, 16, 20)
+    pixels = np.arange(offset, offset + 2 * 3 * 16 * 20, dtype=np.uint16).reshape(2, 3, 16, 20)
     metadata = {"axes": "TCYX", **({"Labels": labels} if labels is not None else {})}
     tifffile.imwrite(path, pixels, imagej=True, metadata=metadata, photometric="minisblack")
     return path, pixels.reshape(6, 16, 20)

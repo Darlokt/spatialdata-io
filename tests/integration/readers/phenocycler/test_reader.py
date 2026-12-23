@@ -102,12 +102,12 @@ class TestPhenocycler:
         assert [channel["page_index"] for channel in json_records(scan["channels"])] == ([0, 0, 0] if rgb else [0, 3])
         assert provenance["reader"] == "phenocycler"
 
-    @pytest.mark.parametrize(("compressed", "tiled"), [("deflate", True), (None, False)])
+    @pytest.mark.parametrize(("compression", "tile"), [("deflate", (16, 16)), (None, None)])
     def test_lazy_selection_and_graph_serialization(
-        self, tmp_path: Path, mocker: MockerFixture, *, compressed: str | None, tiled: bool
+        self, tmp_path: Path, mocker: MockerFixture, compression: str | None, tile: tuple[int, int] | None
     ) -> None:
         path = tmp_path / "tiled.qptiff"
-        expected = write_qptiff(path, shape=(64, 96), compression=compressed, tiled=tiled)
+        expected = write_qptiff(path, shape=(64, 96), compression=compression, tile=tile)
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 16 * 96 * expected.dtype.itemsize)
         reads = mocker.spy(tiff_dask, "_read_tiff_selection")
         image = phenocycler(path, chunks=(1, 16, 16), scale_factors=()).images["fullres_image"]
@@ -118,6 +118,19 @@ class TestPhenocycler:
         graph = loads(dumps(image.data))
         np.testing.assert_array_equal(graph[1:, 34:36, 68:71].compute(), expected[1:, 34:36, 68:71])
         assert reads.call_count == 1
+
+    @pytest.mark.parametrize("suffix", [".channels.csv", "_channels.csv", "-channels.csv"])
+    def test_panel_beside_cell_export(self, tmp_path: Path, suffix: str) -> None:
+        write_qptiff(tmp_path / "Sample_reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        (tmp_path / f"Sample_reg001{suffix}").write_text("Marker\nCD3\nDAPI\n")
+        (tmp_path / "Sample_reg001_compensated.csv").write_text("invalid cell export")
+
+        result = phenocycler(tmp_path)
+
+        assert not result.tables
+        assert get_channel_names(result.images["fullres_image"]) == ["DAPI", "CD3"]
+        scan = json_object(result.attrs, "akoya", "regions", "Sample_reg001")
+        assert scan["channels_csv"] == {"marker_count": 2, "matching_marker_count": 2}
 
     def test_hubmap_sidecars_and_round_trip(self, tmp_path: Path) -> None:
         raw = tmp_path / "raw" / "images"
@@ -626,10 +639,13 @@ class TestPhenocycler:
 def test_all_available_products(tmp_path: Path) -> None:
     root = tmp_path / "input"
     root.mkdir()
-    write_qptiff(root / "A.er.qptiff")
-    write_qptiff(root / "A.qptiff", dtype="uint8")
+    high = write_qptiff(root / "A.er.qptiff")
+    ordinary = write_qptiff(root / "A.qptiff", dtype="uint8")
     expected = phenocycler(root, elements=("fullres_image", "companion_image"))
-    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("phenocycler", root, tmp_path / "available.zarr", expected)
+    root.rename(tmp_path / "offline")
+    np.testing.assert_array_equal(stored.images["fullres_image"].values, high, strict=True)
+    np.testing.assert_array_equal(stored.images["companion_image"].values, ordinary, strict=True)
 
 
 def test_all_mixed_companions(tmp_path: Path) -> None:

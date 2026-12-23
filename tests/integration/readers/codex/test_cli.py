@@ -9,22 +9,77 @@ import pytest
 import tifffile
 from scipy import sparse
 from spatialdata import read_zarr
-from spatialdata.models import get_table_keys
+from spatialdata.models import get_channel_names, get_table_keys
 from spatialdata.transformations import Affine
 
+from spatialdata_io import phenocycler
 from spatialdata_io._cli import cli
 from spatialdata_io.readers.codex import codex
-from tests._assertions import json_object
+from tests._assertions import json_object, json_records
+from tests.integration._coordinates import check_grid
 from tests.integration.readers.codex._fixtures import (
     write_csv,
     write_processor_markers,
     write_processor_table,
 )
+from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from click.testing import CliRunner
+    from spatialdata import SpatialData
+
+
+@pytest.mark.phenocycler
+def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both defaults select the same measured pages. Only CODEX imports the independent population."""
+    root = tmp_path / "run"
+    root.mkdir()
+    monkeypatch.chdir(tmp_path)
+    software = "CODEX Instrument Manager"
+    high = write_qptiff(
+        root / "Sample_reg001.er.qptiff", software=software, scan_profile=CIM_PROFILE, stage_position=(1.25, 2.5)
+    )
+    write_qptiff(
+        root / "Sample_reg001.qptiff",
+        software=software,
+        scan_profile=CIM_PROFILE,
+        stage_position=(1.25, 2.5),
+        dtype="uint8",
+    )
+    write_csv(root / "Sample_reg001_compensated.csv")
+    scan = phenocycler(root)
+    run = codex(root)
+    for command in ("phenocycler", "codex"):
+        result = runner.invoke(cli, [command, "-i", "run", "-o", f"{command}.zarr"])
+        assert result.exit_code == 0, (result.output, result.exception)
+
+    def check_defaults(scan: SpatialData, run: SpatialData) -> None:
+        assert not scan.tables
+        assert not scan.shapes
+        assert set(run.coordinate_systems) == {"image_um", "table_pixels"}
+        assert get_table_keys(run.tables["reg001_table"]) == ("reg001_cell_circles", "region", "cell_id")
+        assert run.shapes["reg001_cell_circles"].index.tolist() == [7, 2, 11]
+        product = json_object(scan.attrs, "akoya", "regions", "Sample_reg001", "products", "fullres_image")
+        region = json_object(run.attrs, "akoya", "regions", "reg001")
+        assert product["software"] == region["software"] == software
+        assert product["channels"] == region["channels"]
+        assert [channel["page_index"] for channel in json_records(product["channels"])] == [0, 3]
+        for data, key, frame in ((scan, "fullres_image", "global"), (run, "reg001_fullres_image", "image_um")):
+            assert list(data.images) == [key]
+            image = data.images[key]
+            assert get_channel_names(image) == ["DAPI", "CD3"]
+            np.testing.assert_array_equal(image.values, high, strict=True)
+            check_grid(image, frame, first=(12500.25, 25000.25), spacing=(0.5, 0.5))
+
+    check_defaults(scan, run)
+    root.rename(tmp_path / "offline")
+    stored_scan = read_zarr("phenocycler.zarr")
+    stored_run = read_zarr("codex.zarr")
+    assert stored_scan.attrs == scan.attrs
+    assert stored_run.attrs == run.attrs
+    check_defaults(stored_scan, stored_run)
 
 
 def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:

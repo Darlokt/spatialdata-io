@@ -69,7 +69,7 @@ def write_pages(  # noqa: PLR0913 - each fixture parameter selects a distinct fo
     slide_id: str = "sample",
     scan_id: str = "same-acquisition",
     version: str = "5",
-    tiled: bool = True,
+    tile: tuple[int, int] | None = (16, 16),
     compression: str | None = "deflate",
 ) -> None:
     with tifffile.TiffWriter(path, bigtiff=path.suffix == ".qptiff") as writer:
@@ -111,8 +111,8 @@ def write_pages(  # noqa: PLR0913 - each fixture parameter selects a distinct fo
                 photometric="rgb" if rgb else "minisblack",
                 resolution=page.resolution,
                 resolutionunit=page.resolution_unit,
-                tile=(16, 16) if tiled else None,
-                rowsperstrip=None if tiled else 4,
+                tile=tile,
+                rowsperstrip=None if tile else 4,
                 compression=compression,
                 subfiletype=int(page.image_type != "FullResolution"),
                 extratags=tags,
@@ -135,7 +135,7 @@ def write_qptiff(  # noqa: PLR0913 - each fixture parameter selects a distinct f
     slide_id: str = "sample",
     scan_id: str = "same-acquisition",
     extra_xml: str = "<ExposureTime>12000</ExposureTime><SignalUnits>64</SignalUnits>",
-    tiled: bool = True,
+    tile: tuple[int, int] | None = (16, 16),
     compression: str | None = "deflate",
 ) -> NDArray[np.generic]:
     """Write channels with intervening thumbnail and reduced-spectrum IFDs."""
@@ -175,7 +175,7 @@ def write_qptiff(  # noqa: PLR0913 - each fixture parameter selects a distinct f
         software=software,
         slide_id=slide_id,
         scan_id=scan_id,
-        tiled=tiled,
+        tile=tile,
         compression=compression,
     )
     return np.moveaxis(data, -1, 0) if rgb else data
