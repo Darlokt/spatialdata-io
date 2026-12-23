@@ -482,9 +482,7 @@ class TestPersistence:
         host = SpatialData(
             shapes={"regions": geojson(regions, coordinate_system="slide")},
             attrs={
-                "spatialdata_io_reader": "original",
-                "spatialdata_io_software_version": "1.2.3",
-                "spatialdata_io_format_version": "4",
+                "spatialdata_io": {"reader": "original", "software_version": "1.2.3", "format_version": "4"},
                 "original": {"sample_id": "007"},
             },
         )

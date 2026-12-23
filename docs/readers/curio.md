@@ -64,8 +64,8 @@ The reader always returns a linked pair.
 | `shapes["spot_circles"]` | One nominal capture circle per bead, indexed by the same bead IDs in the same order |
 
 `sdata.attrs["curio"]["sample_id"]` records the nonempty filename prefix.
-Reader provenance includes the package version. These files supply no
-reliable pipeline version marker.
+`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
+These files supply no reliable pipeline version marker.
 
 ### AnnData tables
 

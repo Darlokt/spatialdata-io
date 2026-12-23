@@ -11,6 +11,7 @@ from spatialdata.models import get_table_keys
 from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io import visium
+from tests._assertions import json_object
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -47,7 +48,7 @@ class TestVisiumDownloadedWorkflow:
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial_pixels"][0], (x, y))
         assert isinstance(result.tables["table"].X, sparse.sparray)
         assert result.tables["table"].var_names.is_unique
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         assert result.attrs["visium"] == {
             "dataset_id": dataset_id,
             "spaceranger_version": software_version,

@@ -87,8 +87,8 @@ For unnumbered CIM scans see [scan selection](#instrument-manager-scans).
 The regional `source_region` preserves the literal cell region. CIM metadata
 retains the complete `scan_stem`, measured spacing and stage coordinates
 when available. Channel summaries describe emitted marker sets and CIM
-images. A common QPI description version is published only when all regions
-have that version. Acquisition software releases and FCS encodings are
+images. `sdata.attrs["spatialdata_io"]["format_version"]` holds the QPI
+description version only when all regions share it. Acquisition software releases and FCS encodings are
 independent of this version.
 
 ### AnnData tables

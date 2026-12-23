@@ -75,8 +75,9 @@ class TestSeqfish:
         with pytest.warns(UserWarning, match="ROI file prefix"), Callback(pretask=tasks):
             result = seqfish(root)
         tasks.assert_not_called()
-        assert result.attrs["spatialdata_io_reader"] == "seqfish"
-        assert "spatialdata_io_format_version" not in result.attrs
+        provenance = json_object(result.attrs, "spatialdata_io")
+        assert provenance["reader"] == "seqfish"
+        assert "format_version" not in provenance
         assert list(result.tables) == ["table_Roi_1", "table_global"]
         assert list(result.shapes) == ["cell_boundaries_Roi_1", "cell_boundaries_global"]
         store = tmp_path / "regions.zarr"

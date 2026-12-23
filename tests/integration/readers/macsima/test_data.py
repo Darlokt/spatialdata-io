@@ -97,7 +97,7 @@ class TestMacsimaData:
         assert isinstance(table.var, pd.DataFrame)
         pd.testing.assert_frame_equal(table.var, _EXPECTED[dataset], check_dtype=False, check_index_type=False)
         format_version = _FORMATS[dataset]
-        assert result.attrs.get("spatialdata_io_format_version") == format_version
+        assert json_object(result.attrs, "spatialdata_io").get("format_version") == format_version
         metadata = json_object(result.attrs, "macsima", "regions", "region_001")
         assert metadata["folder"] == name
         assert metadata["software_versions"] == [_SOFTWARE[dataset]]

@@ -1,59 +1,38 @@
-"""Model-independent reader provenance mutation."""
+"""Publish shared import metadata on a newly assembled reader result."""
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import TYPE_CHECKING
 
 from spatialdata_io import __version__
 
+if TYPE_CHECKING:
+    from collections.abc import MutableMapping
 
-class _ProvenanceAttrs(Protocol):
-    """Write strings and remove stale keys without assuming other values' types."""
-
-    def __setitem__(self, key: str, value: str, /) -> None:
-        """Store or replace a string-valued attribute."""
-        ...
-
-    def pop(self, key: str, default: None, /) -> object:
-        """Remove and return the attribute, or return None for an absent key."""
-        ...
-
-
-_FORMAT_VERSION_KEY = "spatialdata_io_format_version"
-_READER_KEY = "spatialdata_io_reader"
-_SOFTWARE_VERSION_KEY = "spatialdata_io_software_version"
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 
 def set_reader_provenance(
-    attrs: _ProvenanceAttrs,
+    attrs: MutableMapping[str, JsonValue],
     /,
     *,
     reader: str,
     format_version: str | None = None,
 ) -> None:
-    """Record the reader and software versions in an attribute mapping.
+    """Replace the import record while preserving unrelated attributes.
 
     Parameters
     ----------
     attrs
-        Borrowed mutable attributes of a newly assembled reader result. The
-        mapping is updated in place; unrelated entries are preserved.
+        Mutable attributes of the new result. Only the ``spatialdata_io``
+        entry is replaced.
     reader
-        Already-normalized reader name authored by the calling reader.
+        Public name of the reader that assembled the result.
     format_version
-        Version declared by the source for its on-disk format. Pass ``None``
-        when the version is unknown, which removes a stale format-version
-        entry. Producer release labels belong in reader-owned metadata.
-
-    Notes
-    -----
-    This function performs no artifact access or external-data validation.
-    Reader-owned parsing and layout code is responsible for normalizing the
-    supplied strings.
+        Dataset format version established by the reader. Omit when unknown.
+        Producer releases belong with their respective sources.
     """
-    attrs[_SOFTWARE_VERSION_KEY] = __version__
-    attrs[_READER_KEY] = reader
-    if format_version is None:
-        attrs.pop(_FORMAT_VERSION_KEY, None)
-    else:
-        attrs[_FORMAT_VERSION_KEY] = format_version
+    record: dict[str, JsonValue] = {"reader": reader, "software_version": __version__}
+    if format_version is not None:
+        record["format_version"] = format_version
+    attrs["spatialdata_io"] = record

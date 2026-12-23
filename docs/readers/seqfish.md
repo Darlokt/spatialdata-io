@@ -90,7 +90,7 @@ prefix becomes `unnamed`. Collisions ignoring case fail. The ordered
 and `frame` for each ROI. With points it also records `features`, the
 complete ordered vocabulary, even when no events were decoded. Use this
 list after reopening a store where Dask may advertise unknown categories.
-Reader and package version are stored in the shared provenance attributes.
+`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
 
 ### AnnData tables
 

@@ -137,7 +137,7 @@ class TestVisiumHDData:
         assert table.var["gene_ids"].is_unique
         assert table.var["feature_types"].unique().tolist() == ["Gene Expression"]
         assert result.coordinate_systems == ["global"]
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         metadata = json_object(result.attrs, "visium_hd")
         assert metadata["spaceranger_version"] == "4.0.1"
         assert metadata["source_software_versions"] == ["spaceranger-4.0.1"]

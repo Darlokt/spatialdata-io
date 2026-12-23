@@ -143,12 +143,10 @@ class TestXenium:
             np.testing.assert_array_equal(translation.translation, [HALF, HALF])
         assert isinstance(global_transform(result.points["transcripts"]), Identity)
 
-        assert result.attrs["spatialdata_io_reader"] == "xenium"
-        assert result.attrs["spatialdata_io_software_version"] == __version__
-        version = (
-            None if profile.version is None else ".".join(str(part) for part in profile.version if part is not None)
-        )
-        assert result.attrs.get("spatialdata_io_format_version") == version
+        provenance = {"reader": "xenium", "software_version": __version__}
+        if profile.version is not None:
+            provenance["format_version"] = ".".join(str(part) for part in profile.version if part is not None)
+        assert result.attrs["spatialdata_io"] == provenance
         experiment = json_object(result.attrs, "xenium", "experiment")
         assert experiment["pixel_size"] == fx.PIXEL_SIZE
         assert "images" not in experiment
@@ -404,7 +402,7 @@ class TestXenium:
         result = xenium(bundle.root)
 
         assert profile.version is not None
-        assert result.attrs["spatialdata_io_format_version"] == ".".join(map(str, profile.version))
+        assert json_object(result.attrs, "spatialdata_io")["format_version"] == ".".join(map(str, profile.version))
         ranger_attrs = json_object(result.attrs, "xenium", "experiment", "xenium_ranger")
         assert "command_line" not in ranger_attrs
         assert ranger_attrs["version"] == "xenium-3.1.0.5"
@@ -505,7 +503,7 @@ def test_all_available_products(tmp_path: Path) -> None:
             "morphology_mip",
         ),
     )
-    stored = check_all_products("xenium", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("xenium", root, tmp_path / "available.zarr", expected, format_version="3.0.0")
     # The mask archive rounds X and Y gains independently of the morphology pitch.
     sx, sy = fx.MASK_GAIN_XY
     for result in (expected, stored):

@@ -78,7 +78,7 @@ def test_full_project(tmp_path: Path) -> None:
     assert table.obs["region"].tolist() == ["cell_labels_b", "cell_labels_a"] * 2
     assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame_key"] == "spatial_frame"
     assert json_object(result.attrs, "steinbock", "table")["pairing"] == "default"
-    assert result.attrs["spatialdata_io_reader"] == "steinbock"
+    assert json_object(result.attrs, "spatialdata_io")["reader"] == "steinbock"
     for index, name in enumerate(("a", "b")):
         image = result.images[f"fullres_image_{name}"]
         labels = result.labels[f"cell_labels_{name}"]

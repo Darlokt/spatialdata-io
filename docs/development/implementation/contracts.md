@@ -175,10 +175,12 @@ while the store is open. Lazy tasks retain paths and immutable selections,
 open their own handles and close them on failure as well as success.
 
 Call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_version=version)`
-after assembly. This records `spatialdata_io_reader`,
-`spatialdata_io_software_version` and, when known, `spatialdata_io_format_version`.
-Pass `None` for an unknown format version. Keep producer releases and sample
-IDs in reader-specific metadata. Select publishable fields explicitly.
+once after assembly. It replaces `result.attrs["spatialdata_io"]` with a fresh
+record containing `reader` and `software_version`. Pass a known dataset format
+as `format_version` or omit it when unknown. Passing `None` also omits the field.
+The helper preserves unrelated attributes. Generic append leaves the host
+record untouched. Keep producer releases and sample IDs in reader-specific
+metadata. Select publishable fields explicitly.
 Exclude commands, paths, credentials and checksums requiring full reads.
 Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#metadata).
 

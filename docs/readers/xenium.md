@@ -161,7 +161,7 @@ The [experiment file format version](https://www.10xgenomics.com/support/softwar
 | Hexadecimal IDs | 2.x–3.x | 1.3–1.9 | `aaaaaaab-1`, ... | `seg_mask_value` |
 | Polygon sets | 4.x–6.x | 2.0–4.x | `aaaaaaab-1`, ... | polygon index + 1 |
 
-The provenance attribute `spatialdata_io_format_version` records the format version; it is absent for XOA 1.0 and 1.1. The same fields identify the output layout of a Xenium Ranger run. The `xenium_ranger` block only contributes provenance.
+`sdata.attrs["spatialdata_io"]["format_version"]` records the experiment format version. XOA 1.0 and 1.1 omit this field. The same fields identify the output layout of a Xenium Ranger run. The `xenium_ranger` block only contributes provenance.
 
 Integer and hexadecimal families (XOA 1.0–1.9):
 

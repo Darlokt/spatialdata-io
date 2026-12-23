@@ -113,8 +113,7 @@ def _check_result(result: SpatialData, *, analysis: bool) -> None:
     np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
     assert result.attrs == {
         "curio": {"sample_id": "sample"},
-        "spatialdata_io_reader": "curio",
-        "spatialdata_io_software_version": __version__,
+        "spatialdata_io": {"reader": "curio", "software_version": __version__},
     }
 
 

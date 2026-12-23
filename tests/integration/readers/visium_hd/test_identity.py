@@ -139,7 +139,7 @@ class TestSourceIdentity:
         metadata = json_object(result.attrs, "visium_hd")
         assert metadata["count_matrix_format_versions"] == [2, 12]
         assert metadata["feature_slice_format_version"] == "12.0.0-rc2"
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
 
     @pytest.mark.parametrize("discover", [False, True])
     def test_selected_raw_two_micron_identity_is_read_once(
@@ -202,8 +202,9 @@ class TestSourceIdentity:
             warnings.filterwarnings("error", message=".*untested")
             result = visium_hd(tmp_path, elements=("hires_image", "lowres_image"))
         assert set(result.images) == {"hires_image", "lowres_image"}
-        assert result.attrs["spatialdata_io_reader"] == "visium_hd"
-        assert "spatialdata_io_format_version" not in result.attrs
+        provenance = json_object(result.attrs, "spatialdata_io")
+        assert provenance["reader"] == "visium_hd"
+        assert "format_version" not in provenance
         metadata = json_object(result.attrs, "visium_hd")
         assert "spaceranger_version" not in metadata
         assert "source_software_versions" not in metadata

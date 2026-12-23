@@ -150,7 +150,7 @@ of the target its rows annotate.
 
 | Fact | Owner |
 | --- | --- |
-| Reader, package version and known dataset format version | [Shared provenance](implementation/contracts.md#read-metadata-and-attach-provenance) in `sdata.attrs` |
+| Reader, package version and known dataset format version | [Shared provenance](implementation/contracts.md#read-metadata-and-attach-provenance) in `sdata.attrs["spatialdata_io"]` |
 | Sample, library and run identities, selected source declarations and run summaries | Dataset metadata in `sdata.attrs` |
 | Calibration shared by several products | Acquisition metadata for the corresponding source grid |
 | Processing decisions and diagnostics for one product | Metadata associated with its final element key, including any prefix |

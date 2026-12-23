@@ -82,8 +82,9 @@ channels = product["channels"]
 
 A label record includes its element key and XY `labels_to_image` matrix.
 Masks and bit-depth variants belong to the same acquisition. There is no
-expression table or automatic segmentation. The reader records a common
-description version only when every required scan supports it.
+expression table or automatic segmentation.
+`sdata.attrs["spatialdata_io"]["format_version"]` holds the description
+version only when every required scan declares the same version.
 
 ## Supported layouts
 

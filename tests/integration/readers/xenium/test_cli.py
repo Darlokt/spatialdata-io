@@ -155,7 +155,7 @@ def test_explorer_transcripts_cli(tmp_path: Path, runner: CliRunner) -> None:
     minimal.rename(tmp_path / "offline")
     restored = read_zarr(output)
     assert json_object(restored.attrs, "xenium")["transcripts"] == json_object(mixed.attrs, "xenium")["transcripts"]
-    assert restored.attrs["spatialdata_io_format_version"] == "6.0.0"
+    assert json_object(restored.attrs, "spatialdata_io")["format_version"] == "6.0.0"
     assert not restored.tables
     points = restored.points["transcripts"]
     assert points.attrs["spatialdata_attrs"] == {"feature_key": "feature_name"}  # pyrefly: ignore[unsupported-operation] - SpatialData attaches a dict to the Dask frame.

@@ -24,7 +24,5 @@ class TestSetReaderProvenance:
 
         assert restored.attrs == {
             "unrelated": "preserved",
-            "spatialdata_io_software_version": __version__,
-            "spatialdata_io_reader": "xenium",
-            "spatialdata_io_format_version": "3.0.1",
+            "spatialdata_io": {"reader": "xenium", "software_version": __version__, "format_version": "3.0.1"},
         }

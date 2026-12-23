@@ -90,8 +90,8 @@ to the shape index. Keys are independent of selection and acquisition.
   selected native grid. TIFF adds the resolved `tiff_series` and `tiff_level`.
 - Joint reads add `image_alignment`.
 
-Root provenance records the reader and software version. This prepared
-layout has no format version.
+`sdata.attrs["spatialdata_io"]` records the reader and package version.
+This prepared layout has no format version.
 
 ## Supported layouts
 

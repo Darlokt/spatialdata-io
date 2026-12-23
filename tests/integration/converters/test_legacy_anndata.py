@@ -470,6 +470,7 @@ class TestFromLegacyAnndata:
         imported = result.images["hires_image"]
         np.testing.assert_array_equal(imported.data.compute(), (image + 1).transpose(2, 0, 1))
         for data in before_and_after(result, tmp_path / "library.zarr"):
+            assert "spatialdata_io" not in data.attrs
             # Hires is half resolution. Legacy image indices start at the first pixel centre.
             check_grid(data.images["hires_image"], "legacy_b_pixels", first=(0, 0), spacing=(2, 2))
             points = data.points["locations"]

@@ -93,6 +93,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Changed
 
+- Read [import metadata](docs/user-guide/spatialdata/saving.md#inspect-import-metadata)
+  from `sdata.attrs["spatialdata_io"]`. Dataset readers and new Generic
+  conversions now store `reader`, `software_version` and the optional
+  `format_version` together. This replaces the three flat provenance keys.
+  Appending to an existing store preserves its attributes.
+
 - Update bookmarks to the [reader guides](docs/readers/index.md),
   [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).
   Previous URLs no longer redirect.

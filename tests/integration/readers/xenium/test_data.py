@@ -247,7 +247,7 @@ class TestXeniumData:
             np.testing.assert_array_equal(
                 _obs(table)["z_level"].to_numpy(), summary[:, names.index("z_level")], strict=True
             )
-        assert result.attrs.get("spatialdata_io_format_version") == dataset.version
+        assert json_object(result.attrs, "spatialdata_io").get("format_version") == dataset.version
 
     @pytest.mark.parametrize("dataset", DATASETS, ids=_ids(DATASETS))
     def test_q20_transcripts_reproduce_the_gene_counts(

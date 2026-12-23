@@ -143,8 +143,9 @@ class TestPhenoCyclerPublicScans:
         names = get_channel_names(image)
         assert tuple(names[: len(scan.first_channels)]) == scan.first_channels
         assert len(set(names)) == scan.shape[0]
-        assert sdata.attrs["spatialdata_io_reader"] == "phenocycler"
-        assert sdata.attrs["spatialdata_io_format_version"] == scan.version
+        provenance = json_object(sdata.attrs, "spatialdata_io")
+        assert provenance["reader"] == "phenocycler"
+        assert provenance["format_version"] == scan.version
         metadata = json_object(sdata.attrs, "akoya", "regions", scan.region, "products", element)
         channels = json_records(metadata["channels"])
         assert metadata["generation"] == scan.generation
@@ -181,8 +182,9 @@ class TestPhenoCyclerPublicScans:
         source = require_test_dataset("phenocycler_cim_tonsil") / "Arlene_Tonsil_9x9.qptiff"
         pheno = phenocycler(source, scale_factors=(), chunks=(1, 512, 512))
         codex_data = codex(source, scale_factors=(), chunks=(1, 512, 512))
-        assert codex_data.attrs["spatialdata_io_reader"] == "codex"
-        assert codex_data.attrs["spatialdata_io_format_version"] == "3"
+        provenance = json_object(codex_data.attrs, "spatialdata_io")
+        assert provenance["reader"] == "codex"
+        assert provenance["format_version"] == "3"
         region = "Arlene_Tonsil_9x9"
         cim = json_object(codex_data.attrs, "akoya", "regions", region)
         product = json_object(pheno.attrs, "akoya", "regions", region, "products", "fullres_image")
@@ -247,7 +249,7 @@ class TestPhenoCyclerDataset:
         assert result.exit_code == 0, (result.output, result.exception)
 
         stored = read_zarr(output)
-        assert stored.attrs["spatialdata_io_reader"] == "phenocycler"
+        assert json_object(stored.attrs, "spatialdata_io")["reader"] == "phenocycler"
         assert len(stored.images) == 1
         image = next(iter(stored.images.values()))
         assert image.dims == ("c", "y", "x")

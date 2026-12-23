@@ -242,9 +242,9 @@ origin and extent. Table selection has no effect on the grid.
   An unfamiliar code also appears under `unrecognized_image_type`. Each
   padded image channel records `padding_yx` as
   `[[top, bottom], [left, right]]` in native pixels. Omitted padding means
-  the plane already covers the image. Table records omit padding. The
-  shared format version is set only when all emitted measurements declare the same
-  `MetadataVersion`. Unknown annotation fields and private paths are omitted.
+  the plane already covers the image. Table records omit padding.
+  `sdata.attrs["spatialdata_io"]["format_version"]` is present only when
+  all emitted measurements declare the same `MetadataVersion`. Unknown annotation fields and private paths are omitted.
 
 ## Performance and memory
 

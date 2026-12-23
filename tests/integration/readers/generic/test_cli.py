@@ -92,7 +92,7 @@ def test_staged_conversion_matches_python(tmp_path: Path, runner: CliRunner, mon
         result = read_zarr(work / store)
         assert set(result.images) == {"image"}
         assert set(result.shapes) == {"regions"}
-        assert result.attrs == {"spatialdata_io_reader": "generic", "spatialdata_io_software_version": __version__}
+        assert result.attrs == {"spatialdata_io": {"reader": "generic", "software_version": __version__}}
         raster = result.images["image"]
         assert raster.dims == ("c", "y", "x")
         assert raster.dtype == values.dtype

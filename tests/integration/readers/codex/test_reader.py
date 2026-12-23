@@ -66,8 +66,7 @@ class TestCodex:
         assert list(result.images) == (["fullres_image"] if image is not None else [])
         assert not result.labels
         assert not result.points
-        assert result.attrs["spatialdata_io_reader"] == "codex"
-        assert result.attrs["spatialdata_io_software_version"] == __version__
+        assert result.attrs["spatialdata_io"] == {"reader": "codex", "software_version": __version__}
         assert json_object(result.attrs, "akoya", "regions", "reg001")["source_region"] == "1"
 
         table = result.tables["reg001_table"]
@@ -437,7 +436,7 @@ class TestCodexNativeLayouts:
         separate = codex(tmp_path, experiment_file=experiment)
         assert json_object(separate.attrs, "akoya")["experiment_version"] == version
         assert json_object(separate.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
-        assert separate.attrs["spatialdata_io_format_version"] == "5"
+        assert json_object(separate.attrs, "spatialdata_io")["format_version"] == "5"
         for data in before_and_after(separate, tmp_path / "separate.zarr"):
             check_grid(data.images["reg001_fullres_image"], "image_um", first=(0.25, 0.25), spacing=(0.5, 0.5))
 

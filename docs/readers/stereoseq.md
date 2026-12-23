@@ -308,7 +308,7 @@ image-only calibration.
 
 Different selected sizes must refer to distinct HDF5 groups. When present, `bin_type` must be `Bin` for square files or `CellBin` for cell files. Selected grids must have compatible origins and pitches.
 
-Provenance includes the reader and package version. The inferred or selected chip appears in `sdata.attrs["stereoseq"]["dataset_id"]` when known. A common positive integer `version` on all selected count GEFs supplies the file-format version `gef-<n>`. Directory names do not establish the SAW release. Missing or conflicting versions omit the format version, and conflicting declared versions warn. Image-only and analysis-only reads omit it even if a companion GEF calibrates images.
+`sdata.attrs["spatialdata_io"]` records the reader and package version. The inferred or selected chip appears in `sdata.attrs["stereoseq"]["dataset_id"]` when known. A common positive integer `version` on all selected count GEFs sets `sdata.attrs["spatialdata_io"]["format_version"]` to `gef-<n>`. Directory names do not establish the SAW release. Missing or conflicting versions omit the format version, and conflicting declared versions warn. Image-only and analysis-only reads omit it even if a companion GEF calibrates images.
 
 Protein, H5MU/OMNI and microorganism products are outside this reader's scope.
 The reader treats a `.protein` token immediately before a GEF or analysis

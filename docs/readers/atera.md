@@ -81,7 +81,8 @@ and `cell_id` to match transcripts or outlines. To restrict a region,
 | `table` | tables | Eager cell-by-feature expression and annotations |
 | `transcripts` | points | Lazy float32 XYZ molecules in ROI µm, including controls and unassigned molecules |
 
-The result records the reader, package version and manifest format version.
+`sdata.attrs["spatialdata_io"]` records the reader and package version.
+Its `format_version` comes from the manifest.
 A supplied single-token producer release becomes `atera_analysis_sw_version`.
 The source files must remain accessible while lazy data are in use.
 

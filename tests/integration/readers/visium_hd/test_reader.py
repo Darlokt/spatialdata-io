@@ -331,7 +331,7 @@ class TestVisiumHD:
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
         assert result.coordinate_systems == ["global"]
         assert metadata["library_id"] is None
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         assert metadata["spaceranger_version"] == version
         assert metadata["source_software_versions"] == [f"spaceranger-{version}"]
         assert metadata["count_matrix_format_versions"] == [2]

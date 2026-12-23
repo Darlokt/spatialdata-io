@@ -161,9 +161,9 @@ location associated with the selected RNA layout. Competing stores require
 an explicit override. With the default `path_policy="strict"`, metadata and
 chunks in an unpacked mosaic must resolve inside that store, even when
 its directory is selected with a relative override.
-Use `"relaxed"` for staged symlinks to external files. Result attributes
-record the reader and package version. Only RNA selections record an export
-revision.
+Use `"relaxed"` for staged symlinks to external files.
+`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
+Only RNA selections include the export revision as `format_version`.
 
 ## Selecting elements
 

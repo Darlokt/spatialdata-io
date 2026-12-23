@@ -103,7 +103,7 @@ class TestPyxa:
         data.write(store)
         for obj in (data, sd.read_zarr(store)):
             assert json_object(obj.attrs, "pyxa")["assumed_micrometre_axes"] == ["z", "y", "x"]
-            assert obj.attrs["spatialdata_io_format_version"] == "v1"
+            assert json_object(obj.attrs, "spatialdata_io")["format_version"] == "v1"
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
             assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA", "unused"]
@@ -168,12 +168,14 @@ class TestPyxa:
         root = write_export(tmp_path, split=True)
         for path in (root / "ag_output").glob("*_v1.*"):
             path.rename(path.with_name(path.name.replace("_v1.", "_v12.")))
-        assert pyxa(root, elements=["cells", "mosaic_image"]).attrs["spatialdata_io_format_version"] == "v12"
+        result = pyxa(root, elements=["cells", "mosaic_image"])
+        assert json_object(result.attrs, "spatialdata_io")["format_version"] == "v12"
         (root / "ag_output").rename(tmp_path / "offline")
         data = pyxa(root, elements=["mosaic_image"])
         assert {key for _, key, _ in data.gen_elements()} == {"mosaic_image"}
-        assert "spatialdata_io_format_version" not in data.attrs
-        assert data.attrs["spatialdata_io_reader"] == "pyxa"
+        provenance = json_object(data.attrs, "spatialdata_io")
+        assert "format_version" not in provenance
+        assert provenance["reader"] == "pyxa"
         assert data.images["mosaic_image"].isel(c=0, z=0, y=0, x=1).compute().item() == 1
 
     def test_transcripts_use_only_population_ids_and_panel(self, tmp_path: Path) -> None:
@@ -231,7 +233,7 @@ def test_all_available_products(tmp_path: Path) -> None:
     expected = pyxa(
         root, elements=("cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels")
     )
-    stored = check_all_products("pyxa", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("pyxa", root, tmp_path / "available.zarr", expected, format_version="v1")
     for result in (expected, stored):
         for raster in (result.images["mosaic_image"], result.labels["cell_labels"]):
             check_grid(raster, "global", first=(0, 0, -1), spacing=(0.5, 0.5, 1))

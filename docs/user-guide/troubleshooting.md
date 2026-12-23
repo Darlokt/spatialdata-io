@@ -68,16 +68,17 @@ from spatialdata import read_zarr
 
 stored = read_zarr("mouse-ileum.zarr")
 print(stored)
-print(stored.attrs.get("spatialdata_io_reader"))
-print(stored.attrs.get("spatialdata_io_software_version"))
-print(stored.attrs.get("spatialdata_io_format_version"))
+provenance = stored.attrs["spatialdata_io"]
+print(provenance["reader"])
+print(provenance["software_version"])
+print(provenance.get("format_version"))
 ```
 
 The software version identifies the spatialdata-io package used for the
 conversion. A reader also records the on-disk format version when it can
 identify one. The two versions can differ from the vendor's software release.
 For example, the tutorial uses Xenium Onboard Analysis 3.0 data with file
-format version `5.0.0`. A missing attribute prints `None`.
+format version `5.0.0`. If the reader omitted `format_version`, the last line prints `None`.
 
 - **Missing table or image.** Check the selected elements and the optional
   files present at conversion time. An explicit selection replaces the defaults.

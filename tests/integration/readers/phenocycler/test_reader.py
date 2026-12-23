@@ -95,10 +95,11 @@ class TestPhenocycler:
         scan = json_object(result.attrs, "akoya", "regions", "Tonsil_Scan1", "products", "fullres_image")
         assert scan["generation"] == generation
         assert scan["software"] == software
-        assert scan["description_version"] == result.attrs["spatialdata_io_format_version"] == "5"
+        provenance = json_object(result.attrs, "spatialdata_io")
+        assert scan["description_version"] == provenance["format_version"] == "5"
         assert scan["pixel_size_um"] == [0.5, 0.5]
         assert [channel["page_index"] for channel in json_records(scan["channels"])] == ([0, 0, 0] if rgb else [0, 3])
-        assert result.attrs["spatialdata_io_reader"] == "phenocycler"
+        assert provenance["reader"] == "phenocycler"
 
     @pytest.mark.parametrize(("compressed", "tiled"), [("deflate", True), (None, False)])
     def test_lazy_selection_and_graph_serialization(
@@ -296,7 +297,7 @@ class TestPhenocycler:
         first = QpiPage(pixels, name="../secret", scan_profile=profile)
         write_pages(path, [first, QpiPage(pixels, description=second)], software="https://example.test/secret")
         result = phenocycler(path)
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         store = tmp_path / "safe.zarr"
         result.write(store)
         reopened = read_zarr(store)
@@ -623,7 +624,7 @@ def test_all_available_products(tmp_path: Path) -> None:
     write_qptiff(root / "A.er.qptiff")
     write_qptiff(root / "A.qptiff", dtype="uint8")
     expected = phenocycler(root, elements=("fullres_image", "companion_image"))
-    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected)
+    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected, format_version="5")
 
 
 def test_all_mixed_companions(tmp_path: Path) -> None:

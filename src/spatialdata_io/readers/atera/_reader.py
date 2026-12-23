@@ -354,8 +354,8 @@ def atera(  # noqa: PLR0913
     shape sets fail. An unlinked query can return zero rows.
 
     The manifest identifies the selected artifacts. The result records its
-    declared format as ``spatialdata_io_format_version`` and its producer label,
-    when present, as ``atera_analysis_sw_version``. Counts and shapes are
+    format in ``attrs["spatialdata_io"]["format_version"]`` and its producer
+    label, when present, in ``attrs["atera_analysis_sw_version"]``. Counts and shapes are
     materialized during the call. Keep source files available until lazy
     images, masks and transcripts have been computed or written.
 

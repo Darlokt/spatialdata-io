@@ -368,7 +368,7 @@ class TestAtera:
         np.testing.assert_array_equal(image.data[:, 1, 1].compute(), [10, 11, 12, 13] if stained else [10, 11])
         assert not result.tables
         assert not result.points
-        assert result.attrs["spatialdata_io_format_version"] == "37.10"
+        assert json_object(result.attrs, "spatialdata_io")["format_version"] == "37.10"
         assert result.attrs["atera_analysis_sw_version"] == "atera-example"
 
     def test_complete_native_bundle_round_trip(self, tmp_path: Path) -> None:
@@ -664,7 +664,7 @@ def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: C
     )
     assert result.exit_code == 0, result.output
     restored = read_zarr(output)
-    assert restored.attrs["spatialdata_io_reader"] == "atera"
+    assert json_object(restored.attrs, "spatialdata_io")["reader"] == "atera"
     assert json_object(restored.attrs, "atera")["image_registration"] == {
         "he_image": {
             "source": "keypoints",
@@ -879,7 +879,7 @@ def test_all_available_products(tmp_path: Path) -> None:
             "morphology_3d",
         ),
     )
-    stored = check_all_products("atera", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("atera", root, tmp_path / "available.zarr", expected, format_version="1.2")
     for result in (expected, stored):
         for raster in (result.images["morphology_focus"], *result.labels.values()):
             check_grid(raster, "global", first=(0.125, 0.125), spacing=(0.25, 0.25))

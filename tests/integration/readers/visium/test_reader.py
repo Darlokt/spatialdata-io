@@ -188,9 +188,7 @@ class TestVisium:
         # Without a verifiable calibration no element is placed in micrometres.
         assert sorted(result.coordinate_systems) == ["sample_hires_pixels", "sample_lowres_pixels", "sample_pixels"]
 
-        assert result.attrs["spatialdata_io_software_version"] == __version__
-        assert result.attrs["spatialdata_io_reader"] == "visium"
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs["spatialdata_io"] == {"reader": "visium", "software_version": __version__}
         if counts_kind == "h5":
             assert result.attrs["visium"] == {
                 "dataset_id": "sample",

@@ -397,4 +397,4 @@ class TestSourceIdentity:
             version_metadata["spaceranger_version"] = release
         assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
         assert result.attrs["visium"] == {"dataset_id": "sample", **version_metadata}
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")

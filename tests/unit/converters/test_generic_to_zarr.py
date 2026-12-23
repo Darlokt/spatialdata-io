@@ -150,7 +150,7 @@ class TestGenericToZarr:
         output = tmp_path / "store.zarr"
         host = SpatialData(
             shapes={"Hidden": geojson(path, coordinate_system="pixels")},
-            attrs={"spatialdata_io_reader": "external", "spatialdata_io_format_version": "vendor-1", "study": "test"},
+            attrs={"study": "test"},
         )
         host.write(output)
         metadata = output / "zarr.json"

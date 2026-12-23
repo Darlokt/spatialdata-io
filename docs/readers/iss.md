@@ -65,8 +65,8 @@ To read a subset, see [selecting elements](#selecting-elements).
 | `labels["cell_labels"]` | Lazy Y, X integer segmentation with zero as background |
 | `tables["table"]` | Eager expression and annotations linked to `cell_labels` |
 
-Both rasters use the same local grid when selected together. The returned
-attributes identify the reader and software version. Paths and sample names
+Both rasters use the same local grid when selected together.
+`sdata.attrs["spatialdata_io"]` identifies the reader and package version. Paths and sample names
 do not determine keys.
 
 ### AnnData tables

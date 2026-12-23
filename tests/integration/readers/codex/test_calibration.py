@@ -122,7 +122,8 @@ class TestCodexCalibration:
             codex(tmp_path, experiment_file=selected, pixel_size_um=0.6)
         matching = codex(tmp_path, experiment_file=selected, pixel_size_um=0.5)
         assert json_object(matching.attrs, "akoya")["experiment_version"] == version
-        assert "spatialdata_io_format_version" not in codex(tmp_path, pixel_size_um=0.5).attrs
+        result = codex(tmp_path, pixel_size_um=0.5)
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
 
     def test_no_automatic_sidecar_or_image_association(self, tmp_path: Path) -> None:
         write_csv(tmp_path / "cells.csv")

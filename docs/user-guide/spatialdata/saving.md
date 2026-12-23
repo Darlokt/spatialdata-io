@@ -36,11 +36,21 @@ pixel. For images or labels, inspect a [small window at native resolution](raste
 
 ## Inspect import metadata
 
-The CLI writes one Zarr store containing the dataset attributes and any
-selected tables. To identify the reader, package version and source format,
-[inspect the stored attributes](../troubleshooting.md#check-a-saved-result).
-An absent `spatialdata_io_format_version` means the reader did not establish
-a dataset format version.
+Dataset readers and new Generic conversions save an import record in the
+same Zarr store as the elements. Read it from the result in Python or
+after reopening the store.
+
+```python
+provenance = stored.attrs["spatialdata_io"]
+print(provenance["reader"])
+print(provenance["software_version"])
+print(provenance.get("format_version"))
+```
+
+`software_version` identifies the spatialdata-io package used for the import.
+The last line prints `None` when the reader could not establish a format
+version for the selection. See [a Xenium example](../troubleshooting.md#check-a-saved-result)
+for how the format and vendor software versions can differ.
 
 Other fields depend on the reader and your selection. For example, after a
 [Curio conversion](../../readers/curio.md#output), `stored.attrs["curio"]["sample_id"]`

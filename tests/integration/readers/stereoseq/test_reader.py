@@ -19,7 +19,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
-from tests._assertions import numeric_array, require_csr
+from tests._assertions import json_object, numeric_array, require_csr
 from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.stereoseq._fixtures import (
@@ -319,7 +319,7 @@ class TestStereoseq:
 
         read.assert_not_called()
         # The companion GEF only calibrates the images; no GEF product is read.
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         image = next(iter(result.images.values()))
         transformations = get_transformation(image, get_all=True)
         assert isinstance(transformations, dict)
@@ -432,7 +432,9 @@ class TestStereoseq:
             assert _counts(table).has_canonical_format
             assert isinstance(table.X, sparray)
             assert not isinstance(table.X, spmatrix)
-        assert result.attrs["spatialdata_io_format_version"] == ("gef-2" if profile == "name_only" else "gef-4")
+        assert json_object(result.attrs, "spatialdata_io")["format_version"] == (
+            "gef-2" if profile == "name_only" else "gef-4"
+        )
 
     @pytest.mark.parametrize("reordered", [False, True])
     def test_analysis_preserves_order_and_checks_identity(self, tmp_path: Path, *, reordered: bool) -> None:
@@ -462,7 +464,7 @@ class TestStereoseq:
         result = stereoseq(fixture.root, elements=("analyses",), analysis_files=(fixture.analysis,))
         assert set(result.tables) == {"cell_analysis_r0_5_table"}
         assert set(result.points) == {"cell_analysis_r0_5_points"}
-        assert "spatialdata_io_format_version" not in result.attrs
+        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         for data in before_and_after(result, tmp_path / "analysis.zarr"):
             table = data.tables["cell_analysis_r0_5_table"]
             points = data.points["cell_analysis_r0_5_points"]
@@ -720,7 +722,7 @@ def test_all_available_products(tmp_path: Path) -> None:
     root.mkdir()
     write_dataset(root, family="outs")
     expected = stereoseq(root, elements=("bins", "cells"), bin_sizes=(1, 50))
-    stored = check_all_products("stereoseq", root, tmp_path / "available.zarr", expected)
+    stored = check_all_products("stereoseq", root, tmp_path / "available.zarr", expected, format_version="gef-2")
     # Square records use the stored upper-left site even at bin 50. Cell records use centroids.
     for data in (expected, stored):
         for key, name, xy in (

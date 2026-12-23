@@ -86,7 +86,7 @@ class TestVisiumHDCommand:
         assert result.exit_code == 0, result.output
         reopened = read_zarr(target)
         assert json_object(reopened.attrs, "visium_hd")["bin_geometry"] == "source_points"
-        assert reopened.attrs["spatialdata_io_reader"] == "visium_hd"
+        assert json_object(reopened.attrs, "spatialdata_io")["reader"] == "visium_hd"
         table = reopened.tables["square_008um_table"]
         assert get_table_keys(table) == ("square_008um", "region", "instance_id")
         coordinates = table.uns["spatialdata_io_positions"]["coordinates"]
@@ -161,7 +161,7 @@ class TestVisiumHDCommand:
         )
         assert invoked.exit_code == 0, invoked.output
         restored = read_zarr(output)
-        assert "spatialdata_io_format_version" not in restored.attrs
+        assert "format_version" not in json_object(restored.attrs, "spatialdata_io")
         table = restored.tables["square_002um_table"]
         assert isinstance(table.X, csr_array | csr_matrix)
         assert_array_equal(table.X.toarray(), PROBE_COUNTS)

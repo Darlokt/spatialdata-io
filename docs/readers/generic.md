@@ -233,7 +233,9 @@ returns `None` silently. The CLI reports success after writing.
 
 ## Write options
 
-Creation records the reader and package version. Appending requires
+A new store records `reader="generic"` and the spatialdata-io package version
+in [`sdata.attrs["spatialdata_io"]`](../user-guide/spatialdata/saving.md#inspect-import-metadata).
+Appending requires
 `append=True` or `--append` and an existing SpatialData store with format
 version 0.2 on Zarr 3. It preserves existing elements and dataset provenance.
 Use `name` or `--name` to choose another valid key. A collision ignoring case

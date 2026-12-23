@@ -89,7 +89,9 @@ def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ru
     monkeypatch.chdir(tmp_path)
     _convert_both_tabs(runner, "index.md", Path("sample.zarr"))
     bundle.root.rename("offline")
-    run_guide("user-guide/spatialdata/saving.md", {})
+    namespace: dict[str, object] = {}
+    run_guide("user-guide/spatialdata/saving.md", namespace)
+    assert namespace["provenance"] == {"reader": "xenium", "software_version": __version__, "format_version": "5.0.0"}
     for path in ("python.zarr", "sample.zarr"):
         stored = read_zarr(path)
         assert {(kind, name) for kind, name, _ in stored.gen_elements()} == {

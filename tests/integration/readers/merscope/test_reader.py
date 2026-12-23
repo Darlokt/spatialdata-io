@@ -153,8 +153,7 @@ class TestProfiles:
         assert list(result.images) == ["mosaic_z0", "mosaic_z2"]
         assert result.images["mosaic_z0"].coords["c"].to_numpy().tolist() == ["Cyto", "DAPI"]
         assert result.attrs == {
-            "spatialdata_io_reader": "merscope",
-            "spatialdata_io_software_version": __version__,
+            "spatialdata_io": {"reader": "merscope", "software_version": __version__},
             "merscope": {
                 "slide_id": "slide",
                 "region_id": "region",
