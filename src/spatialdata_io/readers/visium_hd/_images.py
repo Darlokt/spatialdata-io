@@ -12,7 +12,7 @@ A four-channel fluorescence TIFF need not contain RGB and alpha.
 
 The microscope images retain their pixels. Their affine approximates
 the projective registration over the capture grid, with maximum and RMS
-errors in micrometres recorded on each image. Previews first scale by
+errors in micrometres recorded once for the dataset. Previews first scale by
 ``1 / tissue_*_scalef`` to full-resolution pixels. Rounding or padding of
 a preview changes its dimensions but never this scale.
 
@@ -182,14 +182,6 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
     if fullres is not None:
         images["fullres_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster)
 
-    # Only microscope images use the fitted affine and the nominal source calibration.
-    for image in images.values():
-        image.attrs.update(
-            registration_max_residual_um=frame.max_residual_um,
-            registration_rms_residual_um=frame.rms_residual_um,
-            space_ranger_microns_per_pixel=scales.microns_per_pixel,
-        )
-
     if cytassist is not None:
         images["cytassist_image"] = _cytassist_image(cytassist, frame, options.raster, version=version)
 
@@ -213,6 +205,4 @@ def _cytassist_image(
 
     with reading(registration, path):
         warped, matrix = warp_cytassist(pixels, frame, source.spot_to_image, options)
-    parsed = _parse(_Image(warped, channels), matrix, options)
-    parsed.attrs["interpolation"] = "bilinear"
-    return parsed
+    return _parse(_Image(warped, channels), matrix, options)

@@ -56,14 +56,15 @@ class TestVisiumHDCommand:
         assert reopened.coordinate_systems == ["global"]
         assert set(reopened.labels) == {"square_006um", "square_016um"}
 
+        dataset = json_object(reopened.attrs, "spatialdata_io", "dataset")
+        assert json_object(dataset, "registration")["method"] == "coarse_positions"
         for name, labels in reopened.labels.items():
             table = reopened.tables[name + "_table"]
             assert get_table_keys(table) == (name, "region", "instance_id")
             assert isinstance(labels, DataArray)
             grid = labels.data.compute()
             assert_array_equal(grid[table.obs["array_row"], table.obs["array_col"]], table.obs["instance_id"])
-            assert json_object(reopened.attrs, "visium_hd")["registration_source"] == "coarse_positions"
-            assert json_object(reopened.attrs, "visium_hd", "bins", name)["bin_size_um"] in (6, 16)
+            assert json_object(dataset, "source", "bins", name)["bin_size_um"] in (6, 16)
 
     def test_source_points(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "outs", sizes=(8,), segmented=False)
@@ -85,8 +86,9 @@ class TestVisiumHDCommand:
         )
         assert result.exit_code == 0, result.output
         reopened = read_zarr(target)
-        assert json_object(reopened.attrs, "visium_hd")["bin_geometry"] == "source_points"
-        assert json_object(reopened.attrs, "spatialdata_io")["reader"] == "visium_hd"
+        record = json_object(reopened.attrs, "spatialdata_io")
+        assert record["reader"] == "visium_hd"
+        assert json_object(record, "dataset")["bin_geometry"] == "source_points"
         table = reopened.tables["square_008um_table"]
         assert get_table_keys(table) == ("square_008um", "region", "instance_id")
         coordinates = table.uns["spatialdata_io_positions"]["coordinates"]

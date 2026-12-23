@@ -178,9 +178,11 @@ Call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_
 once after assembly. It replaces `result.attrs["spatialdata_io"]` with a fresh
 record containing `reader` and `software_version`. Pass a known dataset format
 as `format_version` or omit it when unknown. Passing `None` also omits the field.
+The helper returns the new record. Add `dataset`, `acquisitions` or `elements`
+directly to it when the selection has additional metadata. See the
+[Visium HD example](../../readers/visium_hd.md#import-metadata).
 The helper preserves unrelated attributes. Generic append leaves the host
-record untouched. Keep producer releases and sample IDs in reader-specific
-metadata. Select publishable fields explicitly.
+record untouched. Select publishable fields explicitly.
 Exclude commands, paths, credentials and checksums requiring full reads.
 Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#metadata).
 

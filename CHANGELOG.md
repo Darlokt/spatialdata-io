@@ -99,6 +99,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
+- [Visium HD](docs/readers/visium_hd.md#import-metadata) moves the former
+  `visium_hd` attributes and per-image diagnostics into `sdata.attrs["spatialdata_io"]`.
+  Use `dataset` for library identity and bin choices, `dataset["source"]`
+  for source versions and calibration, and `dataset["registration"]` for
+  the microscope method, frame, units and fit errors. CytAssist interpolation
+  now survives a Zarr round trip in `elements["cytassist_image"]["interpolation"]`.
+
 - Update bookmarks to the [reader guides](docs/readers/index.md),
   [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).
   Previous URLs no longer redirect.
@@ -413,7 +420,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   tissue mask for the selected cells. [Nucleus counts](docs/readers/visium_hd.md)
 - Classic Visium keeps the Space Ranger scale-factor JSON in
   `table.uns["spatial"][dataset_id]["scalefactors"]`. Visium HD records the
-  nominal microscopy pixel size in `sdata.attrs["visium_hd"]["microns_per_pixel"]`
+  nominal microscopy pixel size in `sdata.attrs["spatialdata_io"]["dataset"]["source"]["microns_per_pixel"]`
   and exposes a calibrated transformation on each registered image.
   [#223](https://github.com/scverse/spatialdata-io/issues/223), [#286](https://github.com/scverse/spatialdata-io/issues/286)
 - With `analysis=True`, Curio aligns Moran statistics to feature IDs in `var`.

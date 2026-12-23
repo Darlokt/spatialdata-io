@@ -214,10 +214,13 @@ class TestProbeCounts:
             make_var_names_unique=False,
         )
 
-        metadata = json_object(result.attrs, "visium_hd")
+        metadata = json_object(result.attrs, "spatialdata_io", "dataset", "source")
         assert metadata["spaceranger_version"] == version
-        assert metadata.get("count_matrix_format_versions", []) == ([2] if segmented else [])
-        assert metadata["feature_slice_format_version"] == "0.1.0"
+        if segmented:
+            assert metadata["count_matrix"] == {"format_versions": [2]}
+        else:
+            assert "count_matrix" not in metadata
+        assert json_object(metadata, "feature_slice")["format_version"] == "0.1.0"
         assert result.coordinate_systems == ["global"]
         assert set(result.tables) == {"square_002um_table"} | ({"cell_table", "nucleus_table"} if segmented else set())
         table = result.tables["square_002um_table"]

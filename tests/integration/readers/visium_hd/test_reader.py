@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture
+    from spatialdata import SpatialData
 
     from tests.integration._docstrings import RunDocstring
 
@@ -86,6 +87,14 @@ def test_slide_landmarks(tmp_path: Path, null_pair: Literal["microscope"] | None
 class TestSourcePoints:
     """Check supplied image positions without extrapolating a physical grid."""
 
+    @staticmethod
+    def _check_unregistered(data: SpatialData) -> None:
+        record = json_object(data.attrs, "spatialdata_io")
+        assert "elements" not in record
+        dataset = json_object(record, "dataset")
+        assert dataset["bin_geometry"] == "source_points"
+        assert dataset["registration"] == {"method": "unregistered", "frame": "fullres_pixels", "units": "pixel"}
+
     def test_auto_multiple_sizes(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
         bundle = write_bundle(tmp_path, sizes=(16, 6, 8), segmented=False, microscope=_REFLECTED)
 
@@ -95,20 +104,35 @@ class TestSourcePoints:
         assert result.coordinate_systems == ["global"]
         assert list(result.labels) == ["square_006um", "square_008um", "square_016um"]
 
-        attrs = json_object(result.attrs, "visium_hd")
-        assert attrs["registration_source"] == "coarse_positions"
-        assert attrs["registration_bin_size_um"] == 6
-
         for size in (6, 8, 16):
             name = f"square_{size:03d}um"
-            assert json_object(attrs, "bins", name)["bin_size_um"] == size
             table = result.tables[name + "_table"]
             assert get_table_keys(table) == (name, "region", "instance_id")
             assert isinstance(table.X, csr_array)
             assert_array_equal(table.X.toarray(), bundle.raw[size][bundle.filtered_rows[size]])
 
         for data in before_and_after(result, tmp_path / "coarse.zarr"):
+            record = json_object(data.attrs, "spatialdata_io")
+            assert "elements" not in record
+            dataset = json_object(record, "dataset")
+            assert dataset["bin_geometry"] == "labels"
+            assert dataset["bin_counts"] == "filtered"
+            assert dataset["registration"] == {
+                "method": "coarse_positions",
+                "frame": "global",
+                "units": "micrometer",
+                "reference_bin_size_um": 6,
+                "image_affine_max_residual_um": pytest.approx(0, abs=1e-10),
+                "image_affine_rms_residual_um": pytest.approx(0, abs=1e-10),
+            }
+            source = json_object(dataset, "source")
+            assert source["microns_per_pixel"] == MICRONS_PER_PIXEL
             for size in (6, 8, 16):
+                assert json_object(source, "bins", f"square_{size:03d}um") == {
+                    "bin_size_um": size,
+                    "tissue_hires_scalef": 0.5,
+                    "tissue_lowres_scalef": 0.25,
+                }
                 first = (1 + size / 2, 41 - size / 2)
                 check_grid(data.labels[f"square_{size:03d}um"], "global", first=first, spacing=(size, -size))
 
@@ -157,8 +181,8 @@ class TestSourcePoints:
             ["barcode", "in_tissue", "array_row", "array_col", "pxl_row_in_fullres", "pxl_col_in_fullres"],
         ]
         assert list(result.points) == ["square_006um"]
-        assert json_object(result.attrs, "visium_hd")["registration_source"] == "unregistered"
         for data in before_and_after(result, tmp_path / "unregistered.zarr"):
+            self._check_unregistered(data)
             points = data.points["square_006um"]
             assert data.coordinate_systems == ["fullres_pixels"]
             assert "spatial" not in data.tables["square_006um_table"].obsm
@@ -237,6 +261,7 @@ class TestSourcePoints:
         assert_array_equal(table.X.toarray(), bundle.raw[8][selected])
         assert_array_equal(table.obs_names, source["barcode"].take(selected).to_pylist())
         for data in before_and_after(result, tmp_path / "source.zarr"):
+            self._check_unregistered(data)
             points = data.points["square_008um"]
             table = data.tables["square_008um_table"]
             rows = points.compute()
@@ -247,7 +272,6 @@ class TestSourcePoints:
             assert_array_equal(table.obsm["spatial_pixels"], xy)
             assert "spatial" not in table.obsm
             assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["units"] == "pixel"
-        assert "image_affine_max_residual_um" not in json_object(result.attrs, "visium_hd")
         with pytest.raises(ReaderFormatError):
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="squares")
         (tmp_path / "binned_outputs/square_002um").touch()
@@ -324,18 +348,24 @@ class TestVisiumHD:
         else:
             result = visium_hd(bundle.root, bin_geometry="squares")
             registration = "feature_slice"
-        metadata = json_object(result.attrs, "visium_hd")
-        assert metadata["registration_source"] == registration
+        record = json_object(result.attrs, "spatialdata_io")
+        assert "format_version" not in record
+        assert "elements" not in record
+        dataset = json_object(record, "dataset")
+        assert json_object(dataset, "registration")["method"] == registration
         bin_names = {f"square_{size:03d}um" for size in sizes}
         assert set(result.tables) == {f"{name}_table" for name in bin_names} | ({"cell_table"} if segmented else set())
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
         assert result.coordinate_systems == ["global"]
-        assert metadata["library_id"] is None
-        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
-        assert metadata["spaceranger_version"] == version
-        assert metadata["source_software_versions"] == [f"spaceranger-{version}"]
-        assert metadata["count_matrix_format_versions"] == [2]
-        assert metadata["feature_slice_format_version"] == "0.1.0"
+        assert "library_id" not in dataset
+        assert dataset["bin_geometry"] == "squares"
+        assert dataset["source"] == {
+            "spaceranger_version": version,
+            "software_versions": [f"spaceranger-{version}"],
+            "count_matrix": {"format_versions": [2]},
+            "feature_slice": {"format_version": "0.1.0"},
+            "microns_per_pixel": MICRONS_PER_PIXEL,
+        }
         for size in sizes:
             table = result.tables[f"square_{size:03d}um_table"]
             assert isinstance(table.X, csr_array)
@@ -802,7 +832,8 @@ class TestRegistration:
 
         result = visium_hd(tmp_path, bin_sizes=(8,))
         assert list(result.labels) == ["square_008um"]
-        assert json_object(result.attrs, "visium_hd")["microns_per_pixel"] == MICRONS_PER_PIXEL
+        source = json_object(result.attrs, "spatialdata_io", "dataset", "source")
+        assert source["microns_per_pixel"] == MICRONS_PER_PIXEL
 
     @pytest.mark.parametrize("geometry", ["auto", "source_points"])
     def test_reads_only_required_scales_once(
@@ -856,9 +887,11 @@ class TestRegistration:
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
         (tmp_path / "feature_slice.h5").unlink()
-        with pytest.warns(UserWarning, match="missing feature slice.*Fitted"):
+        with pytest.warns(UserWarning, match="missing feature slice.*Fitted.*spatialdata_io.*dataset.*registration"):
             result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
-        assert json_object(result.attrs, "visium_hd")["registration_source"] == "positions"
+        dataset = json_object(result.attrs, "spatialdata_io", "dataset")
+        assert json_object(dataset, "registration")["method"] == "positions"
+        assert "feature_slice" not in json_object(dataset, "source")
         table = result.tables["square_008um_table"]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][bundle.filtered_rows[8]])
@@ -907,10 +940,19 @@ class TestRegistration:
             visium_hd(tmp_path, bin_sizes=(8,))
         assert any(str(native) in note for note in error.value.__notes__)
 
+    def test_cytassist_requires_feature_slice_even_with_bin_counts(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), images=True, segmented=False)
+        feature = tmp_path / "feature_slice.h5"
+        feature.unlink()
+        with pytest.raises(FileNotFoundError) as caught:
+            visium_hd(tmp_path, elements=("bins", "cytassist_image"))
+        assert caught.value.filename == str(feature)
+
     def test_null_cytassist_transform(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, sizes=(2,), images=True, null_pair="cytassist")
         result = visium_hd(tmp_path, elements=("hires_image",))
         assert set(result.images) == {"hires_image"}
+        assert "elements" not in json_object(result.attrs, "spatialdata_io")
         reads = mocker.spy(pq.ParquetFile, "iter_batches")
         with pytest.raises(ReaderFormatError, match="null CytAssist") as error:
             visium_hd(tmp_path, elements=("cytassist_image",))
@@ -1108,10 +1150,10 @@ class TestPathPolicy:
         assert_spatial_data_objects_are_identical(visium_hd(bundle.root, path_policy="relaxed"), expected)
 
 
-def test_all_available_products(tmp_path: Path) -> None:
+@pytest.mark.parametrize("null_pair", [None, "microscope"])
+def test_all_available_products(tmp_path: Path, null_pair: Literal["microscope"] | None) -> None:
     root = tmp_path / "input"
-    root.mkdir()
-    write_bundle(root, images=True)
+    write_bundle(root, images=True, null_pair=null_pair)
     expected = visium_hd(
         root,
         elements=(
@@ -1124,7 +1166,24 @@ def test_all_available_products(tmp_path: Path) -> None:
             "cytassist_image",
         ),
     )
-    check_all_products("visium-hd", root, tmp_path / "available.zarr", expected)
+    output = tmp_path / "available.zarr"
+    check_all_products("visium-hd", root, output, expected)
+    pixels = expected.images["cytassist_image"].data.compute()
+    root.rename(tmp_path / "moved")
+    reopened = read_zarr(output)
+    record = json_object(reopened.attrs, "spatialdata_io")
+    assert record["elements"] == {"cytassist_image": {"interpolation": "bilinear"}}
+    assert "visium_hd" not in reopened.attrs
+    # Independent least-squares fit over all 17 x 17 sites of the projective fixture.
+    assert json_object(record, "dataset", "registration") == {
+        "method": "positions" if null_pair else "feature_slice",
+        "frame": "global",
+        "units": "micrometer",
+        "reference_bin_size_um": 2,
+        "image_affine_max_residual_um": pytest.approx(0.004426093405),
+        "image_affine_rms_residual_um": pytest.approx(0.001436777761),
+    }
+    assert_array_equal(reopened.images["cytassist_image"].data.compute(), pixels, strict=True)
 
 
 @pytest.mark.parametrize("extra", ["preview", "segmentation"])
@@ -1178,6 +1237,11 @@ def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
     result = visium_hd(tmp_path, elements="all")
     assert set(result.images) == {"cytassist_image", "hires_image", "lowres_image"}
     assert not result.tables
+
+    (matrix.parent / "spatial/cytassist_image.tiff").unlink()
+    previews = visium_hd(tmp_path, elements="all")
+    assert set(previews.images) == {"hires_image", "lowres_image"}
+    assert "elements" not in json_object(previews.attrs, "spatialdata_io")
 
     with pytest.raises(ValueError, match="bin_geometry requires available bins"):
         visium_hd(tmp_path, elements="all", bin_geometry="labels")

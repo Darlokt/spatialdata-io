@@ -370,7 +370,7 @@ def read_source_metadata(path: ArtifactFile) -> SourceMetadata:
     return SourceMetadata((rows, cols), microscope, cytassist)
 
 
-def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
+def read_deposited_scales(layout: DepositedBins) -> dict[str, JsonValue]:
     """Publish preview scales for grids that share the finest grid's nominal pixel size."""
     version = layout.identity.spaceranger_version
     bins: dict[str, JsonValue] = {}
@@ -386,22 +386,17 @@ def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
             "tissue_lowres_scalef": scales.lowres,
         }
 
-    return {
-        "bin_counts": layout.bins[0].matrix.role,
-        "microns_per_pixel": pixel_size,
-        "bins": bins,
-    }
+    return {"microns_per_pixel": pixel_size, "bins": bins}
 
 
-def dataset_metadata(identity: Identity) -> dict[str, JsonValue]:
-    """Publish reconciled producer information for the selected artifacts."""
-    source_attrs: dict[str, JsonValue] = {"library_id": identity.library_id}
-
-    if (version := identity.spaceranger_version) is not None:
-        source_attrs["spaceranger_version"] = version
-        source_attrs["source_software_versions"] = list(identity.source_software_versions)
+def source_declarations(identity: Identity) -> dict[str, JsonValue]:
+    """Keep the reconciled producer release separate from each HDF5 schema."""
+    source: dict[str, JsonValue] = {}
+    if identity.spaceranger_version is not None:
+        source["spaceranger_version"] = identity.spaceranger_version
+        source["software_versions"] = list(identity.source_software_versions)
     if identity.count_matrix_format_versions:
-        source_attrs["count_matrix_format_versions"] = list(identity.count_matrix_format_versions)
+        source["count_matrix"] = {"format_versions": list(identity.count_matrix_format_versions)}
     if identity.feature_slice_format_version is not None:
-        source_attrs["feature_slice_format_version"] = identity.feature_slice_format_version
-    return source_attrs
+        source["feature_slice"] = {"format_version": identity.feature_slice_format_version}
+    return source

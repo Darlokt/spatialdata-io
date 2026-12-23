@@ -53,10 +53,10 @@ from spatialdata_io.readers.visium_hd._layout import (
     discover_layout,
 )
 from spatialdata_io.readers.visium_hd._metadata import (
-    dataset_metadata,
-    deposited_metadata,
     read_bin_scale_factors,
+    read_deposited_scales,
     read_source_metadata,
+    source_declarations,
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame, read_grid_shape
 from spatialdata_io.readers.visium_hd._schemas import validate_bin_barcodes
@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import ImageOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
+    from spatialdata_io.readers.visium_hd._bins import BinProducts
     from spatialdata_io.readers.visium_hd._counts import Counts
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
@@ -236,15 +237,14 @@ def _native_reference(
 
 
 def _deposit_reference(
-    layout: DepositedBins, geometry: BinGeometry, attrs: dict[str, JsonValue]
+    layout: DepositedBins, geometry: BinGeometry
 ) -> tuple[SlideFrame | None, AlignedBin, str | None]:
-    """Align the finest grid and record the registration choice for a bins-only deposit.
+    """Align the finest grid for a bins-only deposit.
 
     Use the reference shape once, including when a small grid requires
     automatic fallback to stored pixels. Delay the warning until all
     selected grids have been verified and the result assembled.
     """
-    attrs.update(deposited_metadata(layout))
     reference = layout.bins[0]
     version = layout.identity.spaceranger_version
     size = reference.size_um
@@ -259,12 +259,6 @@ def _deposit_reference(
             failure = ReaderFormatError(message)
             add_source_note(failure, SourceIdentity("visium_hd", "coarse registration", version), reference.positions)
             raise failure
-        attrs.update(
-            bin_geometry="source_points",
-            registration_source="unregistered",
-            coordinate_units="pixels",
-            coordinate_system="fullres_pixels",
-        )
         warning = None
         if geometry == "auto":
             warning = (
@@ -279,19 +273,52 @@ def _deposit_reference(
         message = "Missing selected reference positions."
         raise RuntimeError(message)
     validate_population(positions, reference.matrix, reference.positions, version=version)
-    attrs.update(
-        bin_geometry="squares" if geometry == "squares" else "labels",
-        coordinate_units="micrometres",
-        coordinate_system="global",
-        registration_source="coarse_positions",
-        registration_bin_size_um=size,
-    )
     warning = (
         f"visium_hd: no native 2 µm grid (square_002um). Fitted registration from the {size} µm grid. "
         "Only bins and linked tables are returned in global micrometres. The exact native extent is unknown, "
         "so origin and orientation may differ from a full import. Use bin_geometry='source_points' for stored pixels."
     )
     return frame, AlignedBin(size, shape, counts, positions), warning
+
+
+def _registration(
+    frame: SlideFrame, method: Literal["coarse_positions", "positions", "feature_slice"], reference_bin_size_um: int
+) -> dict[str, JsonValue]:
+    """Describe the microscope affine over the grid used to fit it."""
+    return {
+        "method": method,
+        "frame": "global",
+        "units": "micrometer",
+        "reference_bin_size_um": reference_bin_size_um,
+        "image_affine_max_residual_um": frame.max_residual_um,
+        "image_affine_rms_residual_um": frame.rms_residual_um,
+    }
+
+
+def _publish_metadata(
+    result: SpatialData,
+    layout: VisiumHDLayout | DepositedBins,
+    bins: BinProducts,
+    source: dict[str, JsonValue],
+    registration: dict[str, JsonValue],
+) -> None:
+    """Attach the shared registration and describe only the products actually emitted."""
+    dataset: dict[str, JsonValue] = {"source": source, "registration": registration}
+    if layout.identity.library_id is not None:
+        dataset["library_id"] = layout.identity.library_id
+    if isinstance(layout, DepositedBins):
+        dataset["bin_counts"] = layout.bins[0].matrix.role
+    if bins.points:
+        dataset["bin_geometry"] = "source_points"
+    elif bins.shapes:
+        dataset["bin_geometry"] = "squares"
+    elif bins.labels:
+        dataset["bin_geometry"] = "labels"
+
+    record = set_reader_provenance(result.attrs, reader="visium_hd")
+    record["dataset"] = dataset
+    if "cytassist_image" in result.images:
+        record["elements"] = {"cytassist_image": {"interpolation": "bilinear"}}
 
 
 def _read_products(
@@ -304,7 +331,7 @@ def _read_products(
 ) -> SpatialData:
     """Calibrate once, consume shared counts and assemble the selected products in order."""
     version = layout.identity.spaceranger_version
-    attrs = dataset_metadata(layout.identity)
+    source = source_declarations(layout.identity)
     build_bins = partial(
         bin_products,
         version=version,
@@ -318,23 +345,26 @@ def _read_products(
     tables: dict[str, AnnData] = {}
 
     if isinstance(layout, DepositedBins):
-        frame, first, warning = _deposit_reference(layout, bin_geometry, attrs)
+        source.update(read_deposited_scales(layout))
+        frame, first, warning = _deposit_reference(layout, bin_geometry)
+        if frame is None:
+            registration: dict[str, JsonValue] = {"method": "unregistered", "frame": "fullres_pixels", "units": "pixel"}
+        else:
+            registration = _registration(frame, "coarse_positions", first.size_um)
         products = build_bins(deposited_bins(layout, first, frame), frame)
     else:
         metadata, scales, cytassist = _metadata(layout)
         frame, shape, native = _native_reference(layout, metadata)
         fitted = metadata is None or metadata.microscope is None
-        attrs.update(
-            microns_per_pixel=scales.microns_per_pixel,
-            coordinate_units="micrometres",
-            registration_source="positions" if fitted else "feature_slice",
-        )
+        source["microns_per_pixel"] = scales.microns_per_pixel
+        registration = _registration(frame, "positions" if fitted else "feature_slice", SPOT_PITCH_UM)
         warning = None
         if fitted:
             reason = "missing feature slice" if metadata is None else "null microscope transforms in the feature slice"
             warning = (
                 f"visium_hd: {reason}. Fitted microscope registration from native 2 µm positions "
-                "and checked it against the grid. See image_affine_max_residual_um in attrs['visium_hd']."
+                "and checked it against the grid. See "
+                "attrs['spatialdata_io']['dataset']['registration']['image_affine_max_residual_um']."
             )
 
         # Nucleus aggregation needs the original feature axis before bin linkage makes names unique.
@@ -354,13 +384,7 @@ def _read_products(
     shapes.update(products.shapes)
     tables.update(products.tables)
     result = SpatialData(images=images, shapes=shapes, labels=products.labels, points=products.points, tables=tables)
-    if frame is not None:
-        attrs.update(
-            image_affine_max_residual_um=frame.max_residual_um,
-            image_affine_rms_residual_um=frame.rms_residual_um,
-        )
-    result.attrs["visium_hd"] = attrs
-    set_reader_provenance(result.attrs, reader="visium_hd")
+    _publish_metadata(result, layout, products, source, registration)
     if warning is not None:
         warn_user(warning)
     return result
@@ -484,7 +508,9 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     and CytAssist also require a feature slice. Nucleus counts sum raw bins
     assigned to each nucleus, including off-tissue bins. The microscope
     affine approximates projective registration. See the residuals in
-    ``attrs["visium_hd"]``. CytAssist resamples bilinearly. Keep inputs
+    ``attrs["spatialdata_io"]["dataset"]["registration"]``. CytAssist resamples
+    bilinearly and records the interpolation under
+    ``attrs["spatialdata_io"]["elements"]["cytassist_image"]``. Keep inputs
     available until computation. TIFF reads intersecting storage segments
     while PNG and JPEG decode whole frames. Caller inputs remain unchanged.
 
@@ -503,6 +529,8 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
 
     >>> from spatialdata_io import visium_hd
     >>> slide = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
+    >>> slide.attrs["spatialdata_io"]["dataset"]["registration"]["frame"]
+    'global'
     >>> sorted(slide.tables)
     ['square_008um_table', 'square_016um_table']
     >>> slide.tables["square_008um_table"].obs["instance_id"].head(4).tolist()

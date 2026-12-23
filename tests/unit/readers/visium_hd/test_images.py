@@ -281,7 +281,10 @@ class TestReadImages:
                 transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
                 frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1]),
             )
-            assert image.attrs["registration_max_residual_um"] == frame.max_residual_um
+            assert image.attrs.keys().isdisjoint(
+                {"registration_max_residual_um", "registration_rms_residual_um", "space_ranger_microns_per_pixel"}
+            )
+        assert "interpolation" not in images["cytassist_image"].attrs
         full = images["fullres_image"]
         assert isinstance(full, DataArray)
         assert full.dtype == np.uint16

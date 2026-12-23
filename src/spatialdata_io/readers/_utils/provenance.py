@@ -18,7 +18,7 @@ def set_reader_provenance(
     *,
     reader: str,
     format_version: str | None = None,
-) -> None:
+) -> dict[str, JsonValue]:
     """Replace the import record while preserving unrelated attributes.
 
     Parameters
@@ -31,8 +31,14 @@ def set_reader_provenance(
     format_version
         Dataset format version established by the reader. Omit when unknown.
         Producer releases belong with their respective sources.
+
+    Returns
+    -------
+    dict
+        The new ``spatialdata_io`` record. Readers can add sections directly.
     """
     record: dict[str, JsonValue] = {"reader": reader, "software_version": __version__}
     if format_version is not None:
         record["format_version"] = format_version
     attrs["spatialdata_io"] = record
+    return record

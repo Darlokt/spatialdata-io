@@ -92,11 +92,11 @@ No native barcodes or counts are reconstructed.
 A partial edge bin hides the precise native extent. The fit uses the
 observed grid to orient `global` and place its origin. These can differ
 slightly from a full import or a different choice of reference. Keep
-the same reference when comparing separate imports. Inspect
-`attrs["visium_hd"]["registration_source"]` (`coarse_positions`),
-`registration_bin_size_um` and the affine residuals. The residuals measure
-the image approximation on the selected grid, not the uncertainty of the
-missing native edge.
+the same reference when comparing separate imports. The
+[registration record](#import-metadata) gives `method="coarse_positions"`
+and the reference size in `reference_bin_size_um`. The affine residuals
+measure approximation error on the selected grid. The uncertainty of the
+missing native edge remains unknown.
 
 Fitting requires at least two rows, two columns and more than four sites.
 For a smaller grid `auto` warns and returns pixel points. Explicit
@@ -133,12 +133,12 @@ one-based uint32 `instance_id` in matrix order. Barcodes remain observation
 names. XY in `fullres_pixels` and `obsm["spatial_pixels"]` come directly
 from `pxl_col_in_fullres` and `pxl_row_in_fullres`. The table retains those
 columns, grid indices and tissue flags. There is no physical `spatial`
-embedding or `global` transform. `attrs["visium_hd"]` identifies this mode
-and records the common `microns_per_pixel` plus per-grid bin size and
-preview scales under `bins["square_XXXum"]`. The reader checks the pixel
-scale against bin size divided by the full-resolution diameter. This scalar
-alone cannot describe rotation or projective distortion. Source points have
-`registration_source="unregistered"` and no registration residuals.
+embedding or `global` transform. The [registration record](#import-metadata)
+gives `method="unregistered"`, `frame="fullres_pixels"` and `units="pixel"`.
+It omits fit diagnostics for both explicit source points and automatic
+fallback. The reader checks the declared `microns_per_pixel` against bin
+size divided by the full-resolution diameter. This scalar alone cannot
+describe rotation or projective distortion.
 
 Every observed site in the zero-origin rectangle must occur once, including
 off-tissue rows. Each filtered barcode must be in tissue. The observed bounds
@@ -295,7 +295,41 @@ checked independently inside the selected HDF5 files.
   `transform_matrices` from its JSON metadata. Other keys such as `sample_id`
   and `hd_layout_json` are ignored.
 
-### Check the source versions
+## Import metadata
+
+Read the same record from a Python result or a reopened Zarr store.
+
+```python
+record = sdata.attrs["spatialdata_io"]
+dataset = record["dataset"]
+source = dataset["source"]
+registration = dataset["registration"]
+print(registration["method"], registration["frame"], registration["units"])
+print(source["microns_per_pixel"])
+```
+
+`dataset["library_id"]` holds the common library ID when declared.
+When bins are present, `dataset["bin_geometry"]` gives the actual output
+(`labels`, `squares` or `source_points`). For reduced deposits and source
+points, `dataset["bin_counts"]` records the selected count population.
+
+`registration` describes the shared microscope mapping. Calibrated reads
+use `frame="global"` and `units="micrometer"`. The record includes the
+reference grid size in `reference_bin_size_um` and the maximum and RMS
+[affine errors](#coordinates-and-transformations) in micrometres.
+
+| `registration["method"]` | Evidence |
+| --- | --- |
+| `feature_slice` | Declared microscope transform checked against the native 2 µm positions. |
+| `positions` | Microscope transform fitted from native 2 µm positions. |
+| `coarse_positions` | Fit from the finest selected grid in a reduced deposit. |
+| `unregistered` | Stored full-resolution pixel positions without a fit or reference grid. |
+
+CytAssist uses a separate camera transform. Only a result containing
+`cytassist_image` has `record["elements"]["cytassist_image"]["interpolation"]`,
+which is `"bilinear"`.
+
+### Source declarations
 
 All selected matrices and any feature slice in use must agree on their
 declared software version and library ID. This includes raw 2 µm counts
@@ -303,25 +337,24 @@ for nucleus tables. Probe matrices can omit both values. Missing values
 are ignored. Text attributes must be nonempty UTF-8. Unselected matrices
 do not supply missing metadata.
 
-Inspect `sdata.attrs["visium_hd"]` for available identifiers.
+The reader omits unavailable declarations. These file and producer versions
+leave the dataset-level `record["format_version"]` unset.
 
-| Field | Meaning |
+| Lookup | Meaning |
 | --- | --- |
-| `library_id` | Common library ID, or `None` if no selected source declares one. |
-| `spaceranger_version` | Common producer label after removing a leading `spaceranger-`. Any prerelease or vendor suffix must agree. |
-| `source_software_versions` | Sorted distinct literal producer labels. |
-| `count_matrix_format_versions` | Sorted distinct positive integer HDF5 format versions of selected matrices. |
-| `feature_slice_format_version` | Separate text declaration from the feature slice. |
+| `source["spaceranger_version"]` | Common producer label after removing a leading `spaceranger-`. Any prerelease or vendor suffix must agree. |
+| `source["software_versions"]` | Sorted distinct literal producer labels. |
+| `source["count_matrix"]["format_versions"]` | Sorted distinct positive integer HDF5 format versions of selected matrices. |
+| `source["feature_slice"]["format_version"]` | Text version declared by the feature slice. |
+| `source["microns_per_pixel"]` | Nominal size of one full-resolution microscope pixel in µm. |
+| `source["bins"]["square_XXXum"]` | For reduced deposits and source points, each selected grid's `bin_size_um`, `tissue_hires_scalef` and `tissue_lowres_scalef`. |
 
 The reader identifies the layout from filenames and fields. The two HDF5
 format versions have distinct meanings. See the [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518)
 and [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137).
 
-On a native grid the reader checks the declared microscope registration against the 2 µm
-positions. When the feature slice is absent or its microscope matrix pair is
-null, the reader fits the projective registration directly from 2 µm
-positions. CytAssist placement
-requires the feature slice and its non-null CytAssist matrix pair. Analysis,
+CytAssist placement requires the feature slice and its non-null CytAssist
+matrix pair, even when the reader fits the microscope transform. Analysis,
 molecule information and 4.1 cell-type annotations are outside this reader's
 contract.
 
@@ -431,9 +464,8 @@ when you need polygon operations.
 
 On native exports, when the feature slice is absent or its microscope matrix
 pair is null, the reader warns that it fitted a homography using native grid landmarks.
-`attrs["visium_hd"]["registration_source"]` records `positions` for this
-fit or `feature_slice` for a supplied transform. Malformed or inconsistent
-matrices fail validation.
+The [registration record](#import-metadata) distinguishes this fit from a
+supplied transform. Malformed or inconsistent matrices fail validation.
 
 Segmentation vertices and vendor centroids are reprojected through the inverse
 microscope homography. The reader checks the declared or fitted homography
@@ -443,12 +475,10 @@ two rows and two columns. A projective horizon anywhere in the slide footprint,
 including the outer half-pitch, makes the registration invalid.
 
 Microscope pixels retain their source values and carry a least-squares affine
-into the physical frame. Projective registration makes this approximate:
-`attrs["visium_hd"]["image_affine_max_residual_um"]` and
-`image_affine_rms_residual_um` report its error over the complete native grid.
+into the physical frame. For projective registration this mapping is approximate.
+The [registration record](#import-metadata) reports `image_affine_max_residual_um`
+and `image_affine_rms_residual_um` over the complete native grid.
 For reduced exports, these residuals cover the finest selected bin grid.
-To retrieve the nominal size of a
-full-resolution microscopy pixel, use `sdata.attrs["visium_hd"]["microns_per_pixel"]`.
 For positions and measurements in the calibrated slide frame, use the image's
 transformation to `global`.
 Hires and lowres transforms compose the affine with the supplied inverse scale
@@ -482,7 +512,8 @@ bins = sdata.shapes["square_008um"]
 hits = bins.sindex.query(roi, predicate="intersects")
 table = sdata.tables["square_008um_table"]
 selected = table[table.obs["instance_id"].isin(bins.index.take(hits)), :]
-max_residual_um = sdata.attrs["visium_hd"]["image_affine_max_residual_um"]
+registration = sdata.attrs["spatialdata_io"]["dataset"]["registration"]
+max_residual_um = registration["image_affine_max_residual_um"]
 ```
 
 `selected.X` contains per-bin expression in the table's original row and feature order. For a hires or lowres annotation, use that image's transform. For a crop, include its offset and any change in pixel size. With projective registration, `max_residual_um` gives the maximum affine-fit error over the capture grid. Compare it with the precision you need near the annotation boundary.

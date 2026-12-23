@@ -94,7 +94,10 @@ class TestVisiumHDData:
             with pytest.warns(UserWarning, match=f"Fitted registration from the {sizes[0]} µm grid"):
                 reduced = visium_hd(tmp_path, bin_sizes=sizes, path_policy="relaxed")
 
-            assert json_object(reduced.attrs, "visium_hd")["registration_bin_size_um"] == sizes[0]
+            assert (
+                json_object(reduced.attrs, "spatialdata_io", "dataset", "registration")["reference_bin_size_um"]
+                == sizes[0]
+            )
             for size in sizes:
                 key = f"square_{size:03d}um"
                 table = reduced.tables[key + "_table"]
@@ -138,11 +141,11 @@ class TestVisiumHDData:
         assert table.var["feature_types"].unique().tolist() == ["Gene Expression"]
         assert result.coordinate_systems == ["global"]
         assert "format_version" not in json_object(result.attrs, "spatialdata_io")
-        metadata = json_object(result.attrs, "visium_hd")
+        metadata = json_object(result.attrs, "spatialdata_io", "dataset", "source")
         assert metadata["spaceranger_version"] == "4.0.1"
-        assert metadata["source_software_versions"] == ["spaceranger-4.0.1"]
-        assert metadata["count_matrix_format_versions"] == [2]
-        assert metadata["feature_slice_format_version"] == "0.1.0"
+        assert metadata["software_versions"] == ["spaceranger-4.0.1"]
+        assert json_object(metadata, "count_matrix")["format_versions"] == [2]
+        assert json_object(metadata, "feature_slice")["format_version"] == "0.1.0"
 
     @pytest.mark.slow
     def test_nucleus_counts_and_polygon_vertices(self, require_test_dataset: Callable[[str], Path]) -> None:

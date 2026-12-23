@@ -31,8 +31,16 @@ class TestSetReaderProvenance:
         study: dict[str, JsonValue] = {"replicate": 0}
         attrs: UserDict[str, JsonValue] = UserDict({"spatialdata_io": previous, "study": study})
 
-        set_reader_provenance(attrs, reader="visium")
+        record = set_reader_provenance(attrs, reader="visium_hd")
+        record["dataset"] = {"library_id": "001"}
 
-        assert attrs == {"spatialdata_io": {"reader": "visium", "software_version": __version__}, "study": study}
+        assert attrs == {
+            "spatialdata_io": {
+                "reader": "visium_hd",
+                "software_version": __version__,
+                "dataset": {"library_id": "001"},
+            },
+            "study": study,
+        }
         assert attrs["spatialdata_io"] is not previous
         assert attrs["study"] is study
