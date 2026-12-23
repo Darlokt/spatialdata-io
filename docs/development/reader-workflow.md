@@ -1,4 +1,3 @@
-(from-a-reader-selection-to-a-zarr-store)=
 # Trace a reader from Python to Zarr
 
 Follow one selection through a reader, its command and the saved result.

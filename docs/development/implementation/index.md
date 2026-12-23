@@ -1,4 +1,3 @@
-(development)=
 # Reader implementation guides
 
 For a new format, start with [Add a reader](../add-reader.md).
@@ -23,7 +22,8 @@ Tables and points <tables>
 
 ## Change a reader
 
-- For a new version, [identify what changed](../readers.md#bind-format-differences-at-discovery)
+- For an API or output change, [update callers and remove the old interface](../readers.md#make-a-breaking-change).
+- For a new vendor format version, [identify what changed](../readers.md#bind-format-differences-at-discovery)
   and [test each layout](../testing.md#distinguish-format-versions).
 - For a new output, [define its selection](../readers.md#choose-how-callers-select-outputs),
   [name the result](../readers.md#name-the-returned-elements) and [match the CLI](../readers.md#match-the-cli-to-the-python-reader).

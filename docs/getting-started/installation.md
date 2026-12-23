@@ -67,8 +67,10 @@ by `print(io.__version__)` to check the version your kernel sees.
 These pages were built for **{sub-ref}`release`**. For a published release,
 use the [stable documentation](https://spatialdata.scverse.org/projects/io/en/stable/)
 or choose the version matching your installation. Check the
-[changelog](../project/changelog.md) when upgrading. Reader names, options and output
-keys can change between versions.
+[changelog](../project/changelog.md) when upgrading. Reader names, options,
+element keys and metadata fields can change without a deprecation period.
+Update scripts to use the documented names. For an existing store,
+[check which version wrote it](../user-guide/troubleshooting.md#check-a-saved-result).
 
 If you are following a development checkout, install that checkout from its
 repository root in a separate environment.

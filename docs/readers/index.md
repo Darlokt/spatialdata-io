@@ -1,4 +1,3 @@
-(reader-guides)=
 # Find a reader
 
 Match your export to a guide below. Check its **Input** section, then
@@ -6,8 +5,6 @@ choose Python or the command line under **Quick conversion**.
 For help with the whole workflow, see [Convert your own dataset](../getting-started/conversion.md).
 If your format is missing, [propose or write a reader](../development/add-reader.md).
 
-(main-readers)=
-(technology-readers)=
 ## Which reader should I use?
 
 :::{div} reader-catalog

@@ -1,4 +1,3 @@
-(in-situ-sequencing-iss-experimental)=
 # {abbr}`ISS (In situ sequencing)` {bdg}`Experimental`
 
 Use {func}`spatialdata_io.experimental.iss` for one processed 2D field of

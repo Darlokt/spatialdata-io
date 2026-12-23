@@ -1,5 +1,3 @@
-(stellaromics-pyxa)=
-(stellaromics-pyxa-experimental)=
 # Pyxa {bdg}`Experimental`
 
 The {func}`spatialdata_io.experimental.pyxa` reader opens one Stellaromics Pyxa

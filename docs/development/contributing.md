@@ -3,8 +3,6 @@
 ```{index} !contribute, !contributing, !development setup, !build docs
 ```
 
-<span id="contributing-readers-and-converters"></span>
-
 - [Add a reader for a new format](add-reader.md) or [translate between data models](readers.md#add-a-converter).
 - [Change an existing reader](implementation/index.md#change-a-reader) or [report a bug](#report-a-reader-bug).
 - [Write and preview documentation](#writing-documentation).
@@ -17,7 +15,6 @@ large change. For help with Git and pull requests, see the
 
 [hatch]: https://hatch.pypa.io/latest/
 
-(set-up-a-development-checkout)=
 ## Installing dev dependencies
 
 Fork [spatialdata-io](https://github.com/scverse/spatialdata-io), clone your
@@ -136,7 +133,6 @@ compare committed revisions with separate builds. ASV uses Python 3.14
 for these builds. Keep a local `main` branch for comparisons and
 `uv run --no-sync asv publish`.
 
-(code-style)=
 ## Check code style and types
 
 The project uses [prek](https://prek.j178.dev/) to run the hooks in
@@ -212,8 +208,6 @@ Sphinx theme and shared settings.
 For links to external Python objects, check `intersphinx_mapping` in
 `docs/conf.py`.
 
-(hints)=
-(tutorials-with-myst-nb-and-jupyter-notebooks)=
 ### Test a tutorial
 
 Keep input setup reproducible. For Markdown examples, follow
@@ -221,7 +215,6 @@ Keep input setup reproducible. For Markdown examples, follow
 a fixture in a temporary directory. If you add a [MyST-NB](https://myst-nb.readthedocs.io/)
 notebook, rerun it before submitting and inspect the saved outputs.
 
-(docs-building)=
 ### Building the docs locally
 
 Build with warnings treated as errors, then open the generated HTML.
@@ -263,7 +256,8 @@ python -m webbrowser -t docs/_build/html/index.html
 
 Check the sidebar, search for your format and follow links from the reader
 guide to the API and command options. Try the examples from the rendered
-page. If you renamed a page, check the old URL too.
+page. When moving a page or renaming a heading, update links throughout the
+repository. Remove obsolete pages and anchors without adding redirects.
 
 ## Report a reader bug
 

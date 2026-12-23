@@ -16,8 +16,25 @@ the interpretations. State what you could verify only on synthetic data.
 
 Before changing an existing reader, capture current values, order, dtypes,
 axes, transforms, links, selection and failure behavior for each affected
-mode. Test and document deliberate corrections separately.
-[Choosing test cases](testing.md#choose-cases-that-distinguish-behavior)
+mode. [Choose fixtures](testing.md#choose-cases-that-distinguish-behavior)
+that distinguish deliberate corrections from unintended changes.
+
+## Make a breaking change
+
+Do not maintain backward compatibility with earlier spatialdata-io releases.
+Remove superseded Python names, CLI options,
+selectors and output keys in the same change that updates their callers,
+tests, benchmarks and documentation. Do not add a deprecation period,
+aliases or compatibility wrappers. Continue to test each supported vendor
+layout.
+
+For example, when a metadata field moves, write it once at its new location.
+Update every lookup directly. Verify the value and the absence of the old key
+in Python and after reopening the Zarr store. Do not add fallback reads or
+migration tools for earlier spatialdata-io outputs.
+
+Show only the current usage in guides, help and examples. Record removals
+and replacements in the [changelog](../project/changelog.md).
 
 ## Public Python API
 

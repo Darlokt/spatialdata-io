@@ -1,4 +1,3 @@
-(convert-your-first-dataset)=
 # Convert a sample dataset
 
 Learn how to read a dataset into SpatialData, inspect the link between

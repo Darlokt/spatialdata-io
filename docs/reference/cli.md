@@ -1,4 +1,3 @@
-(command-line-reference)=
 # Command-line interface (CLI)
 
 ```{index} !CLI, !command line

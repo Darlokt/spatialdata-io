@@ -81,20 +81,21 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `"drop"` to remove it according to the format guide.
 - Dataset readers add the detected format version to the reader and package
   provenance in `attrs` when the source identifies it.
-- The documentation now has a first-dataset tutorial using a public Xenium experiment,
-  an offline image tutorial, task guides and a
-  per-technology reference that identifies ISS as experimental. The table and
-  coordinate guides explain physical XY, native pixels and grids, and region
-  linkage. Contributors can follow a Xenium selection through discovery,
-  geometry, linkage, CLI conversion and verification. The former guide URLs redirect.
-  [First conversion](docs/getting-started/first-conversion.md), [Reader guides](docs/readers/index.md),
-  [Contributing](docs/development/contributing.md), [Developer walkthrough](docs/development/reader-workflow.md), [#340](https://github.com/scverse/spatialdata-io/issues/340)
+- Try a [first conversion](docs/getting-started/first-conversion.md) with a
+  public Xenium experiment or [create an image offline](docs/getting-started/first-image.md).
+  The [contributing guide](docs/development/contributing.md) includes a
+  [walkthrough](docs/development/reader-workflow.md) of a Xenium selection
+  from discovery to a reopened store. [#340](https://github.com/scverse/spatialdata-io/issues/340)
 - Contributors and CI can fetch optional test datasets by name or reader group
   using the same checksum-verified manifest. Unit and integration tests run
   offline when optional data are excluded. Contributors can register a public dataset,
   download it and run its integration test locally. [Test datasets](docs/development/datasets.md)
 
 ### Changed
+
+- Update bookmarks to the [reader guides](docs/readers/index.md),
+  [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).
+  Previous URLs no longer redirect.
 
 - [Reader errors](docs/reference/api.md#format-errors) now use Python
   exception notes for source details. Log the traceback to include the

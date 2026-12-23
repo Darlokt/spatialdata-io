@@ -20,7 +20,6 @@ Convert your own dataset
 
 :::
 
-(start-with-your-data)=
 ## Install spatialdata-io
 
 Choose your package manager and use Python 3.12 or newer.
@@ -32,7 +31,6 @@ Choose your package manager and use Python 3.12 or newer.
 
 [Check your installation](getting-started/installation.md#check-the-installation) before converting your first dataset.
 
-(try-a-conversion)=
 ## Convert a dataset
 
 For example, start with a [Xenium export](readers/xenium.md) in `outs/`.

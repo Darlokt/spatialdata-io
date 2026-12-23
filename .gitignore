@@ -28,7 +28,6 @@ uv.lock
 /tests/data/
 
 # docs
-/docs/generated/
 /docs/reference/api/
 /docs/_build/
 

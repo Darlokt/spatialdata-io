@@ -19,7 +19,6 @@ under `spatialdata_io.readers._utils`, including for experimental readers.
 | [Handle names](#element-and-annotation-names) | `names` | Reserved keys and which imported names may change |
 | [Report a problem](#errors-and-warnings) | `errors` | Whether the promised result is still valid |
 
-(artifact-paths-errors-and-provenance)=
 ## Resolve artifacts
 
 In `discover_layout()`, call `DatasetRoot.open()` once with the input path

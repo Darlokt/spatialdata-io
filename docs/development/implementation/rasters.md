@@ -1,6 +1,5 @@
 # Implement raster and geometry outputs
 
-(read-a-tiff-lazily)=
 ## Write a small mask reader
 
 Try this in a [development checkout](../contributing.md#installing-dev-dependencies).
@@ -173,7 +172,6 @@ the model. A compressed strip may require decoding the entire strip.
 Zarr tasks reopen the store for one logical chunk. Bounded byte ranges
 within ZIP shards require uncompressed, unencrypted archive members.
 
-(read-channel-identity-from-the-acquisition)=
 ## Interpret axes and scale
 
 - Validate a caller override with `axes.validate_data_axes()`. Use
@@ -193,7 +191,6 @@ within ZIP shards require uncompressed, unencrypted archive members.
   and `ome.require_matching_pixel_sizes()` where applicable.
   [Coordinate systems](../../user-guide/spatialdata/coordinates.md)
 
-(choose-tiff-pages-and-physical-coordinates)=
 ### Register grids
 
 Pixel size converts distances. To place two grids in the same frame, verify
@@ -236,7 +233,6 @@ supported GeoJSON polygons. Import the following operations from
    the whole owner disappears. Apply the same decision to affected rows
    and targets before linkage. Never silently repair a polygon.
 
-(lazy-rasters-derived-from-polygons)=
 ### Derive labels from polygons
 
 Specify sampling position, plane, holes, disconnected

@@ -1,4 +1,3 @@
-(contributing-readers-and-converters)=
 # Add a reader for a new format
 
 ```{index} !add a reader, !write a reader, !new format, !contribute a reader, !custom reader
@@ -16,7 +15,6 @@ Check the [reader directory](../readers/index.md) and [open proposals](https://g
 For another version of a supported format, [extend its discovery](readers.md#bind-format-differences-at-discovery).
 For a standalone image or GeoJSON, try [Generic](../readers/generic.md).
 
-(adding-a-new-reader)=
 ## Run an existing reader test
 
 [Set up the checkout](contributing.md#installing-dev-dependencies). From
@@ -37,8 +35,6 @@ is broken. Both move the input before reopening the store.
 | Selectable rasters and a table | [ISS](../readers/iss.md) in `experimental/iss/` | One mask supplies pixels and the ID range for a table. |
 | Multiple versions, counts and points | [Xenium](reader-workflow.md) in `readers/xenium/` | Discovery binds the schema. Points and tables share the original matrix axes. |
 
-(the-specification)=
-(supported-technologies-and-specifications)=
 ## Describe the input and expected result
 
 In the [feature request](https://github.com/scverse/spatialdata-io/issues/new?template=feature_request.yml),
@@ -66,7 +62,6 @@ export. Use `experimental/` in place of `readers/` in the **source package
 and both test trees** below. Keep CLI and guide locations unchanged.
 Use the same implementation and test standards.
 
-(reader-architecture)=
 ## Create the package and matching tests
 
 For a reader like ISS, start with `_fixtures.py` and a failing public
@@ -121,7 +116,6 @@ types and [module docstrings](readers.md#write-module-docstrings).
 Declare direct runtime imports in `pyproject.toml`. Keep optional dependencies
 inside the feature that needs them.
 
-(implement-the-first-working-conversion)=
 ## Split the work between modules
 
 For the mask and table selection, the reader calls discovery and two
@@ -172,7 +166,6 @@ builder imports the public reader. For versioned declarations, multiple
 count sources, transcripts or transforms, see the [module responsibility table](readers.md#implement-one-path-from-layout-to-result).
 Keep vendor meaning local and [reuse the shared decoders](implementation/contracts.md#choose-a-shared-utility).
 
-(updating-the-cli-for-readers-and-converters)=
 ## Connect Python to the command line
 
 Follow the [registration table](readers.md#expose-document-and-verify-the-reader)
@@ -189,10 +182,6 @@ python -m spatialdata_io iss -i field -o cells.zarr \
     --elements cell_labels --elements table
 ```
 
-(what-to-test)=
-(testing-multiple-versions)=
-(testing-auxiliary-functions)=
-(testing-that-the-visualization-and-table-annotations-are-correct)=
 ## Verify the result
 
 - Write one synthetic fixture per supported layout under `tmp_path`.
@@ -205,7 +194,6 @@ python -m spatialdata_io iss -i field -o cells.zarr \
   [registration checks](testing.md#check-reader-registration) and
   [focused checks with coverage](testing.md#verify-a-reader-change).
 
-(wrap-up-checklist)=
 ## Before opening a pull request
 
 - [ ] Link the issue, specification and tested layouts. State limitations and any changes to scientific interpretation.
@@ -213,10 +201,6 @@ python -m spatialdata_io iss -i field -o cells.zarr \
 - [ ] Add [tested docstrings](testing.md#test-public-api-examples), a [reader guide](readers.md#write-a-reader-guide), API and navigation entries, and a changelog entry.
 - [ ] Run [repository checks](testing.md#run-the-broader-checks) and [build the docs](contributing.md#building-the-docs-locally). Report which tests and datasets you used.
 
-(adding-tests-small-data-vs-real-data)=
-(download-and-contribute-test-data)=
-(when-small-public-test-datasets-are-available)=
-(the-importance-of-public-data-and-permissive-licenses)=
 ## Share example data
 
 Keep synthetic tests offline. [Register public data](datasets.md#register-a-dataset)
@@ -224,10 +208,6 @@ for independent checks. Record source, licence, producer version and checksums.
 With permission, use the [SpatialData Submissions community](https://zenodo.org/communities/scverse-spatialdata-submissions/)
 to publish a sample.
 
-(folder-structure)=
-(the-download-py-script)=
-(the-to-zarr-py-script)=
-(when-only-real-large-public-data-is-available)=
 ### Large public datasets
 
 Prefer a representative subset or an opt-in fixture. See
@@ -240,10 +220,6 @@ The project needs a maintainable public example. If a launch is imminent,
 [contact the maintainers privately](https://scverse.zulipchat.com/#narrow/channel/443514-spatialdata-dev)
 to arrange review. Keep private data and credentials out of issues and commits.
 
-(adding-a-new-converter)=
-(add-a-converter)=
-(bug-tracking)=
-(report-a-reader-bug)=
 ## Related contributions
 
 [Add a converter](readers.md#add-a-converter) or [report a reader bug](contributing.md#report-a-reader-bug).

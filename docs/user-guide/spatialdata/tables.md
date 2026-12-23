@@ -104,7 +104,6 @@ dtype that preserves all values exactly. A warning identifies affected inputs
 and dtype changes. Processed expression keeps its scientific meaning even
 when its values are signed or fractional.
 
-(persistence-ownership-and-numerical-limits)=
 ## Saving a table
 
 ```{important}
