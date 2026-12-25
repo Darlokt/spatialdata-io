@@ -107,6 +107,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   units and fit errors. CytAssist interpolation
   now survives a Zarr round trip in `elements["cytassist_image"]["interpolation"]`.
 
+- **CODEX (breaking).** Standalone CIM scans now use `akoya_qptiff()`
+  or `akoya-qptiff`. CODEX requires a Processor association and accepts
+  explicitly selected Fusion references alongside cells. Pair a scan with
+  a table using `fullres_image_file` and `cell_table_file`. Registration
+  remains explicit. [QPTIFF references](docs/readers/codex.md#qptiff-references)
+
 - **Akoya QPTIFF (breaking).** The scan reader is now `akoya_qptiff()`
   and the command is `akoya-qptiff`. These replace `phenocycler()` and
   `phenocycler`. Use `sdata.attrs["spatialdata_io"]["elements"][key]`

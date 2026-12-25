@@ -80,16 +80,16 @@ paths to the input root. Keep the sources available until writing finishes.
 A product keeps its source's key when selected alone. A numbered table and
 an anonymous reference therefore use `reg001_table` and `fullres_image`.
 Circles follow the table's naming and masks follow the image's naming.
-For unnumbered CIM scans see [scan selection](#instrument-manager-scans).
+For unnumbered scans see [QPTIFF references](#qptiff-references).
 
 `sdata.attrs["akoya"]["regions"]` records each associated region. Its
 `products` entries give the emitted `key` and `source_region` selector.
-The regional `source_region` preserves the literal cell region. CIM metadata
+The regional `source_region` preserves the literal cell region. QPTIFF metadata
 retains the complete `scan_stem`, measured spacing and stage coordinates
-when available. Channel summaries describe emitted marker sets and CIM
+when available. Channel summaries describe emitted marker sets and QPTIFF
 images.
 
-Each CIM region records the QPI XML `description_version` when all measured
+Each QPTIFF region records the QPI XML `description_version` when all measured
 pages agree. If declarations differ, `page_versions` follows measurement
 order and uses `None` for a missing declaration. The optional
 `sdata.attrs["akoya"]["experiment_version"]` comes from `experiment.json`.
@@ -175,31 +175,72 @@ follow source planes through axis reordering. Otherwise the reader generates
 cycle/channel names. Original tile-local Nolan segmentations require prior
 conversion to regional coordinates. Raw acquisition tiles are unsupported.
 
-### Instrument Manager scans
+### QPTIFF references
+
+Use [Akoya QPTIFF](akoya_qptiff.md) for a standalone scan. Use CODEX to
+associate a scan with Processor measurements. Association preserves the
+source identities. To align their coordinates, supply a measured
+[registration](#calibration-and-registration).
 
 ```text
-scans/
-├── Sample A_Scan1.qptiff
-├── Sample A_Scan1.er.qptiff
-└── Sample A_Scan2.qptiff
+run/
+├── Sample_reg001.qptiff
+├── Sample_reg001.er.qptiff
+└── Sample_reg001_compensated.csv
 ```
 
-Each ordinary and extended pair represents one CODEX Instrument Manager
-(CIM) acquisition. Directory reads prefer extended range. An explicit
-`fullres_image_file` can select the ordinary variant. Use complete stems
-such as `Sample A_Scan2` for unnumbered scan selectors. A single unnumbered
-scan uses the flat product keys. If a flat TIFF is also present, select
-one of them with `regions` or `fullres_image_file` to avoid a key collision.
-Multiple unnumbered scans receive
-`scan_001_`, `scan_002_` and subsequent prefixes in lexical order before
-subsetting, including when overriding a file within that inventory.
-Direct files and external overrides form one-file inventories. Numbered
-scans such as `Sample_reg002.qptiff` use `reg002` independently of those
-ranks. For other QPI generations see [Akoya QPTIFF](akoya_qptiff.md).
+For CODEX Instrument Manager (CIM) scans, directory discovery prefers the
+extended encoding. With the layout above, `codex("run")` returns
+`reg001_fullres_image`, `reg001_table` and `reg001_cell_circles`.
+Choose `fullres_image_file` to select a specific encoding. A direct CIM
+input requires its companion via `cell_table_file`.
 
-The supported layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
-CIM scans and experiment files declaring `version` values `1.5.0.38` and
-`1.7.0.6`. The files and their fields identify the layout.
+To read a CIM image or its mask without cells, point CODEX at the
+directory. It needs one compatible Processor region. A matching numbered
+table name, a matching regional marker set or the scan's location under
+`stitched/regNNN/` supplies that evidence. Marker filenames must declare
+positive cycle and channel numbers and a nonblank marker name. If a
+marker set competes for the image key, choose the scan with
+`fullres_image_file`.
+
+The reader leaves unselected CSV and FCS files closed. A scan name,
+mask, panel or anonymous `cells.csv` alone cannot establish ownership.
+With cells selected, a valid flat export can supply the association.
+
+For **PhenoCycler-Fusion**, always select the scan with
+`fullres_image_file` alongside cells. For example, pair an unnumbered
+reference with a numbered table using either command below.
+
+```python
+from spatialdata_io import codex
+
+sdata = codex(
+    "run",
+    cell_table_file="reg007_compensated.csv",
+    fullres_image_file="Slide_Scan1.qptiff",
+)
+```
+
+```bash
+python -m spatialdata_io codex -i run -o fusion.zarr \
+    --cell-table-file reg007_compensated.csv --fullres-image-file Slide_Scan1.qptiff
+```
+
+For this single scan the image key is `fullres_image`. Use `Slide_Scan1`
+as the reference selector for masks. The table retains `reg007_table` and
+its rows must identify region 7. Both direct table input with an image
+override and the two directory overrides select the same pair.
+
+Multiple unnumbered scans receive `scan_001_`, `scan_002_` and subsequent
+prefixes in lexical stem order before subsetting. An override within that
+inventory keeps its rank. Direct files and external overrides form
+one-file inventories. Numbered scans keep their `regNNN_` prefixes. If
+a flat image and a single unnumbered scan would share an output key,
+select one reference.
+
+The tested layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
+CIM, Fusion 1 and 2 references, and experiments declaring `version` values
+`1.5.0.38` and `1.7.0.6`. The files and their fields identify the layout.
 
 ## Selecting elements
 
@@ -214,7 +255,7 @@ The reader uses lexical region order unless you provide `regions`.
 
 | Request | Required inputs |
 | --- | --- |
-| `fullres_image` | Selected intensity acquisition only |
+| `fullres_image` | Selected reference, subject to the [QPTIFF association rules](#qptiff-references) |
 | `cell_circles` | Cell identity, region and XY fields in a valid cell schema |
 | `table`, `cell_circles` | Full cell measurements |
 | `cell_labels` | One supplied mask per mapped reference and its grid metadata |
@@ -290,7 +331,7 @@ slide identity or stage positions prevent shared placement of related scans.
 A single calibrated cell population uses `global`. Unregistered images use
 `image_pixels`, or `image_um` with verified spacing. A lone calibrated image
 uses `global`. Independent acquisitions have region-qualified frames.
-CIM scans share a slide frame only with matching slide identity, physical
+QPTIFF scans share a slide frame only with matching slide identity, physical
 spacing information and stage positions.
 
 For homogeneous XY column vectors, let S scale native cell pixels to
@@ -306,13 +347,14 @@ and matching dimensions alone cannot establish cell registration.
 - Use either `compensation` or `cell_table_file`. A requested signal must
   exist in every selected table region. Without a signal choice both
   variants are eligible. For a CSV/FCS pair with the same directory and
-  stem, the reader uses CSV and reports any errors in it. Other competing
-  exports require an explicit choice.
+  case-insensitive stem, the reader uses CSV and reports any errors in it.
+  Duplicate encodings fail. Other competing exports require an explicit choice.
 - An anonymous counterpart needs one unambiguous owner. With several possible
   owners select one region and give an explicit file override. Conflicting
   numbered claims always fail. Use an explicit table companion for a direct
-  unnumbered CIM scan with a numeric FCS region. Conflicting sample prefixes
-  or segmentation runs require a narrower root or explicit association.
+  unnumbered CIM scan with a numeric FCS region. Implicit associations
+  require matching sample prefixes where both are present. Conflicting
+  prefixes or segmentation runs require a narrower root or explicit choice.
 - The named fields `cell_id`, `region`, `x`, `y` and at least one complete
   `cyc<digits>_ch<digits>` feature are required, in any order. Additional
   fields such as `cyc001_ch002_note` are annotations. Duplicate names fail.
@@ -339,7 +381,7 @@ and matching dimensions alone cannot establish cell registration.
 - TIFF pixels use stored order. Mask association requires absent or top-left
   orientation on the reference and mask. When same-sized series have
   conflicting orientation and the selected pages cannot be distinguished,
-  supply a single-series export. TIFF overrides are unavailable for CIM.
+  supply a single-series export. `data_axes` and `tiff_series` are unavailable for QPTIFF references.
 
 ## Performance and memory
 

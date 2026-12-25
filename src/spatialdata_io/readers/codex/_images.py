@@ -1,7 +1,9 @@
 """Read flat TIFF stacks, Processor marker planes, and Uploader montages.
 
-For each source the reader selects the full-resolution level of the only
-series or the caller's ``tiff_series``. All outputs are lazy ``c, y, x``.
+For these TIFFs the reader selects the full-resolution level of the only
+series or the caller's ``tiff_series``. QPTIFF references arrive with
+their measured pages selected by the shared Akoya reader. All images
+are lazy ``c, y, x`` arrays.
 
 Flat TIFF, OME-TIFF, BigTIFF or BTF stacks use file-declared axes or an
 explicit ``data_axes`` override. Interleaved samples become channels, and
@@ -38,6 +40,8 @@ References
 ----------
 - `Akoya, CODEX Processor outputs
   <https://help.codex.bio/codex/processor/technical-notes/expected-output>`_
+- `Nolan Lab, montage construction and reduction
+  <https://github.com/nolanlab/CODEX/blob/529ea4a2ebc796c7a51698f8f695ad2365021f4b/src/main/java/org/nolanlab/codex/upload/driffta/MakeMontage.java#L38-L156>`_
 - `Open Microscopy Environment, OME-TIFF specification
   <https://docs.openmicroscopy.org/ome-model/6.3.1/ome-tiff/specification.html>`_
 """
@@ -46,6 +50,7 @@ from __future__ import annotations
 
 import codecs
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dask.array as da
@@ -118,13 +123,13 @@ class MarkerSet:
 
 @dataclass(frozen=True, slots=True)
 class Montage:
-    """ImageJ axes and complete source-plane names, if available."""
+    """ImageJ axes with embedded plane labels, a fallback file or generated names."""
 
     level: TiffLevelSelection
     axes: tuple[str, ...]
     cycles: int
     channels: int
-    labels: tuple[str, ...] | None
+    labels: tuple[str, ...] | ArtifactFile | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,17 +258,19 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
     return TiffImage(source, (grid["y"], grid["x"]), None if x is None or y is None else (x, y), data_axes)
 
 
-def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Array, list[str]]:
+def _read_montage(source: Montage) -> tuple[da.Array, list[str]]:
     """Move source-plane names with pixels and generate missing names in output order."""
     raster = read_tiff(source.level, identity=_IMAGE_CONTEXT)
     stack = normalize_raster_axes(raster.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c"))
     cycles, channels = source.cycles, source.channels
     count = cycles * channels
 
-    names = list(source.labels or ())
-    if not names and sidecar is not None:
-        with reading(_CHANNEL_CONTEXT, sidecar):
-            names = _montage_names(sidecar, count)
+    if isinstance(source.labels, Path):
+        with reading(_CHANNEL_CONTEXT, source.labels):
+            names = _montage_names(source.labels, count)
+    else:
+        names = list(source.labels or ())
+
     axes = source.axes
     if not names:
         names = [f"cyc{cycle + 1:03d}_ch{channel + 1:03d}" for cycle in range(cycles) for channel in range(channels)]
@@ -272,9 +279,7 @@ def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Arr
     return da.reshape(stack, (count, *stack.shape[2:])), make_index_unique(pd.Index(names)).tolist()
 
 
-def read_image(
-    image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions, *, sidecar: ArtifactFile | None = None
-) -> DataArray | DataTree:
+def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions) -> DataArray | DataTree:
     """Build a lazy CYX image with channel labels in the order of the output planes."""
     if isinstance(image, QpiScan):
         return read_scan(
@@ -284,7 +289,7 @@ def read_image(
     source = image.source
     names: list[str] | None
     if isinstance(source, Montage):
-        pixels, names = _read_montage(source, sidecar)
+        pixels, names = _read_montage(source)
     elif isinstance(source, MarkerSet):
         planes = []
         for level, _ in source.planes:

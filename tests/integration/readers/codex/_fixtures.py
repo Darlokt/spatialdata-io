@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import tifffile
 
+from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
+
+
+write_cim = partial(write_qptiff, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
 
 
 def experiment_metadata(version: str = "1.7.0.6", resolution_nm: float = 500) -> dict[str, str | int | float]:

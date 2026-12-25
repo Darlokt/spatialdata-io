@@ -21,7 +21,7 @@ If your format is missing, [propose or write a reader](../development/add-reader
 | --- | --- | --- |
 | [Akoya QPTIFF](akoya_qptiff.md) | Standalone `.qptiff`, `.er.qptiff` or inForm QPI component TIFF (PerkinElmer, Akoya, Quanterix) | PhenoCycler-Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager (CIM), Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |
 | [Atera](atera.md) | 10x Genomics native ROI with `experiment.spatial` | Atera output format 1.2 |
-| [CODEX](codex.md) | Akoya Processor CSV or FCS cell tables, marker TIFFs, CIM `.qptiff` references or Nolan Uploader montages | Regional exports, `reg001_montage.tif` and `channelNames.txt`. Calibration JSON 1.5.0.38 and 1.7.0.6 |
+| [CODEX](codex.md) | Akoya Processor CSV or FCS cell tables, marker TIFFs, CIM or explicit Fusion `.qptiff` references or Nolan Uploader montages | Regional exports, `reg001_montage.tif` and `channelNames.txt`. Calibration JSON 1.5.0.38 and 1.7.0.6 |
 | [CosMx](cosmx.md) | NanoString or Bruker `_metadata_file.csv` and `_exprMat_file.csv` | 2021 SMI and AtoMx flat files. Check [registration limits](cosmx.md#coordinates-and-transformations) for images. |
 | [Curio Seeker](curio.md) | Curio or Takara Bio `_anndata.h5ad` with optional analysis reports | Unversioned Primary Analysis Pipeline export |
 | [DBiT-seq](dbit.md) | Prepared H5AD and `barcode_list.txt`, or tissue image | Single acquisition, unversioned |
@@ -49,8 +49,8 @@ If your format is missing, [propose or write a reader](../development/add-reader
   use [Xenium](xenium.md). Use [Atera](atera.md) for the native ROI.
 - **Akoya** — Use [Akoya QPTIFF](akoya_qptiff.md) for a standalone scan
   (including CIM), paired encodings or a tagged inForm component TIFF.
-  Choose [CODEX](codex.md) for Processor measurements, a CIM reference
-  alongside a cell table, regional marker planes or a Nolan montage.
+  Choose [CODEX](codex.md) for Processor measurements, regional marker
+  planes, Nolan montages or [CIM and Fusion references](codex.md#qptiff-references).
 
 ## Individual image and shape files
 

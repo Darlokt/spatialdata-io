@@ -17,7 +17,9 @@ from xarray import DataArray
 
 from spatialdata_io import akoya_qptiff, codex
 from spatialdata_io._cli import cli
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object, json_records
+from tests.integration.readers.codex._fixtures import write_csv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
     from numpy.typing import NDArray
+    from spatialdata import SpatialData
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +42,43 @@ class _PublicScan:
     stage_position_cm: tuple[float, float]
     window_origin: tuple[int, int]
     reagent: tuple[int, dict[str, str | int | float]] | None = None
+
+    @property
+    def pixel_um(self) -> float:
+        numerator, denominator = self.pixels_per_cm
+        return 10000 * denominator / numerator
+
+    @property
+    def stage_um(self) -> tuple[float, float]:
+        x, y = self.stage_position_cm
+        return x * 10000, y * 10000
+
+    def check_image(self, data: SpatialData, frame: str, expected: NDArray[np.generic]) -> list[str]:
+        """Check native pixels and placement against the scan's TIFF pages and tags."""
+        assert list(data.images) == ["fullres_image"]
+        image = data.images["fullres_image"]
+        assert isinstance(image, DataArray)
+        assert isinstance(image.data, da.Array)
+        assert image.dims == ("c", "y", "x")
+        assert image.shape == self.shape
+        assert image.dtype == np.uint8
+        names = get_channel_names(image)
+        assert tuple(names[: len(self.first_channels)]) == self.first_channels
+        assert len(set(names)) == self.shape[0]
+
+        stage_x, stage_y = self.stage_um
+        transform = get_transformation(image, to_coordinate_system=frame)
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(
+            transform.to_affine_matrix(("x", "y"), ("x", "y")),
+            [[self.pixel_um, 0, stage_x], [0, self.pixel_um, stage_y], [0, 0, 1]],
+        )
+
+        # A full RGB page would occupy about 2.5 GB.
+        y, x = self.window_origin
+        crop = image.data[:, y : y + 8, x : x + 8].compute(scheduler="synchronous")
+        np.testing.assert_array_equal(crop, expected, strict=True)
+        return names
 
 
 class TestAkoyaQptiffPublicScans:
@@ -126,31 +166,28 @@ class TestAkoyaQptiffPublicScans:
         ],
         ids=["fusion1", "fusion2-opal", "cim", "brightfield"],
     )
-    def test_reads_baseline_channels(
-        self, require_test_dataset: Callable[[str], Path], dataset: str, scan: _PublicScan
+    @pytest.mark.codex
+    def test_public_scan(
+        self, tmp_path: Path, require_test_dataset: Callable[[str], Path], dataset: str, scan: _PublicScan
     ) -> None:
-        source = require_test_dataset(dataset) / scan.filename
+        source = require_test_dataset(dataset).absolute() / scan.filename
+        # Decode an interior tile from each measured IFD once, independently of both readers.
+        expected, expected_channels = _reference_window(source, *scan.window_origin)
+
         sdata = akoya_qptiff(source, scale_factors=(), chunks=(1, 512, 512))
-        element = "fullres_image"
-        assert list(sdata.images) == [element]
-        image = sdata.images[element]
-        assert isinstance(image, DataArray)
-        assert isinstance(image.data, da.Array)
-        assert image.dims == ("c", "y", "x")
-        assert image.shape == scan.shape
-        assert image.dtype == np.uint8
-        names = get_channel_names(image)
-        assert tuple(names[: len(scan.first_channels)]) == scan.first_channels
-        assert len(set(names)) == scan.shape[0]
+        names = scan.check_image(sdata, "global", expected)
         provenance = json_object(sdata.attrs, "spatialdata_io")
         assert provenance["reader"] == "akoya_qptiff"
         assert "format_version" not in provenance
-        product = json_object(provenance, "elements", element)
+        product = json_object(provenance, "elements", "fullres_image")
         metadata = json_object(product, "source")
         grid = json_object(provenance, "acquisitions", "region_001")
         assert json_object(grid, "source")["scan_stem"] == scan.region
         assert metadata["generation"] == scan.generation
         assert metadata["description_version"] == scan.version
+        assert grid["spacing_xy_um"] == pytest.approx([scan.pixel_um, scan.pixel_um])
+        assert json_object(grid, "source")["stage_position_um"] == pytest.approx(scan.stage_um)
+
         channels = json_records(product.get("channels", []))
         if scan.reagent is not None:
             position, reagent = scan.reagent
@@ -160,22 +197,6 @@ class TestAkoyaQptiffPublicScans:
             if scan.generation == "fusion1":
                 assert channel["clone"] == "x"
 
-        numerator, denominator = scan.pixels_per_cm
-        pixel_um = 10000 * denominator / numerator
-        stage_x, stage_y = (position * 10000 for position in scan.stage_position_cm)
-        assert grid["spacing_xy_um"] == pytest.approx([pixel_um, pixel_um])
-        assert json_object(grid, "source")["stage_position_um"] == pytest.approx([stage_x, stage_y])
-        transform = get_transformation(image, to_coordinate_system="global")
-        assert isinstance(transform, BaseTransformation)
-        np.testing.assert_allclose(
-            transform.to_affine_matrix(("x", "y"), ("x", "y")),
-            [[pixel_um, 0, stage_x], [0, pixel_um, stage_y], [0, 0, 1]],
-        )
-
-        # Sample an 8x8 window at an interior tile boundary of every measured
-        # band. Reading a full RGB page here would materialize about 2.5 GB.
-        y, x = scan.window_origin
-        expected, expected_channels = _reference_window(source, y, x)
         if channels:
             assert [channel["name"] for channel in channels] == names
             assert [
@@ -185,45 +206,30 @@ class TestAkoyaQptiffPublicScans:
         else:
             assert names == ["r", "g", "b"]
             assert all(marker is None and band is None for _, marker, band in expected_channels)
-        np.testing.assert_array_equal(image.data[:, y : y + 8, x : x + 8].compute(scheduler="synchronous"), expected)
 
-    @pytest.mark.codex
-    def test_cim_public_readers_agree(self, require_test_dataset: Callable[[str], Path]) -> None:
-        source = require_test_dataset("phenocycler_cim_tonsil") / "Arlene_Tonsil_9x9.qptiff"
-        pheno = akoya_qptiff(source, scale_factors=(), chunks=(1, 512, 512))
-        codex_data = codex(source, scale_factors=(), chunks=(1, 512, 512))
-        provenance = json_object(codex_data.attrs, "spatialdata_io")
+        # The synthetic cells exercise association only. They have no measured registration to this slide.
+        table = tmp_path / "cells.csv"
+        write_csv(table)
+        if scan.generation == "qpi_other":
+            with pytest.raises(ReaderFormatError, match="CIM or Fusion"):
+                codex(table, fullres_image_file=source)
+            return
+
+        run = codex(table, fullres_image_file=source, scale_factors=(), chunks=(1, 512, 512))
+        provenance = json_object(run.attrs, "spatialdata_io")
         assert provenance["reader"] == "codex"
         assert "format_version" not in provenance
-        region = "Arlene_Tonsil_9x9"
-        cim = json_object(codex_data.attrs, "akoya", "regions", region)
-        assert cim["description_version"] == "3"
-        record = json_object(pheno.attrs, "spatialdata_io")
-        product = json_object(record, "elements", "fullres_image")
-        grid = json_object(record, "acquisitions", "region_001")
-        for field in ("description_version", "generation"):
-            assert cim[field] == json_object(product, "source")[field]
-        assert cim["stage_position_um"] == json_object(grid, "source")["stage_position_um"]
-        assert cim["pixel_size_um"] == grid["spacing_xy_um"]
-        for page, channel in zip(json_records(cim["channels"]), json_records(product["channels"]), strict=True):
-            assert page["name"] == channel["name"]
-            assert page["page_index"] == json_object(channel, "source")["page_index"]
-        element = "fullres_image"
-        assert list(codex_data.images) == [element]
-        pheno_image = pheno.images["fullres_image"]
-        codex_image = codex_data.images[element]
-        assert isinstance(pheno_image, DataArray)
-        assert isinstance(codex_image, DataArray)
-        assert codex_image.dims == pheno_image.dims
-        assert codex_image.shape == pheno_image.shape
-        assert codex_image.dtype == pheno_image.dtype
-        assert get_channel_names(codex_image) == get_channel_names(pheno_image)
-        assert get_transformation(codex_image, get_all=True) == get_transformation(pheno_image, get_all=True)
-        selection = np.s_[:, 4608:4616, 6144:6152]
-        np.testing.assert_array_equal(
-            codex_image.data[selection].compute(scheduler="synchronous"),
-            pheno_image.data[selection].compute(scheduler="synchronous"),
-        )
+        region = json_object(run.attrs, "akoya", "regions", scan.region)
+        assert region["generation"] == scan.generation
+        assert region["description_version"] == scan.version
+        assert region["stage_position_um"] == pytest.approx(scan.stage_um)
+        assert region["pixel_size_um"] == pytest.approx([scan.pixel_um, scan.pixel_um])
+        pages = json_records(region["channels"])
+        assert [page["name"] for page in pages] == names
+        assert [page["page_index"] for page in pages] == [index for index, _, _ in expected_channels]
+
+        assert set(run.coordinate_systems) == {"image_um", "table_pixels"}
+        assert scan.check_image(run, "image_um", expected) == names
 
 
 def _reference_window(

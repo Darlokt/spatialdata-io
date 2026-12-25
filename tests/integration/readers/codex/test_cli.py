@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,13 +13,13 @@ from spatialdata import read_zarr
 from spatialdata.models import get_channel_names, get_table_keys
 from spatialdata.transformations import Affine
 
-from spatialdata_io import akoya_qptiff
+from spatialdata_io import __main__, akoya_qptiff
 from spatialdata_io._cli import cli
 from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, json_records
 from tests.integration._coordinates import check_grid
-from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
 from tests.integration.readers.codex._fixtures import (
+    write_cim,
     write_csv,
     write_processor_markers,
     write_processor_table,
@@ -37,17 +38,8 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
     root = tmp_path / "run"
     root.mkdir()
     monkeypatch.chdir(tmp_path)
-    software = "CODEX Instrument Manager"
-    high = write_qptiff(
-        root / "Sample_reg001.er.qptiff", software=software, scan_profile=CIM_PROFILE, stage_position=(1.25, 2.5)
-    )
-    write_qptiff(
-        root / "Sample_reg001.qptiff",
-        software=software,
-        scan_profile=CIM_PROFILE,
-        stage_position=(1.25, 2.5),
-        dtype="uint8",
-    )
+    high = write_cim(root / "Sample_reg001.er.qptiff", stage_position=(1.25, 2.5))
+    write_cim(root / "Sample_reg001.qptiff", stage_position=(1.25, 2.5), dtype="uint8")
     write_csv(root / "Sample_reg001_compensated.csv")
     (root / "Sample_reg001-channels.csv").write_text("Marker\nDAPI\nCD3\n")
     scan = akoya_qptiff(root)
@@ -64,7 +56,9 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
         assert run.shapes["reg001_cell_circles"].index.tolist() == [7, 2, 11]
         product = json_object(scan.attrs, "spatialdata_io", "elements", "fullres_image")
         region = json_object(run.attrs, "akoya", "regions", "reg001")
-        assert json_object(product, "source")["acquisition_software"] == region["software"] == software
+        assert (
+            json_object(product, "source")["acquisition_software"] == region["software"] == "CODEX Instrument Manager"
+        )
         channels = json_records(product["channels"])
         assert [ch["marker"] for ch in channels] == [ch["biomarker"] for ch in json_records(region["channels"])]
         assert [json_object(ch, "source")["page_index"] for ch in channels] == [0, 3]
@@ -238,3 +232,35 @@ def test_blank_override_fails_before_discovery(tmp_path: Path, runner: CliRunner
     assert result.exit_code == 1
     assert "paths must be nonblank" in str(result.exception)
     assert not output.exists()
+
+
+def test_cim_routing_uses_staged_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Change only the table name to establish ownership and then select the malformed table."""
+    root = tmp_path / "run"
+    root.mkdir()
+    write_cim(root / "Sample_reg001.qptiff")
+    store = tmp_path / "result.zarr"
+
+    def convert(*options: str, exit_code: int) -> str:
+        monkeypatch.setattr(sys, "argv", ["spatialdata_io", "codex", "-i", str(root), "-o", str(store), *options])
+        with pytest.raises(SystemExit) as caught:
+            __main__.main()
+        assert caught.value.code == exit_code
+        return capsys.readouterr().err
+
+    table = root / "report.csv"
+    table.write_text("broken")
+    assert "akoya_qptiff" in convert("--elements", "fullres_image", exit_code=1)
+    assert not store.exists()
+
+    table = table.rename(root / "Sample_reg001_compensated.csv")
+    assert table.name in convert(exit_code=1)
+    assert not store.exists()
+
+    convert("--elements", "fullres_image", exit_code=0)
+    root.rename(tmp_path / "offline")
+    stored = read_zarr(store)
+    assert list(stored.images) == ["reg001_fullres_image"]
+    assert not stored.tables

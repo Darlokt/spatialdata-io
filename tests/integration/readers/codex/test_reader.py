@@ -23,10 +23,11 @@ from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, numeric_array
 from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
-from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
+from tests.integration.readers.akoya_qptiff._fixtures import write_qptiff
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     experiment_metadata,
+    write_cim,
     write_csv,
     write_fcs,
     write_image,
@@ -144,6 +145,11 @@ class TestCodex:
         assert selected[1, 0] == precise
         assert overridden.dtype == np.dtype(np.float32)
         assert overridden[1, 0] == np.float32(3.25)
+
+        # A malformed preferred export must not silently switch to the lower-precision FCS.
+        csv.write_text("invalid\n")
+        with pytest.raises(ReaderFormatError, match="cell_id"):
+            codex(tmp_path)
 
 
 class TestCodexPathPolicy:
@@ -378,10 +384,11 @@ class TestCodexNativeLayouts:
 
     def test_cim_scan_uses_its_own_calibration(self, tmp_path: Path) -> None:
         path = tmp_path / "example_reg002.qptiff"
-        pixels = write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        pixels = write_cim(path)
+        (tmp_path / "example_reg002_compensated.csv").write_text("unused")
         tasks: list[str] = []
         with Callback(pretask=lambda key, *_: tasks.append(str(key))):
-            result = codex(path, scale_factors=())
+            result = codex(tmp_path, elements=("fullres_image",), scale_factors=())
         assert tasks == []
         assert list(result.images) == ["reg002_fullres_image"]
         assert not result.tables
@@ -407,7 +414,7 @@ class TestCodexNativeLayouts:
         assert list(selected.tables) == ["table"]
 
     def test_flat_table_with_cim_reference(self, tmp_path: Path) -> None:
-        write_qptiff(tmp_path / "Sample_reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_cim(tmp_path / "Sample_reg001.qptiff")
         report = tmp_path / "report.csv"
         write_csv(report)
         discovered = codex(tmp_path)
@@ -433,8 +440,9 @@ class TestCodexNativeLayouts:
         standard = tmp_path / "example_reg002.qptiff"
         extended = tmp_path / "example_reg002.er.qptiff"
         # A stale companion must be irrelevant to the extended-range read.
+        write_csv(tmp_path / "example_reg002_compensated.csv", cell_frame().assign(region=2))
         standard.mkdir()
-        pixels = write_qptiff(extended, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        pixels = write_cim(extended)
         result = codex(tmp_path)
         image = result.images["reg002_fullres_image"]
         assert isinstance(image, DataArray)
@@ -442,17 +450,19 @@ class TestCodexNativeLayouts:
         np.testing.assert_array_equal(image.data.compute(), pixels)
 
         standard.rmdir()
-        ordinary = write_qptiff(
-            standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8", shape=(16, 32)
-        )
-        for selected in (codex(standard), codex(tmp_path, fullres_image_file=standard.name)):
+        ordinary = write_cim(standard, dtype="uint8", shape=(16, 32))
+        for selected in (
+            codex(standard, cell_table_file="example_reg002_compensated.csv"),
+            codex(tmp_path, fullres_image_file=standard.name),
+        ):
             image = selected.images["reg002_fullres_image"]
             assert isinstance(image, DataArray)
             assert image.dtype == np.dtype(np.uint8)
             np.testing.assert_array_equal(image.data.compute(), ordinary)
 
     def test_cim_region_selection_defers_path_validation(self, tmp_path: Path) -> None:
-        write_qptiff(tmp_path / "reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_cim(tmp_path / "reg001.qptiff")
+        write_processor_table(tmp_path, 1)
         (tmp_path / "reg002.qptiff").symlink_to(tmp_path / "missing")
 
         assert list(codex(tmp_path, regions=["reg001"]).images) == ["reg001_fullres_image"]
@@ -460,26 +470,66 @@ class TestCodexNativeLayouts:
             codex(tmp_path, regions=["reg002"])
         assert caught.value.filename == str(tmp_path / "reg002.qptiff")
 
-    def test_codex_restricts_qptiff_to_cim(self, tmp_path: Path) -> None:
-        path = tmp_path / "fusion.qptiff"
+    @pytest.mark.parametrize("software", ["Fusion 1.0.5", "Fusion 2.3.1"])
+    def test_fusion_requires_an_explicit_reference_and_cells(self, tmp_path: Path, software: str) -> None:
+        path = tmp_path / "Slide_Scan1.qptiff"
+        pixels = write_qptiff(path, software=software)
+        table = tmp_path / "reg007_compensated.csv"
+        write_csv(table, cell_frame().assign(region="007"))
+
+        with pytest.raises(ReaderFormatError, match="fullres_image_file"):
+            codex(path, cell_table_file=table)
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(tmp_path, elements=("fullres_image",), fullres_image_file=path.name)
+
+        independent = codex(table, fullres_image_file=path.name)
+        assert independent.tables["reg007_table"].uns["spatialdata_io_source_region"] == "007"
+        assert set(independent.coordinate_systems) == {"image_um", "table_pixels"}
+        np.testing.assert_array_equal(independent.images["fullres_image"].values, pixels, strict=True)
+
+        affine = Affine(np.array([[2.0, 0, 3], [0, 3, 1], [0, 0, 1]]), input_axes=("x", "y"), output_axes=("x", "y"))
+        paired = codex(
+            tmp_path,
+            elements=("fullres_image", "cell_circles"),
+            cell_table_file=table.name,
+            fullres_image_file=path.name,
+            image_to_table=affine,
+        )
+        assert list(paired.shapes) == ["reg007_cell_circles"]
+        assert not paired.tables
+        for data in before_and_after(paired, tmp_path / "aligned.zarr"):
+            check_grid(data.images["fullres_image"], "table_pixels", first=(4, 2.5), spacing=(2, 3))
+
+    def test_implicit_fusion_reference_is_rejected(self, tmp_path: Path) -> None:
+        path = tmp_path / "Sample_reg001.qptiff"
         write_qptiff(path)
-        with pytest.raises(ReaderFormatError, match="a CODEX Instrument Manager scan"):
-            codex(path)
+        write_csv(tmp_path / "reg001_compensated.csv")
+        with pytest.raises(ReaderFormatError, match="fullres_image_file"):
+            codex(tmp_path)
+        assert list(codex(tmp_path, fullres_image_file=path.name).images) == ["reg001_fullres_image"]
+
+        write_qptiff(path, software="VectraPolaris 1.0")
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(tmp_path, fullres_image_file=path.name)
 
     def test_native_options_need_matching_artifacts(self, tmp_path: Path) -> None:
         path = tmp_path / "reg002.qptiff"
-        write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_cim(path)
         affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
-        with pytest.raises(ValueError, match="data_axes and tiff_series cannot be used with a CIM QPTIFF"):
+        with pytest.raises(ValueError, match="data_axes and tiff_series cannot be used with a QPTIFF"):
             codex(path, tiff_series=0)
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(path)
+        image = tmp_path / "image.tif"
+        write_image(image)
         with pytest.raises(ValueError, match="one selected region with both a table and an image"):
-            codex(path, image_to_table=affine)
+            codex(image, image_to_table=affine)
         with pytest.raises(ValueError, match="experiment_file require a CODEX cell table"):
-            codex(path, pixel_size_um=0.5)
+            codex(image, pixel_size_um=0.5)
 
     def test_cim_and_native_cell_table_require_explicit_registration(self, tmp_path: Path) -> None:
         path = tmp_path / "reg001.qptiff"
-        write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_cim(path)
         write_processor_table(tmp_path, 1)
         version = "2031.4.0-beta.2"
         experiment = tmp_path / "experiment.json"
@@ -525,12 +575,15 @@ class TestCodexNativeLayouts:
 def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
     first = "Patient A_Scan1"
     second = "Patient A_Scan2"
-    for stem in (first, "Patient_reg004"):
-        write_qptiff(tmp_path / f"{stem}.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    folder = tmp_path / "stitched" / "reg017"
+    folder.mkdir(parents=True)
+    write_cim(folder / f"{first}.qptiff")
+    write_cim(tmp_path / "Patient_reg004.qptiff")
+    write_processor_table(tmp_path, 4)
     assert set(codex(tmp_path).images) == {"reg004_fullres_image", "fullres_image"}
-    standard = tmp_path / f"{second}.qptiff"
-    write_qptiff(standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8")
-    write_qptiff(tmp_path / f"{second}.er.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    standard = folder / f"{second}.qptiff"
+    write_cim(standard, dtype="uint8")
+    write_cim(folder / f"{second}.er.qptiff")
     tifffile.imwrite(tmp_path / "mask.tif", np.ones((32, 48), np.uint16))
     masks = {second: "mask.tif"}
     result = codex(
@@ -538,7 +591,7 @@ def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
         elements=("fullres_image", "cell_labels"),
         regions=(second,),
         label_files=masks,
-        fullres_image_file=standard.name,
+        fullres_image_file=standard.relative_to(tmp_path),
     )
     assert list(result.images) == ["scan_002_fullres_image"]
     assert result.images["scan_002_fullres_image"].dtype == np.uint8
@@ -547,7 +600,8 @@ def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
     labels = codex(tmp_path, elements=("cell_labels",), label_files=masks)
     assert list(labels.labels) == ["scan_002_cell_labels"]
     assert "channels" not in json_object(labels.attrs, "akoya", "regions", second)
-    assert list(codex(standard).images) == ["fullres_image"]
+    with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+        codex(standard)
     images = codex(tmp_path, regions=(second, first)).images
     assert list(images) == ["scan_002_fullres_image", "scan_001_fullres_image"]
     assert images["scan_002_fullres_image"].dtype == np.uint16
@@ -555,7 +609,7 @@ def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
 
 def test_cim_numeric_population_requires_binding(tmp_path: Path) -> None:
     scan = tmp_path / "Slide_Scan1.qptiff"
-    write_qptiff(scan, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    write_cim(scan)
     write_fcs(tmp_path / "cells.fcs")
     with pytest.raises(ReaderFormatError, match="Slide_Scan1"):
         codex(tmp_path)
@@ -563,6 +617,31 @@ def test_cim_numeric_population_requires_binding(tmp_path: Path) -> None:
     assert not result.tables
     assert result.shapes["cell_circles"].index.tolist() == [7, 2, 11]
     assert json_object(result.attrs, "akoya", "regions", "Slide_Scan1")["source_region"] == "1"
+    directory = codex(tmp_path, cell_table_file="cells.fcs", fullres_image_file=scan.name)
+    assert directory.tables["table"].uns["spatialdata_io_source_region"] == "1"
+
+
+def test_explicit_scan_and_numbered_population(tmp_path: Path) -> None:
+    scan = tmp_path / "Slide_Scan1.qptiff"
+    write_cim(scan)
+    table = tmp_path / "reg012_compensated.csv"
+    write_csv(table, cell_frame().assign(region="012"))
+
+    with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+        codex(tmp_path)
+    for result in (
+        codex(scan, cell_table_file=table.name),
+        codex(table, fullres_image_file=scan.name),
+        codex(tmp_path, cell_table_file=table.name, fullres_image_file=scan.name),
+    ):
+        assert list(result.images) == ["fullres_image"]
+        assert result.tables["reg012_table"].uns["spatialdata_io_source_region"] == "012"
+        assert set(result.coordinate_systems) == {"table_pixels", "image_um"}
+
+    write_csv(table, cell_frame().assign(region="13"))
+    for root in (scan, tmp_path):
+        with pytest.raises(ReaderFormatError, match="reg012"):
+            codex(root, cell_table_file=table, fullres_image_file=scan if root == tmp_path else None)
 
 
 def test_all_available_products(tmp_path: Path) -> None:

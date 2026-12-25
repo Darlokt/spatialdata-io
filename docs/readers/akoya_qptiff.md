@@ -3,8 +3,8 @@
 {func}`spatialdata_io.akoya_qptiff` reads standalone PhenoCycler-Fusion
 and CODEX Instrument Manager (CIM) scans, other quantitative pathology
 images (QPI) and tagged inForm component TIFFs. Use [CODEX](codex.md)
-for Processor cell measurements, including a CIM reference alongside a
-cell table, stitched marker planes or a Nolan montage.
+for Processor cell measurements, including [CIM or Fusion references](codex.md#qptiff-references)
+alongside cells, stitched marker planes or a Nolan montage.
 
 ## Input
 

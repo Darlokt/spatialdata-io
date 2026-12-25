@@ -1,8 +1,10 @@
 """Assemble CODEX regional images, cell positions and expression tables.
 
 A flat export can supply an image, a cell table or both. Named regions may
-supply stitched Processor marker planes, a Nolan Uploader montage or a CIM
-QPI scan. Each image keeps its source channel order and calibration according
+supply stitched Processor marker planes, a Nolan Uploader montage or a
+QPTIFF reference. A CIM scan needs a Processor association. A Fusion
+reference must be explicitly selected alongside a cell population.
+Each image keeps its source channel order and calibration according
 to its layout. An explicit image-to-table transform registers a raster to
 the table's native region pixels.
 
@@ -14,7 +16,7 @@ pixels remain lazy.
 
 Image and mask share one resolved placement. When a table registration
 is supplied its mapping into native table pixels precedes calibration.
-Unregistered OME and CIM rasters keep their own measurement frames.
+Unregistered OME and QPI rasters keep their own measurement frames.
 
 References
 ----------
@@ -33,7 +35,6 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._akoya._images import QpiScan
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
@@ -43,7 +44,8 @@ from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.codex._images import MarkerSet, read_image
-from spatialdata_io.readers.codex._layout import CellRegion, Element, discover_layout, is_region_selector
+from spatialdata_io.readers.codex._inventory import is_region_selector
+from spatialdata_io.readers.codex._layout import CellRegion, Element, ScanReference, discover_layout
 from spatialdata_io.readers.codex._tables import read_population
 from spatialdata_io.readers.codex._transforms import (
     image_placement,
@@ -92,9 +94,11 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Parameters
     ----------
     path
-        Processed directory or a single CSV, FCS, TIFF or CIM QPTIFF. Direct
-        inputs select only that file and explicit companions. Relative file
-        options resolve under the directory or the direct file's parent.
+        Processed directory, CSV, FCS, stitched TIFF or CIM QPTIFF with
+        an explicit cell table. Direct inputs select only that file and
+        explicit companions. Relative paths resolve under the directory
+        or the direct file's parent. Use :func:`spatialdata_io.akoya_qptiff`
+        for a standalone scan.
     elements
         Pass ``"all"`` to discover products per region and include the masks
         supplied through ``label_files``.
@@ -108,7 +112,10 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     cell_table_file
         One CSV or FCS override. Absolute caller paths may be external.
     fullres_image_file
-        One stitched TIFF-family file or specific CIM encoding.
+        One stitched TIFF, CIM encoding or PhenoCycler-Fusion QPTIFF.
+        Fusion requires this option and a selected cell population.
+        Pairing a scan and table preserves their independent frames
+        unless you supply ``image_to_table``.
     label_files
         Integer mask TIFFs keyed by reference selector. Required with
         ``cell_labels``. Masks alone select these keys and read only reference
@@ -147,7 +154,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     SpatialData
         Lazy CYX ``fullres_image`` and YX ``cell_labels``, eager ``cell_circles``
         and a table linked by ``region`` and uint64 ``cell_id``. Numbered products
-        use a ``regNNN_`` prefix. Multiple unnumbered CIM acquisitions use
+        use a ``regNNN_`` prefix. Multiple unnumbered scans use
         ``scan_NNN_`` in lexical inventory order. Labels use the image prefix
         and circles use the table prefix. See ``attrs["akoya"]`` for sources.
 
@@ -171,8 +178,12 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Notes
     -----
     Processor marker planes are ordered by cycle and channel. Uploader
-    montages flatten TCYX in cycle-major order. CIM scans prefer extended
-    range. Keep input rasters available until persisted. CSV uses bounded
+    montages flatten TCYX in cycle-major order. Directory discovery
+    prefers extended CIM scans. Without cells, a CIM image or mask needs
+    a matching regional Processor table name, marker set or numbered
+    folder under ``stitched``. Unselected tables stay closed.
+
+    Keep input rasters available until persisted. CSV uses bounded
     float64 batches and FCS uses native event values. Expression is a CSR
     array in source order. Circles have radius one native pixel. Calibrated
     cell coordinates are also stored in micrometres in ``obsm["spatial"]``.
@@ -396,9 +407,9 @@ def _assemble(
     omitted. Only the native mask dtype is needed to validate table IDs.
     """
     scans = {
-        entry.name: entry.raster.image
+        entry.name: entry.raster.reference.image
         for entry in layout.regions
-        if entry.raster and isinstance(entry.raster.image, QpiScan)
+        if entry.raster and isinstance(entry.raster.reference, ScanReference)
     }
     multiple = len(layout.regions) > 1
     independent_frame = None
@@ -435,13 +446,13 @@ def _assemble(
 
             info.update(_image_metadata(ref))
             if ref.image_key:
-                images[ref.image_key] = read_image(ref.image, placement, options, sidecar=ref.sidecar)
+                images[ref.image_key] = read_image(ref.image, placement, options)
                 products["fullres_image"] = {"key": ref.image_key, "source_region": ref.region}
             if ref.mask:
-                labels[ref.label_key], mask_dtype = read_mask(
-                    ref.mask, placement, options=options, context=SourceIdentity("codex", "segmentation mask")
+                labels[ref.mask.key], mask_dtype = read_mask(
+                    ref.mask.source, placement, options=options, context=SourceIdentity("codex", "segmentation mask")
                 )
-                products["cell_labels"] = {"key": ref.label_key, "source_region": ref.region}
+                products["cell_labels"] = {"key": ref.mask.key, "source_region": ref.region}
 
         if isinstance(entry, CellRegion):
             region, circles, table = read_population(entry, frame=frame, calibration=calibration, mask_dtype=mask_dtype)
@@ -468,10 +479,10 @@ def _assemble(
 
 def _image_metadata(ref: RasterSource) -> dict[str, JsonValue]:
     """Publish acquisition declarations without implying measurements on a grid-only read."""
-    if isinstance(ref.image, QpiScan):
-        scan = ref.image
+    if isinstance(ref.reference, ScanReference):
+        scan = ref.reference.image
         info: dict[str, JsonValue] = {
-            "scan_stem": ref.stem,
+            "scan_stem": ref.reference.name.stem,
             "generation": scan.generation,
             "description_version": scan.description_version,
             "software": scan.software,
@@ -495,11 +506,11 @@ def _image_metadata(ref: RasterSource) -> dict[str, JsonValue]:
                 channels.append(details)
             info["channels"] = channels
         return info
-    if ref.image_key and isinstance(ref.image.source, MarkerSet):
+    if ref.image_key and isinstance(ref.reference.source, MarkerSet):
         return {
             "channels": [
                 {"biomarker": marker, "cycle": cycle, "channel": channel}
-                for _, (cycle, channel, marker) in ref.image.source.planes
+                for _, (cycle, channel, marker) in ref.reference.source.planes
             ]
         }
     return {}

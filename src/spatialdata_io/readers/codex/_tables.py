@@ -1,12 +1,20 @@
 """Link each CODEX cell table to centroid circles or a registered segmentation.
 
-A circle marks the measured ``x, y`` centroid with a display radius of one
-native pixel. Its index is the uint64 cell ID. Calibration maps native
-positions into micrometres without changing the circle coordinates.
+The selected CSV or FCS export supplies one population in source row order.
+The reader keeps its literal region in table metadata and uses the emitted
+target key for the link. It finalizes the owned observation and feature
+frames before attaching the eager cell-by-feature CSR array.
 
-For circles the index provides an independent membership check. For masks
-the caller asserts correspondence. The reader checks the ID range against
-the mask dtype without scanning label pixels.
+A circle marks the measured XY centroid with radius one native pixel.
+Calibration maps native positions into micrometres. The uint64 circle
+index provides an independent membership check. For a registered mask
+the caller asserts correspondence. Only the mask dtype is needed to
+check the cell ID range, so label pixels stay lazy.
+
+References
+----------
+- `Akoya, Processor cell measurements
+  <https://help.codex.bio/codex/processor/technical-notes/fcs-format>`_
 """
 
 from __future__ import annotations
@@ -108,7 +116,7 @@ def read_population(
     if expression is None:
         return cells.region, circles, None
 
-    mask_key = entry.raster.label_key if entry.raster and entry.raster.mask else None
+    mask_key = entry.raster.mask.key if entry.raster and entry.raster.mask else None
     target_ids = None
     if entry.target == "cell_circles" and circles is not None:
         link = source.circle_key

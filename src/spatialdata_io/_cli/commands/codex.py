@@ -1,8 +1,8 @@
 """Write selected CODEX regions to a SpatialData Zarr store.
 
-The command accepts a processed dataset or a CIM scan. An explicit XY affine
-maps image pixels into a selected table's native coordinates. Region order
-and raster options pass through to the public CODEX reader.
+Translate repeated selectors, mask files and XY affines for the Python
+reader. It owns Processor associations and QPTIFF eligibility. Pass
+compression and shape encoding directly to the Zarr writer.
 """
 
 from __future__ import annotations
@@ -73,7 +73,8 @@ if TYPE_CHECKING:
     type=str,
     metavar="PATH",
     default=None,
-    help="TIFF or CIM QPTIFF relative to input. Default: discover.",
+    help="Stitched TIFF, CIM or Fusion QPTIFF relative to input. Fusion requires this option and cells. "
+    "Default: discover TIFF or regional CIM references.",
 )
 @click.option(
     "--label-files",
@@ -134,7 +135,8 @@ if TYPE_CHECKING:
 def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexOptions]) -> None:
     """Read CODEX Processor tables and regional images.
 
-    Use akoya-qptiff for standalone Instrument Manager scans or paired encodings.
+    Use akoya-qptiff for standalone scans or paired encodings. A CIM
+    reference requires cells or a matching Processor region.
     """
     from spatialdata_io.readers.codex import codex  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 

@@ -12,9 +12,9 @@ import tifffile
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
 from spatialdata_io.readers.codex._layout import CellRegion, discover_layout
-from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_qptiff
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
+    write_cim,
     write_csv,
     write_image,
     write_processor_markers,
@@ -24,16 +24,18 @@ from tests.integration.readers.codex._fixtures import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
 
 class TestDiscoverLayout:
     """Reject missing, ambiguous, wrong-kind, and escaping artifacts."""
 
     def test_selected_flat_and_cim_images_cannot_share_a_key(self, tmp_path: Path) -> None:
         write_image(tmp_path / "image.tif")
-        write_qptiff(tmp_path / "scan.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_cim(tmp_path / "scan.qptiff")
         with pytest.raises(ReaderFormatError, match="distinct output keys"):
             discover_layout(tmp_path)
-        assert discover_layout(tmp_path, regions=("scan",)).regions[0].name == "scan"
+        assert discover_layout(tmp_path, regions=("flat",)).regions[0].name == "flat"
 
     def test_scan_cannot_be_its_own_mask(self, tmp_path: Path) -> None:
         scan = tmp_path / "scan.qptiff"
@@ -54,23 +56,6 @@ class TestDiscoverLayout:
         assert region.cell_table.path == (tmp_path / "cells.CSV").resolve()
         assert region.cell_table.kind == "csv"
         assert region.raster is None
-
-    def test_only_complete_panel_suffixes_are_excluded(self, tmp_path: Path) -> None:
-        for name in (
-            "sample.channels.csv",
-            "sample_CHANNELS.CSV",
-            "sample.er.qptiff-Channels.csv",
-            "channels.csv",
-            "channelNames_report.csv",
-            "tilemap.csv",
-            "regionmap.csv",
-        ):
-            (tmp_path / name).touch()
-        table = tmp_path / "mychannels.csv"
-        write_csv(table)
-        (region,) = discover_layout(tmp_path).regions
-        assert isinstance(region, CellRegion)
-        assert region.cell_table.path == table
 
     def test_missing_table(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="no matching regions") as error:
@@ -129,12 +114,22 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="duplicate cycle 11, channel 1"):
             discover_layout(tmp_path)
 
-    @pytest.mark.parametrize("filename", ["reg001_cyc000_cha001_A.tif", "reg001_cyc001_ch000_A.tif"])
-    def test_marker_numbers_must_be_positive(self, tmp_path: Path, filename: str) -> None:
+    @pytest.mark.parametrize(
+        "filename", ["reg001_cyc000_cha001_A.tif", "reg001_cyc001_ch000_A.tif", "reg001_cyc001_ch001_ .tif"]
+    )
+    def test_invalid_marker_cannot_supply_a_plane_or_a_scan_owner(self, tmp_path: Path, filename: str) -> None:
         (tmp_path / filename).touch()
-
         with pytest.raises(ReaderFormatError, match="positive cycle and channel"):
             discover_layout(tmp_path)
+
+        scan = tmp_path / "Sample_reg001.qptiff"
+        write_cim(scan)
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(tmp_path, elements=("fullres_image",), fullres_image_file=scan)
+        (tmp_path / "Sample_reg001_compensated.csv").touch()
+        assert list(codex(tmp_path, elements=("fullres_image",), fullres_image_file=scan).images) == [
+            "reg001_fullres_image"
+        ]
 
     def test_marker_must_match_parent_region(self, tmp_path: Path) -> None:
         region = tmp_path / "stitched" / "reg001"
@@ -223,22 +218,12 @@ class TestDiscoverLayout:
         layout = discover_layout(selected)
         assert isinstance(layout.regions[0], CellRegion)
         table = layout.regions[0].cell_table
-        assert table is not None
         assert table.path == selected
         assert layout.regions[0].raster is None
         with pytest.raises(ValueError, match="cell product"):
             discover_layout(selected, elements=frozenset({"fullres_image"}))
         with pytest.raises(ValueError, match="compensation"):
             discover_layout(selected, compensation="compensated")
-
-    def test_tables_with_different_runs_remain_ambiguous(self, tmp_path: Path) -> None:
-        for run, suffix in [("segm-1", ".csv"), ("segm-2", ".fcs")]:
-            directory = tmp_path / "segm" / run / "fcs" / "compensated"
-            directory.mkdir(parents=True)
-            (directory / f"reg001_compensated{suffix}").touch()
-
-        with pytest.raises(ReaderFormatError, match="2 candidates"):
-            discover_layout(tmp_path, compensation="compensated")
 
     def test_compensation_requires_a_table_in_at_least_one_region(self, tmp_path: Path) -> None:
         (tmp_path / "reg001_cyc001_ch001_DAPI.tif").touch()
@@ -339,16 +324,29 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="possible owners"):
             codex(tmp_path, elements=("cell_circles", "cell_labels"), label_files={"reg001": "mask.tif"})
 
-    def test_conflicting_prefixes(self, tmp_path: Path) -> None:
-        write_csv(tmp_path / "Alice_reg001_compensated.csv")
-        write_qptiff(tmp_path / "Bob_reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    def test_explicit_pair_resolves_prefixes_but_not_conflicting_numbers(self, tmp_path: Path) -> None:
+        table = tmp_path / "Alice_reg001_compensated.csv"
+        scan = tmp_path / "Bob_reg001.qptiff"
+        write_csv(table)
+        write_cim(scan)
         with pytest.raises(ReaderFormatError, match="sample prefixes"):
             codex(tmp_path)
+
+        # An explicit numbered pair needs no ownership evidence or scan ranking.
+        (tmp_path / "processed_first").mkdir()
+        (tmp_path / "processed_second").mkdir()
+        paired = codex(tmp_path, cell_table_file=table, fullres_image_file=scan)
+        assert list(paired.images) == ["reg001_fullres_image"]
+        assert list(paired.tables) == ["reg001_table"]
+
+        table = table.rename(tmp_path / "Alice_reg002_compensated.csv")
+        with pytest.raises(ReaderFormatError, match=r"reg001.*reg002"):
+            discover_layout(tmp_path, cell_table_file=table, fullres_image_file=scan)
 
     @pytest.mark.parametrize("filename", ["reg000_cyc001_ch001_CD3.tif", "A_reg001_reg002.qptiff", "flat.qptiff"])
     def test_invalid_structural_names(self, tmp_path: Path, filename: str) -> None:
         (tmp_path / filename).touch()
-        with pytest.raises(ReaderFormatError, match=r"positive region|unambiguous CIM"):
+        with pytest.raises(ReaderFormatError, match=r"positive region|unambiguous QPTIFF"):
             discover_layout(tmp_path)
 
     def test_generic_table_still_must_match_image(self, tmp_path: Path) -> None:
@@ -383,3 +381,111 @@ class TestDiscoverLayout:
         assert list(codex(tmp_path, elements=("fullres_image",)).images) == ["fullres_image"]
         with pytest.raises(ValueError, match="require an image"):
             codex(tmp_path / "cells.csv", scale_factors=())
+
+
+class TestProcessorAssociation:
+    """Distinguish regional evidence from a coincidental file or a selection."""
+
+    @pytest.mark.parametrize(
+        "competitor", ["Other_reg008_compensated.csv", "SLIDE_REG008_COMPENSATED.CSV", "Slide_reg008_compensated.fcs"]
+    )
+    def test_competing_export_alongside_equivalent_encodings(self, tmp_path: Path, competitor: str) -> None:
+        for name in ("Slide_reg008_compensated.csv", "SLIDE_REG008_COMPENSATED.FCS", competitor):
+            (tmp_path / name).touch()
+
+        with pytest.raises(ReaderFormatError, match="candidates"):
+            discover_layout(tmp_path)
+
+    def test_raster_only_skips_cell_io(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        write_cim(tmp_path / "A_reg7.qptiff")
+        directory = tmp_path / "segm" / "segm-4" / "fcs"
+        directory.mkdir(parents=True)
+        for suffix in ("compensated.csv", "compensated.fcs", "uncompensated.csv"):
+            (directory / f"A_reg0007_{suffix}").write_text("unreadable header")
+
+        opened = mocker.spy(type(tmp_path), "open")
+        assert list(codex(tmp_path, elements=("fullres_image",)).images) == ["reg007_fullres_image"]
+        assert all(call.args[0].parent != directory for call in opened.call_args_list)
+
+    @pytest.mark.parametrize(
+        "neighbor", ["cells.fcs", "report.csv", "Other_reg001_compensated.csv", "Sample-channels.csv"]
+    )
+    def test_unrelated_neighbor_cannot_establish_ownership(self, tmp_path: Path, neighbor: str) -> None:
+        write_cim(tmp_path / "Sample_reg001.qptiff")
+        (tmp_path / neighbor).touch()
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(tmp_path, elements=("fullres_image",))
+
+    @pytest.mark.parametrize(
+        "owners",
+        [
+            ("Alice_reg017_compensated.csv", "Bob_reg017_compensated.csv"),
+            (
+                "segm/segm-1/fcs/compensated/reg017_compensated.csv",
+                "segm/segm-2/fcs/compensated/reg017_compensated.fcs",
+            ),
+        ],
+    )
+    def test_ambiguous_owner_before_subsetting(self, tmp_path: Path, owners: tuple[str, str]) -> None:
+        write_cim(tmp_path / "reg017.qptiff")
+        for owner in owners:
+            table = tmp_path / owner
+            table.parent.mkdir(parents=True, exist_ok=True)
+            table.touch()
+
+        with pytest.raises(ReaderFormatError, match="2 candidates"):
+            discover_layout(tmp_path, compensation="compensated")
+        with pytest.raises(ReaderFormatError, match="ambiguous"):
+            codex(tmp_path, elements=("fullres_image",), regions=("reg017",))
+
+    def test_marker_evidence_requires_a_reference_choice(self, tmp_path: Path) -> None:
+        scan = tmp_path / "Sample_reg004.qptiff"
+        write_cim(scan)
+        write_processor_markers(tmp_path, "reg004")
+        with pytest.raises(ReaderFormatError, match="multiple image layouts"):
+            codex(tmp_path)
+        result = codex(tmp_path, elements=("fullres_image",), fullres_image_file=scan.name)
+        assert list(result.images) == ["reg004_fullres_image"]
+
+    def test_mask_requires_independent_run_evidence(self, tmp_path: Path) -> None:
+        scan = tmp_path / "Sample_reg005.qptiff"
+        write_cim(scan)
+        tifffile.imwrite(tmp_path / "mask.tif", np.ones((32, 48), np.uint16))
+        masks = {"reg005": "mask.tif"}
+        table = tmp_path / "Sample_reg006_compensated.csv"
+        table.touch()
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(tmp_path, elements=("cell_labels",), label_files=masks)
+
+        table.rename(tmp_path / "Sample_reg005_compensated.csv")
+        assert list(codex(tmp_path, elements=("cell_labels",), label_files=masks).labels) == ["reg005_cell_labels"]
+
+    def test_parent_constrains_filename_and_rows(self, tmp_path: Path) -> None:
+        directory = tmp_path / "stitched" / "reg007"
+        directory.mkdir(parents=True)
+        scan = directory / "Sample_reg008.qptiff"
+        write_cim(scan)
+        with pytest.raises(ReaderFormatError, match="reg007"):
+            codex(tmp_path)
+
+        scan = scan.rename(directory / "Slide.qptiff")
+        assert list(codex(tmp_path, elements=("fullres_image",)).images) == ["fullres_image"]
+
+        write_csv(tmp_path / "cells.csv")
+        with pytest.raises(ReaderFormatError, match="reg007"):
+            codex(tmp_path, fullres_image_file=scan, cell_table_file="cells.csv")
+
+        write_processor_table(tmp_path, 7)
+        (tmp_path / "cells.csv").unlink()
+        result = codex(tmp_path)
+        assert list(result.tables) == ["reg007_table"]
+        assert set(result.coordinate_systems) == {"image_um", "table_pixels"}
+
+    def test_parent_with_competing_scans_cannot_bind_by_subset(self, tmp_path: Path) -> None:
+        folder = tmp_path / "stitched" / "reg002"
+        folder.mkdir(parents=True)
+        for stem in ("A", "B"):
+            (folder / f"{stem}.qptiff").touch()
+        write_processor_table(tmp_path, 2)
+        with pytest.raises(ReaderFormatError, match="ambiguous regional"):
+            discover_layout(tmp_path, regions=("B",))
