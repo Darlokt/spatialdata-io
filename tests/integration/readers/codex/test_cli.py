@@ -202,8 +202,8 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
     for region in ["reg001", "reg002"]:
         folder = root / "stitched" / region
         folder.mkdir(parents=True)
-        tifffile.imwrite(folder / f"{region}_cyc010_ch002_CD3.tif", plane + 7)
-        tifffile.imwrite(folder / f"{region}_cyc002_cha001_DAPI.tif", plane)
+        tifffile.imwrite(folder / f"{region}_cyc10_ch002_DAPI.tif", plane + 7)
+        tifffile.imwrite(folder / f"{region}_cyc2_cha001_DAPI.tif", plane)
 
     output = tmp_path / "out.zarr"
     result = runner.invoke(
@@ -215,10 +215,10 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
     assert list(stored.images) == ["reg002_fullres_image"]
     assert not stored.tables
     image = stored.images["reg002_fullres_image"]
-    assert image.coords["c"].to_numpy().tolist() == ["DAPI", "CD3"]
+    assert image.coords["c"].to_numpy().tolist() == ["DAPI", "DAPI-1"]
     assert json_object(stored.attrs, "akoya", "regions", "reg002")["channels"] == [
         {"biomarker": "DAPI", "cycle": 2, "channel": 1},
-        {"biomarker": "CD3", "cycle": 10, "channel": 2},
+        {"biomarker": "DAPI", "cycle": 10, "channel": 2},
     ]
     np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7]))
 

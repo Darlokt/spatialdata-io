@@ -13,6 +13,7 @@ from tests.integration.readers.akoya_qptiff._fixtures import CIM_PROFILE, write_
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Literal
 
     from numpy.typing import NDArray
 
@@ -130,15 +131,19 @@ def write_processor_markers(root: Path, region: str) -> NDArray[np.uint16]:
 
 
 def write_uploader_montage(
-    root: Path, region: str, *, labels: list[str] | None = None, offset: int = 0
+    root: Path, region: str, *, labels: list[str] | None = None, offset: int = 0, axes: Literal["TCYX", "CTYX"] = "TCYX"
 ) -> tuple[Path, NDArray[np.uint16]]:
-    """Write a Nolan ImageJ montage in cycle-major, channel-minor order."""
+    """Return storage-order planes for a TCYX ImageJ montage or a CTYX TIFF export."""
+    if axes == "CTYX" and labels is not None:
+        msg = "Only TCYX supports embedded ImageJ labels. Use channelNames.txt for CTYX."
+        raise ValueError(msg)
+
     directory = root / "bestFocus" / "stitched"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{region}_montage.tif"
     pixels = np.arange(offset, offset + 2 * 3 * 16 * 20, dtype=np.uint16).reshape(2, 3, 16, 20)
-    metadata = {"axes": "TCYX", **({"Labels": labels} if labels is not None else {})}
-    tifffile.imwrite(path, pixels, imagej=True, metadata=metadata, photometric="minisblack")
+    metadata = {"axes": axes, **({"Labels": labels} if labels is not None else {})}
+    tifffile.imwrite(path, pixels, imagej=axes == "TCYX", metadata=metadata, photometric="minisblack")
     return path, pixels.reshape(6, 16, 20)
 
 

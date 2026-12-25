@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
     from tests.integration._docstrings import RunDocstring
 
 
@@ -282,38 +284,31 @@ class TestCodexNativeLayouts:
         for data in before_and_after(explicit, tmp_path / "aligned.zarr"):
             check_grid(data.images["reg001_fullres_image"], "global", first=(0.4, 0.4), spacing=(0.8, 0.8))
 
-    def test_uploader_uses_sidecar_and_accepts_one_image(self, tmp_path: Path) -> None:
-        path, _ = write_uploader_montage(tmp_path, "reg002")
-        names = ["A", "B", "C", "D", "E", "F"]
-        (path.parent / "channelNames.txt").write_text("\n".join(names), encoding="utf-8")
-
-        result = codex(path, scale_factors=())
-
-        assert not result.tables
-        image = result.images["reg002_fullres_image"]
-        assert isinstance(image, DataArray)
-        assert image.c.to_numpy().tolist() == names
-
-    @pytest.mark.parametrize(
-        ("axes", "order", "names"),
-        [
-            ("TCYX", [0, 1, 2, 3, 4, 5], ["DAPI", "CD3", "CD4", "CD3-1", "CD8", "DAPI-1"]),
-            ("CTYX", [0, 3, 1, 4, 2, 5], ["DAPI", "CD3", "CD3-1", "CD8", "CD4", "DAPI-1"]),
-        ],
-    )
-    def test_montages_share_sample_labels(self, tmp_path: Path, axes: str, order: list[int], names: list[str]) -> None:
-        _, seventh = write_uploader_montage(tmp_path, "reg007", offset=2000)
+    def test_montages_share_sample_labels(self, tmp_path: Path, mocker: MockerFixture) -> None:
         _, third = write_uploader_montage(tmp_path, "reg003")
-        # CTYX reverses the two CD3 planes, so suffixes must follow output order.
-        (tmp_path / "channelNames.txt").write_text("DAPI\nCD3\nCD4\nCD3\nCD8\nDAPI\n")
+        _, seventh = write_uploader_montage(tmp_path, "reg007", axes="CTYX", offset=2000)
+        sidecar = tmp_path / "channelNames.txt"
+        sidecar.write_text("DAPI\nCD3\nCD4\nCD3\nCD8\nDAPI\n", encoding="utf-8-sig")
+        opened = mocker.spy(type(tmp_path), "open")
+        tasks: list[str] = []
 
-        result = codex(tmp_path, data_axes=axes)
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(tmp_path, chunks=(1, 8, 10), scale_factors=())
 
+        assert not tasks
+        assert sum(call.args[0] == sidecar for call in opened.call_args_list) == 1
         assert list(result.images) == ["reg003_fullres_image", "reg007_fullres_image"]
-        for image, pixels in zip(result.images.values(), (third, seventh), strict=True):
-            assert isinstance(image, DataArray)
-            assert image.c.to_numpy().tolist() == names
-            np.testing.assert_array_equal(image.values, pixels[order], strict=True)
+        for image in result.images.values():
+            assert image.data.chunksize == (1, 8, 10)
+
+        # CTYX reverses the two CD3 planes, so suffixes must follow output order.
+        for data in before_and_after(result, tmp_path / "montages.zarr"):
+            tc = data.images["reg003_fullres_image"]
+            ct = data.images["reg007_fullres_image"]
+            assert tc.c.to_numpy().tolist() == ["DAPI", "CD3", "CD4", "CD3-1", "CD8", "DAPI-1"]
+            assert ct.c.to_numpy().tolist() == ["DAPI", "CD3", "CD3-1", "CD8", "CD4", "DAPI-1"]
+            np.testing.assert_array_equal(tc.values, third, strict=True)
+            np.testing.assert_array_equal(ct.values, seventh[[0, 3, 1, 4, 2, 5]], strict=True)
 
     def test_image_only_bypasses_ambiguous_tables(self, tmp_path: Path) -> None:
         write_processor_markers(tmp_path, "reg001")

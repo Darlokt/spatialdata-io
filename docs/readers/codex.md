@@ -154,6 +154,8 @@ The processing directory is optional. Regional files can also be exported
 at the root. Region, cycle and channel numbers are positive. Each marker
 file contributes one plane. Planes must share shape, dtype and any declared
 physical spacing. Channels follow numeric cycle then channel order.
+Repeated markers keep their source names in metadata. The image channel
+coordinates distinguish them as `DAPI`, `DAPI-1`, `DAPI-2` and so on.
 Segmentation suffixes `_mask` and `_labels` exclude files from the intensity
 stack. A caller cannot turn a selected marker into a mask.
 
@@ -167,13 +169,21 @@ run/
 ```
 
 An ImageJ montage may also occur directly in `bestFocus`, `stitched` or
-the root. The reader flattens TCYX in cycle-major order with channels
-varying fastest. Complete embedded labels take precedence over the nearest
-`channelNames.txt` up to the input root. The fallback holds one nonblank
-name per plane in UTF-8 or BOM-marked UTF-16, up to 1 MiB. Both lists
-follow source planes through axis reordering. Otherwise the reader generates
-cycle/channel names. Original tile-local Nolan segmentations require prior
-conversion to regional coordinates. Raw acquisition tiles are unsupported.
+the root. The reader emits the channels of each cycle together. For example,
+a `2 × 3 × Y × X` stack with labels `A B C D E F` keeps that order for
+`TCYX`. For a channel-major TIFF export or a `data_axes="CTYX"` override,
+the pixels and labels move together to `A D B E C F`.
+Repeated labels receive the same suffixes as Processor markers after reordering.
+
+Complete embedded ImageJ labels take precedence over the nearest `channelNames.txt`
+up to the input root. This file may be shared across regions. It must contain
+one nonblank name per stored plane of each montage that uses it, in UTF-8
+with an optional BOM or BOM-marked UTF-16, up to 1 MiB. Without either
+source, names start at `cyc001_ch001` in output order. Mask-only reads skip
+the label file.
+
+Original tile-local Nolan segmentations require prior conversion to
+regional coordinates. Raw acquisition tiles are unsupported.
 
 ### QPTIFF references
 

@@ -19,6 +19,7 @@ from tests.integration.readers.codex._fixtures import (
     write_image,
     write_processor_markers,
     write_processor_table,
+    write_uploader_montage,
 )
 
 if TYPE_CHECKING:
@@ -164,6 +165,25 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="one directory of marker planes per region") as error:
             discover_layout(tmp_path)
         assert sum("codex stitched image" in note for note in error.value.__notes__) == 1
+
+    def test_montage_aliases_share_names_after_path_validation(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        root = tmp_path / "run"
+        first, _ = write_uploader_montage(root, "reg001")
+        first.rename(root / first.name)
+        second, _ = write_uploader_montage(root, "reg002")
+
+        # The second path escapes the root even though its target already has an in-root hard link.
+        original = tmp_path / "channelNames.txt"
+        original.write_text("A\nB\nC\nD\nE\nF")
+        (root / original.name).hardlink_to(original)
+        (second.parent / original.name).symlink_to(original)
+        with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
+            codex(root)
+
+        opened = mocker.spy(type(tmp_path), "open")
+        result = codex(root, path_policy="relaxed")
+        assert sum(call.args[0].name == original.name for call in opened.call_args_list) == 1
+        assert [image.c.to_numpy().tolist() for image in result.images.values()] == [list("ABCDEF")] * 2
 
     def test_montage_and_markers_for_same_region_require_selection(self, tmp_path: Path) -> None:
         (tmp_path / "reg001_cyc001_ch001_A.tif").touch()

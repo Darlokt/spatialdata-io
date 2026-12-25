@@ -15,8 +15,9 @@ independent constraint on a scan, even if its own stem has no number.
 
 A caller can start at a supported subtree or supply an export directly.
 Only directory inputs have sibling candidates. Inventory ranks unnumbered
-scans before filtering. The temporary collections contain names only.
-The layout owns final selection, path validation and TIFF inspection.
+scans before filtering. The layout owns final selection, path validation
+and TIFF inspection. It shares decoded montage names through this
+invocation's inventory.
 
 References
 ----------
@@ -194,6 +195,8 @@ class Inventory:
     tables: dict[str, list[TableCandidate]] = field(default_factory=lambda: defaultdict(list))
     marker_regions: set[str] = field(default_factory=set)
     sidecars: dict[Path, list[Path]] = field(default_factory=dict)
+    sidecar_ids: dict[Path, tuple[int, int]] = field(default_factory=dict)
+    montage_names: dict[tuple[int, int], tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def explicit(self) -> bool:
@@ -206,20 +209,31 @@ class Inventory:
             for scan, _ in choices.scans:
                 yield scan
 
-    def list_image_directory(self, folder: Path) -> tuple[Path, ...]:
+    def _list_image_directory(self, folder: Path) -> tuple[Path, ...]:
         """Retain positive and negative sidecar lookups for the nearest-ancestor search."""
         entries = list_directory(folder)
         self.sidecars[folder] = [p for p in entries if p.name.lower() == "channelnames.txt"]
         return entries
 
+    def montage_sidecar(self, path: Path) -> Path | None:
+        """Find the nearest staged channelNames.txt without relisting a directory."""
+        for folder in path.parents:
+            if not folder.is_relative_to(self.root.path):
+                break
+            if folder not in self.sidecars:
+                self._list_image_directory(folder)
+            if found := optional_unique_path(self.sidecars[folder], search_path=folder):
+                return found
+        return None
+
     def root_entries(self) -> tuple[Path, ...]:
         """List the root and its unique processing run once for both product families."""
         with reading(LAYOUT_CONTEXT):
-            entries = self.list_image_directory(self.root.path)
+            entries = self._list_image_directory(self.root.path)
             runs = (p for p in entries if _PROCESSING_RUN.fullmatch(p.name))
             if run := optional_unique_path(runs, search_path=self.root.path):
                 self.root.directory(run)
-                entries += self.list_image_directory(run)
+                entries += self._list_image_directory(run)
         return entries
 
     def _descend(
@@ -228,7 +242,7 @@ class Inventory:
         """Visit each supported level once, allowing the root to start at any level."""
         if source == "images":
             levels = ("bestfocus", "stitched")
-            list_folder = self.list_image_directory
+            list_folder = self._list_image_directory
         else:
             levels = ("segm", _SEGMENTATION_RUN.pattern, "fcs", "(?:un)?compensated")
             list_folder = list_directory
@@ -294,7 +308,7 @@ class Inventory:
                 continue
             with reading(LAYOUT_CONTEXT):
                 self.root.directory(path)
-                children = self.list_image_directory(path)
+                children = self._list_image_directory(path)
             yield from children
 
     def _add_tiff(self, path: Path, *, allow_flat: bool) -> None:

@@ -16,7 +16,9 @@ acquisition channels as C, and one best-focus Z plane. The reader flattens
 T and C in cycle-major order, preserving the acquisition-channel order
 within each cycle. Complete ImageJ labels have priority over the nearest
 ``channelNames.txt``, followed by generated cycle/channel identifiers.
-The sidecar holds one nonblank name per plane and is limited to 1 MiB.
+Discovery reads each selected sidecar once, up to 1 MiB. Names follow
+their planes through axis reordering. Repeated marker and montage labels
+receive numeric suffixes in output order.
 
 A flat TIFF declares RGB samples with ``PhotometricInterpretation`` RGB (or
 JPEG-compressed YCbCr), and a fourth alpha sample with ``ExtraSamples``. OME
@@ -33,8 +35,8 @@ to register the raster to a cell table, including a downsampled montage.
 
 Unsupported file axes raise ``ReaderFormatError``. An incompatible
 ``data_axes`` override raises ``ValueError`` with the image path. Montage
-labels follow the source planes through any axis permutation. A labels-only
-read needs the reference grid but builds no intensity graph.
+labels are unnecessary for a mask-only read, which uses the reference
+grid without building an intensity graph.
 
 References
 ----------
@@ -50,7 +52,6 @@ from __future__ import annotations
 
 import codecs
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dask.array as da
@@ -77,12 +78,11 @@ if TYPE_CHECKING:
 
 _IMAGE_AXES = ("c", "y", "x")
 _IMAGE_CONTEXT = SourceIdentity("codex", "stitched image")
-_CHANNEL_CONTEXT = SourceIdentity("codex", "montage channel names")
 _MAX_CHANNEL_NAMES_BYTES = 1024 * 1024
 
 
-def _montage_names(path: ArtifactFile, count: int) -> list[str]:
-    """Read the bounded sidecar and require one nonblank name per acquisition plane."""
+def read_montage_names(path: ArtifactFile) -> tuple[str, ...]:
+    """Decode a bounded channelNames.txt in source order, independent of the montage grid."""
     with path.open("rb") as handle:
         data = handle.read(_MAX_CHANNEL_NAMES_BYTES + 1)
     if len(data) > _MAX_CHANNEL_NAMES_BYTES:
@@ -91,15 +91,12 @@ def _montage_names(path: ArtifactFile, count: int) -> list[str]:
 
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
-        names = [name.strip() for name in data.decode(encoding).splitlines()]
+        names = tuple(name.strip() for name in data.decode(encoding).splitlines())
     except UnicodeDecodeError as error:
         message = f"Expected UTF-8 or BOM-marked UTF-16 text. Found {error!s}."
         raise ReaderFormatError(message) from error
-    if len(names) != count or any(not name or "\x00" in name for name in names):
-        message = (
-            f"Expected {count} nonblank channel names in acquisition order. "
-            f"Found {len(names)} entries, possibly blank or containing NUL."
-        )
+    if any(not name or "\x00" in name for name in names):
+        message = "Expected nonblank channel names without NUL characters."
         raise ReaderFormatError(message)
     return names
 
@@ -123,13 +120,32 @@ class MarkerSet:
 
 @dataclass(frozen=True, slots=True)
 class Montage:
-    """ImageJ axes with embedded plane labels, a fallback file or generated names."""
+    """Interpreted grid and optional embedded or shared labels in storage order."""
 
     level: TiffLevelSelection
     axes: tuple[str, ...]
     cycles: int
     channels: int
-    labels: tuple[str, ...] | ArtifactFile | None
+    labels: tuple[str, ...] | None
+
+    def channel_names(self) -> list[str]:
+        """Align labels to cycle-major pixels before disambiguating duplicate names."""
+        if self.labels is None:
+            return [
+                f"cyc{cycle:03d}_ch{channel:03d}"
+                for cycle in range(1, self.cycles + 1)
+                for channel in range(1, self.channels + 1)
+            ]
+
+        labels = self.labels
+        if "c" in self.axes and "t" in self.axes and self.axes.index("c") < self.axes.index("t"):
+            # A channel-major file stores all cycles of one channel together.
+            labels = tuple(
+                labels[channel * self.cycles + cycle]
+                for cycle in range(self.cycles)
+                for channel in range(self.channels)
+            )
+        return make_index_unique(pd.Index(labels)).tolist()
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,27 +274,6 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
     return TiffImage(source, (grid["y"], grid["x"]), None if x is None or y is None else (x, y), data_axes)
 
 
-def _read_montage(source: Montage) -> tuple[da.Array, list[str]]:
-    """Move source-plane names with pixels and generate missing names in output order."""
-    raster = read_tiff(source.level, identity=_IMAGE_CONTEXT)
-    stack = normalize_raster_axes(raster.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c"))
-    cycles, channels = source.cycles, source.channels
-    count = cycles * channels
-
-    if isinstance(source.labels, Path):
-        with reading(_CHANNEL_CONTEXT, source.labels):
-            names = _montage_names(source.labels, count)
-    else:
-        names = list(source.labels or ())
-
-    axes = source.axes
-    if not names:
-        names = [f"cyc{cycle + 1:03d}_ch{channel + 1:03d}" for cycle in range(cycles) for channel in range(channels)]
-    elif "t" in axes and "c" in axes and axes.index("c") < axes.index("t"):
-        names = [names[channel * cycles + cycle] for cycle in range(cycles) for channel in range(channels)]
-    return da.reshape(stack, (count, *stack.shape[2:])), make_index_unique(pd.Index(names)).tolist()
-
-
 def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions) -> DataArray | DataTree:
     """Build a lazy CYX image with channel labels in the order of the output planes."""
     if isinstance(image, QpiScan):
@@ -289,7 +284,12 @@ def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterO
     source = image.source
     names: list[str] | None
     if isinstance(source, Montage):
-        pixels, names = _read_montage(source)
+        montage = read_tiff(source.level, identity=_IMAGE_CONTEXT)
+        stack = normalize_raster_axes(
+            montage.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c")
+        )
+        pixels = da.reshape(stack, (-1, *image.shape))
+        names = source.channel_names()
     elif isinstance(source, MarkerSet):
         planes = []
         for level, _ in source.planes:

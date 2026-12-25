@@ -177,11 +177,14 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
 
     Notes
     -----
-    Processor marker planes are ordered by cycle and channel. Uploader
-    montages flatten TCYX in cycle-major order. Directory discovery
-    prefers extended CIM scans. Without cells, a CIM image or mask needs
-    a matching regional Processor table name, marker set or numbered
-    folder under ``stitched``. Unselected tables stay closed.
+    Processor planes and Uploader montages follow cycle then channel
+    order. Complete embedded ImageJ labels take precedence over the
+    nearest ``channelNames.txt``. Repeated marker and montage labels
+    receive numeric suffixes in output order.
+
+    Directory discovery prefers extended CIM scans. Without cells, a CIM
+    image or mask needs a matching regional Processor table name, marker
+    set or numbered folder under ``stitched``. Unselected tables stay closed.
 
     Keep input rasters available until persisted. CSV uses bounded
     float64 batches and FCS uses native event values. Expression is a CSR

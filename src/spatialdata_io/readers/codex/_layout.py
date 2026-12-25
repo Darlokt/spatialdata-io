@@ -35,8 +35,8 @@ from spatialdata_io.readers._akoya._images import inspect_scan
 from spatialdata_io.readers._akoya._labels import MaskSource
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
-from spatialdata_io.readers._utils.paths.discovery import optional_unique_path, require_unique_path
-from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_image
+from spatialdata_io.readers._utils.paths.discovery import require_unique_path
+from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_image, read_montage_names
 from spatialdata_io.readers.codex._inventory import IMAGE_CONTEXT, LAYOUT_CONTEXT, collect_inventory, marker_id
 from spatialdata_io.readers.codex._schemas import CELL_TABLE
 
@@ -191,26 +191,40 @@ def _selected_tables(
     return result
 
 
-def _sidecar(path: Path, inventory: Inventory) -> ArtifactFile | None:
-    """Look for the nearest channelNames.txt without relisting a discovered directory."""
-    root = inventory.root
+def _file_id(path: ArtifactFile) -> tuple[int, int]:
+    """Identify a physical file across staged symlinks and hard links."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino
+
+
+def _montage_labels(path: Path, inventory: Inventory, count: int) -> tuple[str, ...] | None:
+    """Share the nearest channelNames.txt across montages, checking each grid independently."""
     with reading(_CHANNEL_CONTEXT):
-        for folder in path.parents:
-            if not folder.is_relative_to(root.path):
-                break
-            if folder not in inventory.sidecars:
-                inventory.list_image_directory(folder)
-            found = optional_unique_path(inventory.sidecars[folder], search_path=folder)
-            if found:
-                return root.file(found)
-    return None
+        found = inventory.montage_sidecar(path)
+    if found is None:
+        return None
+
+    with reading(_CHANNEL_CONTEXT, found):
+        # Containment is specific to the staged path. Labels belong to the physical file.
+        key = inventory.sidecar_ids.get(found)
+        if key is None:
+            sidecar = inventory.root.file(found)
+            key = _file_id(sidecar)
+            inventory.sidecar_ids[found] = key
+            if key not in inventory.montage_names:
+                inventory.montage_names[key] = read_montage_names(sidecar)
+
+        names = inventory.montage_names[key]
+        if len(names) != count:
+            message = f"Expected {count} channel names for {path.name}. Found {len(names)}."
+            raise ReaderFormatError(message)
+        return names
 
 
 def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
     """Reject multiple uses of one physical file, including symlink and hard-link aliases."""
     with reading(LAYOUT_CONTEXT, path):
-        stat = path.stat()
-        key = (stat.st_dev, stat.st_ino)
+        key = _file_id(path)
         if key in used:
             message = "Expected independent selected artifacts. Found the same file in multiple roles or regions."
             raise ReaderFormatError(message)
@@ -303,10 +317,10 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
             emit=emit,
         )
         if emit and isinstance(reference.source, Montage) and reference.source.labels is None:
-            sidecar = _sidecar(paths[0], inventory)
-            if sidecar is not None:
-                montage = replace(reference.source, labels=sidecar)
-                reference = replace(reference, source=montage)
+            montage = reference.source
+            names = _montage_labels(paths[0], inventory, montage.cycles * montage.channels)
+            if names is not None:
+                reference = replace(reference, source=replace(montage, labels=names))
 
     prefix = choices.prefix
     labels = RegionMask(prefix + "cell_labels", mask) if mask is not None else None
