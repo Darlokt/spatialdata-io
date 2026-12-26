@@ -25,6 +25,7 @@ from spatialdata_io import __version__
 from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.visium import visium
+from tests._assertions import json_object
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 
     from geopandas import GeoDataFrame
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from tests.integration._docstrings import RunDocstring
 
 
@@ -188,15 +190,12 @@ class TestVisium:
         # Without a verifiable calibration no element is placed in micrometres.
         assert sorted(result.coordinate_systems) == ["sample_hires_pixels", "sample_lowres_pixels", "sample_pixels"]
 
-        assert result.attrs["spatialdata_io"] == {"reader": "visium", "package_version": __version__}
+        dataset: dict[str, JsonValue] = {"dataset_id": "sample"}
         if counts_kind == "h5":
-            assert result.attrs["visium"] == {
-                "dataset_id": "sample",
-                "count_matrix_format_version": 2,
-                "spaceranger_version": "9.9.9",
-            }
-        else:
-            assert result.attrs["visium"] == {"dataset_id": "sample"}
+            dataset["source"] = {"spaceranger_version": "9.9.9", "count_matrix": {"format_version": 2}}
+        assert result.attrs == {
+            "spatialdata_io": {"reader": "visium", "package_version": __version__, "dataset": dataset}
+        }
 
         full_pyramid = result.images["fullres_image"]
         assert isinstance(full_pyramid, DataTree)
@@ -257,6 +256,9 @@ class TestVisium:
             args.extend(["--dataset-id", "slide", "--counts-source", "matrix.h5"])
             args.extend(["--fullres-image-file", "original.png"])
             assert set(expected.images) == {"hires_image", "fullres_image"}
+            dataset = json_object(expected.attrs, "spatialdata_io", "dataset")
+            assert dataset["dataset_id"] == "slide"
+            assert dataset["library_id"] == "sample"
         else:
             expected = visium(root)
             assert set(expected.images) == {"hires_image", "lowres_image"}
@@ -923,6 +925,7 @@ def test_all_preview_only(tmp_path: Path) -> None:
     (tmp_path / "spatial/tissue_hires_image.png").unlink()
 
     result = visium(tmp_path, elements="all", chunks=(1, 2, 2))
+    assert result.attrs == {"spatialdata_io": {"reader": "visium", "package_version": __version__}}
     assert list(result.images) == ["lowres_image"]
     assert result.images["lowres_image"].chunksizes["x"] == (2, 1)
     assert not result.tables

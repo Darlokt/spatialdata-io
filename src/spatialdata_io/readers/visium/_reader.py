@@ -123,6 +123,9 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         are float64 XY in full-resolution pixels. Images are lazy CYX arrays
         with source dtypes and channel order. An original with verified equal
         OME X and Y spacing adds ``global`` and ``obsm["spatial"]`` in micrometres.
+        When available, ``attrs["spatialdata_io"]["dataset"]`` holds the resolved
+        ``dataset_id`` and its ``source`` records the Space Ranger release and
+        HDF5 count matrix format version.
 
     Raises
     ------
@@ -160,6 +163,8 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
 
     >>> from spatialdata_io import visium
     >>> slide = visium("outs", elements=("spots", "hires_image"), dataset_id="slide")
+    >>> slide.attrs["spatialdata_io"]["dataset"]["dataset_id"]
+    'slide'
     >>> list(slide.images)
     ['hires_image']
     >>> slide.tables["table"].obsm["spatial_pixels"][:2].tolist()
@@ -254,6 +259,7 @@ def _read_products(layout: VisiumLayout, options: ImageOptions, *, make_var_name
             shapes[CIRCLES], tables["table"] = build_spots(spots, grid, make_var_names_unique=make_var_names_unique)
 
     result = SpatialData(images=images, shapes=shapes, tables=tables)
-    result.attrs["visium"] = dataset_metadata(layout.dataset_id, spots.metadata if spots else None)
-    set_reader_provenance(result.attrs, reader="visium")
+    metadata = set_reader_provenance(result.attrs, reader="visium")
+    if dataset := dataset_metadata(layout.dataset_id, spots.metadata if spots else None):
+        metadata["dataset"] = dataset
     return result

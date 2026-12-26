@@ -85,12 +85,9 @@ single ROI. For `Roi1` the six available products are
 
 The discriminator preserves the prefix after storage-name repair. For
 example, `Roi 1` becomes `Roi_1` with a warning. A discoverable empty
-prefix becomes `unnamed`. Collisions ignoring case fail. The ordered
-`sdata.attrs["seqfish"]["rois"]` list records `prefix`, `discriminator`
-and `frame` for each ROI. With points it also records `features`, the
-complete ordered vocabulary, even when no events were decoded. Use this
-list after reopening a store where Dask may advertise unknown categories.
-`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
+prefix becomes `unnamed`. Repaired names must be distinct ignoring case,
+even when the ROIs provide different products. Otherwise independent
+ROIs could share a coordinate frame.
 
 ### AnnData tables
 
@@ -107,6 +104,24 @@ and its frame. A linked table has a categorical `region` column containing
 the actual target key. For example, `table_target="cell_circles"` links
 `table_Roi1` to `cell_circles_Roi1` by shape index. `table_target=None`
 leaves the table unlinked even when spatial elements are present.
+
+## Import metadata
+
+Set `m = sdata.attrs["spatialdata_io"]` after reading the export or reopening
+the Zarr store. This [import snapshot](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+includes `reader`, `package_version` and an ordered list of selected ROIs in
+`m["dataset"]["source"]["rois"]`. The list follows the requested order or,
+for automatic discovery, lexical prefix order.
+
+| ROI field | Meaning |
+| --- | --- |
+| `prefix` | Literal filename prefix, including spaces or an empty string. |
+| `discriminator` | Repaired suffix used in every product key for that ROI. |
+| `frame` | [Coordinate frame](#coordinates-and-transformations) in µm for this selection. |
+| `features` | All feature names in CellxGene header order. Present only for ROIs with a transcripts element, even if it is empty. |
+
+Use `features` to recover unused transcript categories when Dask reports
+unknown categories after reopening.
 
 ## Supported layouts
 

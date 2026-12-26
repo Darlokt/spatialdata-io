@@ -83,6 +83,15 @@ class TestDiscovery:
             layout = discover_layout(tmp_path, images, rois=("_", ""))
         assert [r.key("dapi_image") for r in layout.rois] == ["dapi_image__", "dapi_image_unnamed"]
 
+    def test_disjoint_products_still_require_distinct_roi_frames(self, tmp_path: Path) -> None:
+        (tmp_path / "Roi 1_CellCoordinates.csv").touch()
+        (tmp_path / "Roi_1_DAPI.tiff").touch()
+        with (
+            pytest.warns(UserWarning, match="ROI file prefix"),
+            pytest.raises(ReaderFormatError, match=r"equal ignoring case.*Roi_1"),
+        ):
+            discover_layout(tmp_path, "all")
+
     def test_root_kind(self, tmp_path: Path) -> None:
         path = tmp_path / "export"
         with pytest.raises(FileNotFoundError):

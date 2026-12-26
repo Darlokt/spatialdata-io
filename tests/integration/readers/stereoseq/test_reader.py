@@ -17,6 +17,7 @@ from spatialdata import SpatialData, concatenate, join_spatialelement_table
 from spatialdata.transformations import Identity, Scale, get_transformation
 from xarray import DataArray, DataTree
 
+from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
 from tests._assertions import json_object, numeric_array, require_csr
@@ -290,7 +291,6 @@ class TestStereoseq:
         assert isinstance(image, DataArray)
         assert isinstance(labels, DataArray)
         table = result.tables["bin_1_table"]
-        assert table.uns["stereoseq"]["origin"] == [7, 9]
         assert_array_equal(table.obsm["spatial_grid"], [[5, 6], [1, 2]])
         positions = numeric_array(table.obsm["spatial"])
         assert_array_equal(positions, [[2.5, 3], [0.5, 1]])
@@ -300,6 +300,7 @@ class TestStereoseq:
 
         # GEF minX and minY identify the crop. Site (0, 0) remains the local first centre.
         for data in before_and_after(result, tmp_path / "sites.zarr"):
+            np.testing.assert_equal(data.tables["bin_1_table"].uns["stereoseq"], {"origin": [7, 9], "resolution": 500})
             for raster in (data.images["HE_registered_image"], data.labels["HE_cell_mask"]):
                 check_grid(raster, "global", first=(0, 0), spacing=(0.5, 0.5))
             assert_array_equal(data.tables["bin_1_table"].obsm["spatial"], positions)
@@ -319,7 +320,13 @@ class TestStereoseq:
 
         read.assert_not_called()
         # The companion GEF only calibrates the images; no GEF product is read.
-        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
+        metadata = json_object(result.attrs, "spatialdata_io")
+        assert "format_version" not in metadata
+        role = "bins" if companion == "square" else "cells"
+        assert metadata["dataset"] == {
+            "dataset_id": "sample",
+            "source": {"calibration_gefs": {"populations": [role], "resolution_nm": 500}},
+        }
         image = next(iter(result.images.values()))
         transformations = get_transformation(image, get_all=True)
         assert isinstance(transformations, dict)
@@ -356,20 +363,33 @@ class TestStereoseq:
                 [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
             )
         else:
+            assert json_object(result.attrs, "spatialdata_io")["dataset"] == {"dataset_id": "sample"}
             assert get_transformation(image, get_all=True) == {"image_pixels": Identity()}
 
-    def test_unnamed_expression_uses_unique_companion(self, tmp_path: Path) -> None:
-        fixture = write_dataset(tmp_path, family="outs", products=("square", "expression", "expression_tissue_cut"))
+    def test_unnamed_expression_uses_companions_from_one_chip(self, tmp_path: Path) -> None:
+        fixture = write_dataset(
+            tmp_path, family="outs", products=("cells", "adjusted_cells", "expression", "expression_tissue_cut")
+        )
+        for path in (fixture.cells, fixture.adjusted_cells):
+            with h5py.File(path, "r+") as handle:
+                handle.attrs["resolution"] = 715
 
         result = stereoseq(fixture.root, elements=("expression_image", "expression_tissue_mask"))
 
-        for raster in (result.images["expression_image"], result.labels["expression_tissue_mask"]):
-            transform = get_transformation(raster, to_coordinate_system="global")
-            assert not isinstance(transform, dict)
-            assert_array_equal(
-                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
-                [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
-            )
+        for data in before_and_after(result, tmp_path / "calibrated.zarr"):
+            assert json_object(data.attrs, "spatialdata_io")["dataset"] == {
+                "dataset_id": "sample",
+                "source": {"calibration_gefs": {"populations": ["cells", "adjusted_cells"], "resolution_nm": 715}},
+            }
+            for raster in (data.images["expression_image"], data.labels["expression_tissue_mask"]):
+                check_grid(raster, "global", first=(0, 0), spacing=(0.715, 0.715))
+
+    def test_anonymous_expression_image_has_no_chip_metadata(self, tmp_path: Path) -> None:
+        write_dataset(tmp_path, family="flat", products=("expression",))
+        with pytest.warns(UserWarning, match="image_pixels"):
+            result = stereoseq(tmp_path, elements=("expression_image",))
+        assert result.attrs == {"spatialdata_io": {"reader": "stereoseq", "package_version": __version__}}
+        check_grid(result.images["expression_image"], "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
 
     def test_saw7_cell_correction_distance_mask(self, tmp_path: Path) -> None:
         # A8/A9 place this cellCorrect output in 051.cellcut, not 04.register.
@@ -464,9 +484,16 @@ class TestStereoseq:
         result = stereoseq(fixture.root, elements=("analyses",), analysis_files=(fixture.analysis,))
         assert set(result.tables) == {"cell_analysis_r0_5_table"}
         assert set(result.points) == {"cell_analysis_r0_5_points"}
-        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
         for data in before_and_after(result, tmp_path / "analysis.zarr"):
+            metadata = json_object(data.attrs, "spatialdata_io")
+            assert "format_version" not in metadata
+            assert metadata["dataset"] == {"dataset_id": "sample"}
             table = data.tables["cell_analysis_r0_5_table"]
+            assert table.uns["sn"]["sn"].tolist() == ["sample"]
+            assert table.uns["resolution"] == 500
+            assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["calibration"] == {
+                "global": "H5AD uns/resolution = 500 nm per grid unit"
+            }
             points = data.points["cell_analysis_r0_5_points"]
             xy = points.compute()[["x", "y"]].to_numpy()
             assert_array_equal(xy, table.obsm["spatial_grid"])
@@ -720,11 +747,13 @@ class TestStereoseq:
 def test_all_available_products(tmp_path: Path) -> None:
     root = tmp_path / "input"
     root.mkdir()
-    write_dataset(root, family="outs")
+    write_dataset(root, family="outs", sample_id="001.02")
     expected = stereoseq(root, elements=("bins", "cells"), bin_sizes=(1, 50))
     stored = check_all_products("stereoseq", root, tmp_path / "available.zarr", expected, format_version="gef-2")
     # Square records use the stored upper-left site even at bin 50. Cell records use centroids.
     for data in (expected, stored):
+        assert json_object(data.attrs, "spatialdata_io")["dataset"] == {"dataset_id": "001.02"}
+        assert_array_equal(data.tables["cell_table"].uns["stereoseq"]["cell_type_names"], ["unknown", "cell"])
         for key, name, xy in (
             ("bin_50_points", "bin_50_table", [[50, 0], [1, 2]]),
             ("cell_centroids", "cell_table", [[10, 20], [30, 40]]),

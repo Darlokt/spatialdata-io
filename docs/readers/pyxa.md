@@ -66,6 +66,21 @@ For `xsmall`, expect 187 cells and 241 features. For an image alone, select
 | `mosaic_image` | `images["mosaic_image"]` | Lazy unsigned integer image in CZYX order with source channel names and order. |
 | `cell_labels` | `labels["cell_labels"]` | Lazy uint32 ZYX volume sampled from the outlines. |
 
+### Import metadata
+
+`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
+`format_version` gives the revision suffix of the selected RNA or
+segmentation files, including for labels alone. A mosaic-only read omits it.
+The image's C axis preserves the OMERO channel labels in source order.
+
+When an image or label grid lacks spatial units, the reader warns once and
+lists the affected axes in
+`sdata.attrs["spatialdata_io"]["dataset"]["assumed_micrometre_axes"]`.
+For example, the `xsmall` mosaic gives `["z", "y", "x"]`. The reader omits
+`dataset` when all spatial units are declared or no mosaic grid is used.
+Check the [unit assumption](#coordinates-and-transformations) before using
+overlays or sampling labels.
+
 ### AnnData tables
 
 `tables["table"].X` is a sparse CSR array with cells in count-file order and
@@ -162,8 +177,6 @@ an explicit override. With the default `path_policy="strict"`, metadata and
 chunks in an unpacked mosaic must resolve inside that store, even when
 its directory is selected with a relative override.
 Use `"relaxed"` for staged symlinks to external files.
-`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
-Only RNA selections include the export revision as `format_version`.
 
 ## Selecting elements
 
@@ -253,12 +266,10 @@ Each selected level has its own origin and voxel spacing. At array index
 `i`, the voxel centre is `origin + i * spacing` in global micrometres.
 Some Pyxa mosaics omit the spatial unit names but supply scale and
 translation. The [Stellaromics crop script](https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py#L88-L104)
-uses these values directly with bounds in micrometres. For missing units
-the reader applies that Pyxa convention, warns once and lists the affected
-axes in `attrs["pyxa"]["assumed_micrometre_axes"]`. This is a reader
-assumption specific to this export. Check the units for other producers
-before using overlays or sampling labels. Segmentation pixels have their
-own spacing. The image can exclude parts of retained cells.
+uses these values directly with bounds in micrometres. The reader converts
+both scale and translation on axes with declared units and assumes
+micrometres on the [remaining axes](#import-metadata). Segmentation pixels
+have their own spacing. The image can exclude parts of retained cells.
 
 At intrinsic SpatialData coordinate `u` the transform to global µm is
 `origin + (u - 0.5) * spacing` on each axis.

@@ -4,12 +4,8 @@
 dataset. Use an H5AD and a matching per-axis map for spots. A tissue image
 can also be read independently.
 
-```{warning}
-Earlier reads used X=A and Y=B. Even an unchanged `dbit(path)` now uses
-**X=B and Y=A**, returns rows in H5AD order and stores spot centres in
-`spatial_grid`. Compare previous results by complete observation ID. Check
-off-diagonal landmarks against the map and image before enabling an overlay.
-```
+The barcode grid uses **X=B and Y=A**. Check off-diagonal landmarks
+against the map and image before enabling an overlay.
 
 ## Input
 
@@ -83,15 +79,29 @@ units and meaning unverified.
 The table links `obs["region"]` (categorical `spot_squares`) and
 `obs["spot_id"]` (the complete observation name, including case and suffix)
 to the shape index. Keys are independent of selection and acquisition.
-`attrs["dbit"]` contains `dataset_id`, plus the following applicable fields.
 
-- Spots add `grid_side`, `grid_axes` (`["B", "A"]`) and `spot_inset`.
-- An image adds `image_frame`, `image_width` and `image_height` for the
-  selected native grid. TIFF adds the resolved `tiff_series` and `tiff_level`.
-- Joint reads add `image_alignment`.
+### Import metadata
 
-`sdata.attrs["spatialdata_io"]` records the reader and package version.
-This prepared layout has no format version.
+The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+keeps the acquisition ID and a record for each selected grid. For the
+spot read above, inspect the axes in XY order.
+
+```python
+metadata = sdata.attrs["spatialdata_io"]
+dataset_id = metadata["dataset"]["dataset_id"]
+squares = metadata["elements"]["spot_squares"]
+print(squares["grid_axes"])  # ['B', 'A']
+```
+
+- `spot_squares` records the number of cells per axis in `grid_side`, the
+  `grid_axes` and the display inset in grid cells in `spot_inset`. When an
+  image is present, `image_alignment` records the choice of `unregistered`
+  or `grid_extent`. Only the latter maps the squares into image pixels.
+- `tissue_image` records the `frame`, its `units` (`pixel`) and native `width` and
+  `height`. For TIFF, its `source` also records the resolved `tiff_series`
+  and `tiff_level`. Generated pyramid levels leave these values unchanged.
+
+The prepared layout has no format version.
 
 ## Supported layouts
 

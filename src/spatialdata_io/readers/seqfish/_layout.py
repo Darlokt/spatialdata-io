@@ -152,10 +152,11 @@ def discover_layout(
         return available
 
     layouts = tuple(_roi_layout(root, prefix, products(prefix), single=len(rois) == 1) for prefix in rois)
-    if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(roi.elements)):
+    # Even disjoint product sets would share a frame if their ROI names collided.
+    if conflicts := colliding_element_names(roi.discriminator for roi in layouts):
         message = (
-            f"Expected distinct repaired ROI names for keys and frames. "
-            f"Found ROIs {rois!r} produce keys {conflicts!r} equal ignoring case."
+            "Expected distinct repaired ROI names for keys and frames. "
+            f"Found repeated names equal ignoring case, including {conflicts[:3]!r}."
         )
         failure = ReaderFormatError(message)
         add_source_note(failure, _CONTEXT, root.path)

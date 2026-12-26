@@ -56,9 +56,8 @@ def _check_record(record: dict[str, JsonValue]) -> None:
 
 def _check_provenance(data: SpatialData, reader: str, format_version: str | None) -> None:
     """Check the import record against the fixture and its emitted products."""
-    assert data.attrs.keys().isdisjoint(
-        {"spatialdata_io_reader", "spatialdata_io_software_version", "spatialdata_io_format_version"}
-    )
+    # These are fresh imports. No reader-specific or flat provenance keys should survive.
+    assert data.attrs.keys() == {"spatialdata_io"}
     record = json_object(data.attrs, "spatialdata_io")
     expected = {"reader": reader, "package_version": __version__}
     if format_version is not None:

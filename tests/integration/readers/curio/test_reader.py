@@ -80,6 +80,7 @@ def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
     assert table.obs["cluster"].tolist() == ["10", "2", "0007"]
     assert table.obs["cluster"].cat.categories.tolist() == ["10", "2", "0007"]
     assert list(table.var.columns[-2:]) == ["MoransI_observed", "MoransI_p.value"]
+    assert table.var["MoransI_observed"].dtype == table.var["MoransI_p.value"].dtype == np.float64
     np.testing.assert_array_equal(table.var["MoransI_observed"], [0.4, np.nan, 0.8, np.nan])
     np.testing.assert_array_equal(table.var["MoransI_p.value"], [0.05, np.nan, 0.01, np.nan])
     metrics = table.uns["curio_metrics"]
@@ -89,6 +90,8 @@ def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
         ("Reads, total", "", "Run Metrics"),
     ]
     report = table.uns["curio_cluster_features"]
+    for frame in (metrics, report):
+        assert all(isinstance(dtype, pd.StringDtype) for dtype in frame.dtypes)
     assert list(report.columns) == ["gene", "cluster", "note"]
     assert report["gene"].tolist() == ["other"] * 3
     assert report["cluster"].tolist() == ["9", "9", "10"]
@@ -112,8 +115,7 @@ def _check_result(result: SpatialData, *, analysis: bool) -> None:
     check_mapping(get_transformation(circles, "global"), xy, numeric_array(table.obsm["spatial"]))
     np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
     assert result.attrs == {
-        "curio": {"sample_id": "sample"},
-        "spatialdata_io": {"reader": "curio", "package_version": __version__},
+        "spatialdata_io": {"reader": "curio", "package_version": __version__, "dataset": {"sample_id": "sample"}},
     }
 
 
@@ -253,6 +255,7 @@ def test_staged_cli_matches_python(
     assert not (tmp_path / "linked.zarr").exists()
     staged = runner.invoke(cli, [*args, "--path-policy", "relaxed"])
     assert staged.exit_code == 0, staged.exception
+    source.rename(tmp_path / "moved")
     _check_result(SpatialData.read(tmp_path / "linked.zarr"), analysis=True)
 
 

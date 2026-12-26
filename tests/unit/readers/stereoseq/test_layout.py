@@ -121,6 +121,12 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="serial disagreement"):
             _discover(tmp_path, "cells", overrides={"cells": original}, dataset_id="other")
 
+    def test_raster_calibration_requires_distinct_gefs(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="outs", products=("cells", "registered"))
+        fixture.adjusted_cells.hardlink_to(fixture.cells)
+        with pytest.raises(ReaderFormatError, match="duplicate source"):
+            _discover(tmp_path, "registered_images")
+
     def test_logical_analysis_names_survive_symlinks(self, tmp_path: Path) -> None:
         stored = tmp_path / "data"
         stored.touch()

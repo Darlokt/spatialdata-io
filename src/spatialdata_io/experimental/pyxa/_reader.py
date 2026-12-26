@@ -196,8 +196,9 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         For label lookups, use the native grid (``scale0`` in a pyramid).
         Generated coarser levels can omit small objects.
 
-        Result attributes record the reader, package version and
-        the revision suffix when RNA artifacts are selected.
+        ``attrs["spatialdata_io"]`` records the reader and package version.
+        Selecting RNA or segmentation files adds their revision suffix as
+        ``format_version``, including when requesting labels alone.
 
     Raises
     ------
@@ -214,7 +215,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     -----
     UserWarning
         If mosaic axes omit units and the reader uses the Stellaromics
-        micrometre convention. See ``attrs["pyxa"]["assumed_micrometre_axes"]`` for the affected axes.
+        micrometre convention. The affected axes are listed in
+        ``attrs["spatialdata_io"]["dataset"]["assumed_micrometre_axes"]``.
 
     Notes
     -----
@@ -343,9 +345,9 @@ def _read_products(
                 )
 
     result = SpatialData(tables=tables, points=points, shapes=shapes, images=images, labels=labels)
+    provenance = set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
     if grids.assumed_um_axes:
-        result.attrs["pyxa"] = {"assumed_micrometre_axes": list(grids.assumed_um_axes)}
-    set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
+        provenance["dataset"] = {"assumed_micrometre_axes": list(grids.assumed_um_axes)}
     return result
 
 

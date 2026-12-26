@@ -198,6 +198,7 @@ class StereoseqLayout:
     images: tuple[ImageSource, ...]
     pitch: int | None
     version: str | None
+    calibration_gefs: tuple[CountRole, ...]
 
 
 def population_stem(population: Population) -> str:
@@ -398,14 +399,10 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
     return result
 
 
-def _companion_pitch(root: DatasetRoot, paths: dict[CountRole, list[Path]], serial: str) -> int | None:
-    """Check all matching companion pitches using metadata alone."""
+def _companion_pitch(files: dict[CountRole, ArtifactFile], serial: str) -> int | None:
+    """Reconcile the pitch of all selected calibration GEFs without loading counts."""
     pitch = None
-    for role in _COUNT_ROLES:
-        if role not in paths:
-            continue
-        with reading(SourceIdentity("stereoseq", "image calibration")):
-            file = root.unique_file(paths[role])
+    for role, file in files.items():
         value = image_pitch(file, dataset_id=serial, cell=role != "bins")
         if pitch is not None and value != pitch:
             message = f"Expected common grid pitch {pitch} nm. Found conflicting pitch {value} nm."
@@ -487,8 +484,16 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
         with reading(_LAYOUT, root.path):
             message = "Expected a supported chip product or an explicit source. Found no available elements."
             raise ReaderFormatError(message)
-    _distinct((*targets.values(), *(a.file for a in analyses), *(r.file for r in selected)))
 
+    image_files = tuple(image.file for image in selected)
+    if not targets and not analyses and serial is not None:
+        with reading(SourceIdentity("stereoseq", "image calibration")):
+            companions = {role: root.unique_file(paths[role]) for role in _COUNT_ROLES if role in paths}
+        _distinct((*companions.values(), *image_files))
+        pitch = _companion_pitch(companions, serial)
+        return StereoseqLayout(root, serial, None, (), (), selected, pitch, None, tuple(companions))
+
+    _distinct((*targets.values(), *(a.file for a in analyses), *image_files))
     square = None
     if "bins" in targets:
         square = inspect_square(
@@ -501,7 +506,4 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     )
 
     pitch, version = reconcile_counts(cells if square is None else (square, *cells))
-    if selected and not targets and not analyses and serial is not None:
-        pitch = _companion_pitch(root, paths, serial)
-
-    return StereoseqLayout(root, serial, square, cells, analyses, selected, pitch, version)
+    return StereoseqLayout(root, serial, square, cells, analyses, selected, pitch, version, ())

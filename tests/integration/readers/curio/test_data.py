@@ -12,7 +12,7 @@ from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 
 from spatialdata_io import curio
-from tests._assertions import numeric_array
+from tests._assertions import json_object, numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,6 +34,7 @@ def test_choroid_plexus(require_test_dataset: Callable[[str], Path], tmp_path: P
     result.write(store)
 
     for data in (result, read_zarr(store)):
+        assert json_object(data.attrs, "spatialdata_io", "dataset") == {"sample_id": "GSM9431067_YA.6_ChP_Curio"}
         table = data.tables["table"]
         circles = data.shapes["spot_circles"]
         assert get_table_keys(table) == ("spot_circles", "region", "bead_id")

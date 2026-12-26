@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
 import h5py
@@ -108,16 +109,24 @@ def _spaceranger_release(software: str | None) -> str | None:
 
 
 def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> dict[str, JsonValue]:
-    """Publish only declared or resolved identity fields."""
-    values: dict[str, JsonValue] = {}
+    """Keep the resolved library name separate from the selected HDF5 declarations."""
+    dataset: dict[str, JsonValue] = {}
     if dataset_id is not None:
-        values["dataset_id"] = dataset_id
-    if counts is not None:
-        if (release := counts.spaceranger_version) is not None:
-            values["spaceranger_version"] = release
-        if counts.matrix_format_version is not None:
-            values["count_matrix_format_version"] = counts.matrix_format_version
-    return values
+        dataset["dataset_id"] = dataset_id
+    if counts is None:
+        return dataset
+
+    if counts.library_id is not None and counts.library_id != dataset_id:
+        dataset["library_id"] = counts.library_id
+
+    source: dict[str, JsonValue] = {}
+    if (release := counts.spaceranger_version) is not None:
+        source["spaceranger_version"] = release
+    if counts.matrix_format_version is not None:
+        source["count_matrix"] = {"format_version": counts.matrix_format_version}
+    if source:
+        dataset["source"] = source
+    return dataset
 
 
 def _scale_document(path: ArtifactFile) -> dict[str, object]:
@@ -201,10 +210,15 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
             chemistry = _text_attribute(attributes, "chemistry_description")
             software = _text_attribute(attributes, "software_version")
 
+            # A URI can have a single slash after its scheme, as in file:/path.
+            library = _text_attribute(attributes, "library_ids")
+            if library is not None and (":/" in library or PureWindowsPath(library.lstrip()).root):
+                library = None
+
             matrix_version: object = attributes.get("version")
             schema = None if matrix_version is None else decode_matrix_version(matrix_version)
             return CountMetadata(
-                library_id=_text_attribute(attributes, "library_ids"),
+                library_id=library,
                 chemistry_description=chemistry,
                 software_version=software,
                 matrix_format_version=schema,

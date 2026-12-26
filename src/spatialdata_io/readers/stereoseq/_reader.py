@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._cells import CellCounts
     from spatialdata_io.readers.stereoseq._layout import CountRole, Population, StereoseqLayout
@@ -279,6 +280,8 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))
     >>> list(slide.tables)
     ['bin_50_table']
+    >>> slide.attrs["spatialdata_io"]["dataset"]["dataset_id"]
+    'sample'
 
     In a GEF that stores both IDs and names, look up the first two
     display names by their stable IDs.
@@ -371,9 +374,14 @@ def _assemble(layout: StereoseqLayout, policy: InvalidGeometryPolicy, raster: Ra
             labels[image.name] = read_mask(image, raster=raster, transformations=image_frame)
 
     result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
+    record = set_reader_provenance(result.attrs, reader="stereoseq", format_version=layout.version)
     if layout.dataset_id is not None:
-        result.attrs["stereoseq"] = {"dataset_id": layout.dataset_id}
-    set_reader_provenance(result.attrs, reader="stereoseq", format_version=layout.version)
+        dataset: dict[str, JsonValue] = {"dataset_id": layout.dataset_id}
+        if layout.calibration_gefs:
+            dataset["source"] = {
+                "calibration_gefs": {"populations": list(layout.calibration_gefs), "resolution_nm": pitch}
+            }
+        record["dataset"] = dataset
     for file, sums in duplicates:
         warn_user(f"stereoseq {file.name}: " + "; ".join(map(str, sums)))
     return result

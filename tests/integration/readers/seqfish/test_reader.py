@@ -83,6 +83,7 @@ class TestSeqfish:
         store = tmp_path / "regions.zarr"
         result.write(store)
         stored = read_zarr(store)
+        assert stored.attrs == result.attrs
         for n, name in enumerate(("global", "Roi_1")):
             frame = f"roi_{name}"
             table = result.tables[f"table_{name}"]
@@ -106,7 +107,7 @@ class TestSeqfish:
             assert_array_equal(table.X.indptr, [0, 1, 2])
         with pytest.warns(UserWarning, match="ROI file prefix"):
             ordered = seqfish(root, elements=("cell_circles",), rois=("global", "Roi 1"))
-        assert json_object(ordered.attrs, "seqfish")["rois"] == [
+        assert json_object(ordered.attrs, "spatialdata_io", "dataset", "source")["rois"] == [
             {"prefix": "global", "discriminator": "global", "frame": "roi_global"},
             {"prefix": "Roi 1", "discriminator": "Roi_1", "frame": "roi_Roi_1"},
         ]
@@ -199,7 +200,7 @@ class TestSeqfish:
         points.write(path)
         root.rename(tmp_path / "moved")
         saved = read_zarr(path)
-        assert json_object(saved.attrs, "seqfish")["rois"] == [
+        assert json_object(saved.attrs, "spatialdata_io", "dataset", "source")["rois"] == [
             {"prefix": "Roi1", "discriminator": "Roi1", "frame": "global", "features": ["B", "A", "Unused"]}
         ]
         assert saved.points["transcripts_Roi1"].compute()["name"].tolist() == (["A"] if body.strip() else [])
@@ -425,14 +426,25 @@ def test_all_per_roi(tmp_path: Path) -> None:
     with pytest.raises(ReaderFormatError, match="no available elements"):
         seqfish(tmp_path, elements="all", rois=("C",))
 
-    (tmp_path / "B_CellCoordinates.csv").unlink()
     (tmp_path / "B_Segmentation.tiff").unlink()
+    with pytest.raises(ValueError, match=r"ROI 'B'.*table target"):
+        seqfish(tmp_path, elements="all")
+    (tmp_path / "B_CellCoordinates.csv").rename(tmp_path / "D_CellCoordinates.csv")
+    matrix = tmp_path / "B_CellxGene.csv"
+    matrix.write_text(matrix.read_text().replace("Zero", "Unused"))
     result = seqfish(tmp_path, elements="all")
     assert list(result.tables) == ["table_A"]
     assert list(result.labels) == ["cell_labels_A"]
     assert list(result.points) == ["transcripts_A", "transcripts_B"]
     assert "cell_circles_A" in result.shapes
     assert "cell_circles_B" not in result.shapes
+    store = tmp_path / "partial.zarr"
+    result.write(store)
+    assert json_object(read_zarr(store).attrs, "spatialdata_io", "dataset", "source")["rois"] == [
+        {"prefix": "A", "discriminator": "A", "frame": "roi_A", "features": ["GeneB", "GeneA", "Zero"]},
+        {"prefix": "B", "discriminator": "B", "frame": "roi_B", "features": ["GeneB", "GeneA", "Unused"]},
+        {"prefix": "D", "discriminator": "D", "frame": "roi_D"},
+    ]
     (tmp_path / "A_Segmentation.tiff").unlink()
     with pytest.raises(ValueError, match="table_target"):
         seqfish(tmp_path, elements="all")

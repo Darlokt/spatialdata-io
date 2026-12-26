@@ -49,8 +49,8 @@ def curio(
         ``tables["table"]`` contains the imported expression as finite canonical
         CSR array ``X`` in source bead and feature order. Its categorical
         ``obs["region"]`` links to ``shapes["spot_circles"]`` through the
-        original bead IDs in ``obs["bead_id"]``. The sample prefix is stored in
-        ``attrs["curio"]["sample_id"]`` alongside shared reader provenance.
+        original bead IDs in ``obs["bead_id"]``. The staged H5AD filename prefix
+        is stored in ``attrs["spatialdata_io"]["dataset"]["sample_id"]``.
 
         Native XY pixels move from ``obsm["X_spatial"]`` to ``obsm["spatial_pixels"]``.
         The source origin, signs and dtype are retained. The approximate scale
@@ -101,6 +101,8 @@ def curio(
 
     >>> from spatialdata_io import curio
     >>> sdata = curio("sample")
+    >>> sdata.attrs["spatialdata_io"]["dataset"]["sample_id"]
+    'sample'
     >>> sdata.tables["table"].obs["bead_id"].head(3).tolist()
     ['002', 'NA', '001']
 
@@ -119,8 +121,8 @@ def curio(
     table, circles, duplicates = build_beads(layout)
 
     result = SpatialData(tables={"table": table}, shapes={CIRCLES: circles})
-    result.attrs["curio"] = {"sample_id": layout.sample_id}
-    set_reader_provenance(result.attrs, reader="curio")
+    metadata = set_reader_provenance(result.attrs, reader="curio")
+    metadata["dataset"] = {"sample_id": layout.sample_id}
 
     if duplicates:
         warn_user(f"curio {layout.sample_id}_anndata.h5ad: " + "; ".join(map(str, duplicates)))

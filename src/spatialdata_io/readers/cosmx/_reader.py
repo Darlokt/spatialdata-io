@@ -108,7 +108,10 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     Returns
     -------
     spatialdata.SpatialData
-        Selected products, with the prefix and calibration in ``attrs["cosmx"]``.
+        Selected products and import metadata in ``attrs["spatialdata_io"]``.
+        The ``dataset`` record holds ``source.file_prefix`` and any supplied
+        ``pixel_size_um``. When transcripts are selected,
+        ``elements.transcripts.source.targets`` keeps all targets in matrix order.
 
         - ``tables["table"]`` follows metadata cell order. Its eager CSR counts
           follow the matrix feature order, including controls. Integer counts
@@ -179,6 +182,8 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     >>> counts = cosmx("export", elements=("table",))
     >>> list(counts.tables)
     ['table']
+    >>> counts.attrs["spatialdata_io"]["dataset"]["source"]["file_prefix"]
+    'Lung 5'
 
     Request the masks for this two-field export using its filename prefix.
 
@@ -224,11 +229,11 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         tables["table"] = build_table(expression, metadata, source.features, regions=regions, pixel_size_um=size)
 
     result = SpatialData(images=images, labels=labels, points=points, tables=tables)
-    identity: dict[str, JsonValue] = {"file_prefix": layout.file_prefix}
-    if source is not None and source.transcripts is not None:
-        identity["transcript_targets"] = list(source.features)
+    record = set_reader_provenance(result.attrs, reader="cosmx")
+    dataset: dict[str, JsonValue] = {"source": {"file_prefix": layout.file_prefix}}
     if size is not None:
-        identity["pixel_size_um"] = size
-    result.attrs["cosmx"] = identity
-    set_reader_provenance(result.attrs, reader="cosmx")
+        dataset["pixel_size_um"] = size
+    record["dataset"] = dataset
+    if source is not None and source.transcripts is not None:
+        record["elements"] = {"transcripts": {"source": {"targets": list(source.features)}}}
     return result

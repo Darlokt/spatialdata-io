@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -16,10 +17,11 @@ from spatialdata.models import get_table_keys
 from spatialdata.transformations import get_transformation
 from xarray import DataArray
 
+from spatialdata_io import __version__
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
-from tests.integration._coordinates import check_grid, check_mapping
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic, write_planes
 
@@ -99,11 +101,15 @@ class TestPyxa:
                 image_level=1,
             )
         assert executed == []
-        store = tmp_path / "region.zarr"
-        data.write(store)
-        for obj in (data, sd.read_zarr(store)):
-            assert json_object(obj.attrs, "pyxa")["assumed_micrometre_axes"] == ["z", "y", "x"]
-            assert json_object(obj.attrs, "spatialdata_io")["format_version"] == "v1"
+        for obj in before_and_after(data, tmp_path / "region.zarr"):
+            assert obj.attrs == {
+                "spatialdata_io": {
+                    "reader": "pyxa",
+                    "package_version": __version__,
+                    "format_version": "v1",
+                    "dataset": {"assumed_micrometre_axes": ["z", "y", "x"]},
+                }
+            }
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
             assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA", "unused"]
@@ -251,11 +257,10 @@ def test_all_segmentation_without_mosaic(tmp_path: Path) -> None:
     write_export(tmp_path)
     (tmp_path / "mosaic_3d.ome.zarr.zip").unlink()
     result = pyxa(tmp_path, elements="all")
-    store = tmp_path / "segmentation.zarr"
-    result.write(store)
-    for data in (result, sd.read_zarr(store)):
+    for data in before_and_after(result, tmp_path / "segmentation.zarr"):
         assert not data.labels
         assert not data.images
+        assert "dataset" not in json_object(data.attrs, "spatialdata_io")
         # Paired centroid columns give 0.5 µm per XY pixel and 1 µm per Z plane.
         for shapes in data.shapes.values():
             check_mapping(get_transformation(shapes, "global"), [[2, 4], [6, 2]], [[1, 2], [3, 1]])
@@ -269,12 +274,25 @@ def test_all_segmentation_without_mosaic(tmp_path: Path) -> None:
         pyxa(tmp_path, elements="all")
 
 
-def test_all_image_only(tmp_path: Path) -> None:
-    write_mosaic(tmp_path / "mosaic_3d.ome.zarr")
+@pytest.mark.filterwarnings("error:pyxa.*missing mosaic units:UserWarning")
+def test_all_image_only_with_declared_units(tmp_path: Path) -> None:
+    mosaic = tmp_path / "mosaic_3d.ome.zarr"
+    write_mosaic(mosaic, channels=("DAPI", "Cy3"), dtype=np.uint16)
+    header = mosaic / "zarr.json"
+    group = json.loads(header.read_text())
+    for axis in group["attributes"]["ome"]["multiscales"][0]["axes"][2:]:
+        axis["unit"] = "micrometer"
+    header.write_text(json.dumps(group))
     with pytest.raises(ValueError, match="label_level"):
         pyxa(tmp_path, elements="all", label_level=0)
     result = pyxa(tmp_path, elements="all")
-    assert [key for _, key, _ in result.gen_elements()] == ["mosaic_image"]
+    for data in before_and_after(result, tmp_path / "image.zarr"):
+        assert [key for _, key, _ in data.gen_elements()] == ["mosaic_image"]
+        assert data.attrs == {"spatialdata_io": {"reader": "pyxa", "package_version": __version__}}
+        image = data.images["mosaic_image"]
+        assert isinstance(image, DataArray)
+        assert image.c.to_numpy().tolist() == ["DAPI", "Cy3"]
+        np.testing.assert_array_equal(image[:, 4, 1, 3].to_numpy(), [150, 325])
 
 
 def test_all_segmentation_only(tmp_path: Path) -> None:

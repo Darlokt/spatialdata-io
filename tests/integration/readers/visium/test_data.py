@@ -49,10 +49,9 @@ class TestVisiumDownloadedWorkflow:
         assert isinstance(result.tables["table"].X, sparse.sparray)
         assert result.tables["table"].var_names.is_unique
         assert "format_version" not in json_object(result.attrs, "spatialdata_io")
-        assert result.attrs["visium"] == {
+        assert json_object(result.attrs, "spatialdata_io", "dataset") == {
             "dataset_id": dataset_id,
-            "spaceranger_version": software_version,
-            "count_matrix_format_version": 2,
+            "source": {"spaceranger_version": software_version, "count_matrix": {"format_version": 2}},
         }
 
     def test_cytassist_gene_and_antibody_counts_by_spot(self, require_test_dataset: Callable[[str], Path]) -> None:
@@ -62,10 +61,9 @@ class TestVisiumDownloadedWorkflow:
         circles = result.shapes["spot_circles"]
         assert set(result.images) == {"hires_image", "lowres_image"}
         assert set(table.obsm) == {"spatial_pixels"}
-        assert result.attrs["visium"] == {
+        assert json_object(result.attrs, "spatialdata_io", "dataset") == {
             "dataset_id": "CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer",
-            "spaceranger_version": "2.1.0",
-            "count_matrix_format_version": 2,
+            "source": {"spaceranger_version": "2.1.0", "count_matrix": {"format_version": 2}},
         }
         assert table.shape == (4169, 18120)
         assert isinstance(table.X, sparse.csr_array)

@@ -29,6 +29,8 @@ from tests.integration.readers.visium._fixtures import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+
 
 class TestCountEncodings:
     @pytest.mark.parametrize(
@@ -338,7 +340,7 @@ class TestSourceIdentity:
 
         result = visium(tmp_path)
 
-        assert json_object(result.attrs, "visium")["dataset_id"] == "legacy"
+        assert json_object(result.attrs, "spatialdata_io", "dataset")["dataset_id"] == "legacy"
         assert set(result.shapes) == {"spot_circles"}
         assert result.tables["table"].obs["region"].tolist() == ["spot_circles"] * 3
 
@@ -361,21 +363,43 @@ class TestSourceIdentity:
             "V1_Mouse_Brain_pixels",
         ]
         result.write(tmp_path / "result.zarr")
-        assert set(SpatialData.read(tmp_path / "result.zarr").shapes) == {"spot_circles"}
+        stored = SpatialData.read(tmp_path / "result.zarr")
+        assert set(stored.shapes) == {"spot_circles"}
+        dataset = json_object(stored.attrs, "spatialdata_io", "dataset")
+        assert dataset["dataset_id"] == "V1_Mouse_Brain"
+        assert dataset["library_id"] == "V1 Mouse:Brain"
 
     @pytest.mark.parametrize(
-        ("software_version", "release", "has_matrix_version"),
+        "library_id",
+        [b"/private/sample", rb"C:\private\sample", b"file:/private/sample", b"https://example.org/sample"],
+    )
+    def test_library_path_stays_private(self, tmp_path: Path, library_id: bytes) -> None:
+        _write_h5(tmp_path / "filtered_feature_bc_matrix.h5", library_id=library_id)
+        _write_spatial(tmp_path, version="v2")
+        with pytest.raises(ValueError, match="dataset_id is required"):
+            visium(tmp_path)
+
+        result = visium(tmp_path, dataset_id="slide")
+        assert "library_id" not in json_object(result.attrs, "spatialdata_io", "dataset")
+
+    @pytest.mark.parametrize(
+        ("software_version", "has_matrix_version", "expected_source"),
         [
-            ("spaceranger-4.1.0-rc1+vendor", "4.1.0-rc1+vendor", True),
-            ("spaceranger-", None, True),
-            ("spaceranger-   ", None, False),
-            ("development-build", None, False),
-            (None, None, True),
-            (None, None, False),
+            ("spaceranger-4.1.0-rc1+vendor", False, {"spaceranger_version": "4.1.0-rc1+vendor"}),
+            ("spaceranger-", True, {"count_matrix": {"format_version": 2}}),
+            ("spaceranger-   ", False, None),
+            ("development-build", False, None),
+            (None, True, {"count_matrix": {"format_version": 2}}),
+            (None, False, None),
         ],
     )
     def test_producer_metadata_stays_in_scope(
-        self, tmp_path: Path, software_version: str | None, release: str | None, *, has_matrix_version: bool
+        self,
+        tmp_path: Path,
+        software_version: str | None,
+        expected_source: dict[str, JsonValue] | None,
+        *,
+        has_matrix_version: bool,
     ) -> None:
         write_spots(tmp_path)
         path = tmp_path / "filtered_feature_bc_matrix.h5"
@@ -390,11 +414,14 @@ class TestSourceIdentity:
         result = visium(tmp_path)
 
         source_metadata = {"chemistry_description": "Synthetic chemistry"}
-        version_metadata: dict[str, int | str] = {"count_matrix_format_version": 2} if has_matrix_version else {}
         if software_version is not None:
             source_metadata["software_version"] = software_version
-        if release is not None:
-            version_metadata["spaceranger_version"] = release
         assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
-        assert result.attrs["visium"] == {"dataset_id": "sample", **version_metadata}
-        assert "format_version" not in json_object(result.attrs, "spatialdata_io")
+
+        metadata = json_object(result.attrs, "spatialdata_io")
+        assert "format_version" not in metadata
+        dataset = json_object(metadata, "dataset")
+        if expected_source is None:
+            assert "source" not in dataset
+        else:
+            assert dataset["source"] == expected_source

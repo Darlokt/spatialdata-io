@@ -139,8 +139,10 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         ``spot_squares`` by the complete ``spot_id`` in H5AD order. The
         ``spatial_grid`` embedding holds XY centres in ``dbit_<id>_grid``.
         Imported spatial values move to ``spatial_source``. The lazy CYX
-        ``tissue_image`` has its own pixel frame. Root ``dbit`` attributes
-        describe the selected grid, image and alignment.
+        ``tissue_image`` has its own pixel frame. In ``attrs["spatialdata_io"]``,
+        ``dataset`` identifies the acquisition. The ``spot_squares`` and
+        ``tissue_image`` records in ``elements`` describe the selected grids.
+        Joint reads record the alignment choice on the squares.
 
     Raises
     ------
@@ -161,9 +163,9 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     Keep image files available until computation or writing finishes.
     PNG and JPEG reads decode the whole frame, even for small crops.
 
-    Earlier reads used X=A and Y=B and sorted rows. This profile uses X=B
-    and Y=A, with centres half a cell below the one-based ordinals. Join
-    by full observation ID and check off-diagonal landmarks before overlay.
+    X follows B and Y follows A, with centres half a cell below the
+    one-based ordinals. Join by full observation ID and check off-diagonal
+    landmarks before overlay.
     No physical calibration is inferred. Native AtlasXBrowser directories
     and three-column paired maps need separate preparation.
 
@@ -178,6 +180,8 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
 
     >>> from spatialdata_io import dbit
     >>> sdata = dbit("dataset", elements=("spots",))
+    >>> sdata.attrs["spatialdata_io"]["elements"]["spot_squares"]["grid_axes"]
+    ['B', 'A']
     >>> sdata.tables["table"].obsm["spatial_grid"][:2].tolist()
     [[0.5, 1.5], [1.5, 0.5]]
     """
@@ -224,10 +228,12 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
             image_requested=image_requested,
             spots_requested=spots_requested,
         )
+
     images = {}
     shapes = {}
     tables = {}
-    metadata: dict[str, JsonValue] = {"dataset_id": layout.dataset_id}
+    records: dict[str, JsonValue] = {}
+
     grid = None
     if layout.image is not None:
         images["tissue_image"], grid = read_image(
@@ -238,22 +244,32 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
             tiff_level=tiff_level,
             raster=raster,
         )
-        metadata.update(image_frame=grid.frame, image_width=grid.width, image_height=grid.height)
+        image: dict[str, JsonValue] = {
+            "frame": grid.frame,
+            "units": "pixel",
+            "width": grid.width,
+            "height": grid.height,
+        }
         if grid.tiff is not None:
-            metadata.update(tiff_series=grid.tiff[0], tiff_level=grid.tiff[1])
+            series, level = grid.tiff
+            image["source"] = {"tiff_series": series, "tiff_level": level}
+        records["tissue_image"] = image
 
     duplicates: list[SparseDuplicateSummary] = []
     if isinstance(layout, SpotsLayout):
         tables["table"], shapes[SQUARES], side, duplicates = read_spots(
             layout, spot_inset=inset, aligned_image=grid if align else None
         )
-        metadata.update(grid_side=side, grid_axes=["B", "A"], spot_inset=inset)
+        squares: dict[str, JsonValue] = {"grid_side": side, "grid_axes": ["B", "A"], "spot_inset": inset}
         if grid is not None:
-            metadata["image_alignment"] = image_alignment
+            squares["image_alignment"] = image_alignment
+        records[SQUARES] = squares
 
     result = SpatialData(images=images, shapes=shapes, tables=tables)
-    result.attrs["dbit"] = metadata
-    set_reader_provenance(result.attrs, reader="dbit")
+    metadata = set_reader_provenance(result.attrs, reader="dbit")
+    metadata["dataset"] = {"dataset_id": layout.dataset_id}
+    metadata["elements"] = records
+
     if duplicates and isinstance(layout, SpotsLayout):
         warn_user(f"dbit {layout.table.name}: " + "; ".join(map(str, duplicates)))
     return result

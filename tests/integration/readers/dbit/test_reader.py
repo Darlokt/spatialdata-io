@@ -54,12 +54,23 @@ def test_source_order_and_annotations(tmp_path: Path) -> None:
     assert list(result.tables) == ["table"]
     assert list(result.shapes) == ["spot_squares"]
     assert not result.images
-    assert result.attrs["dbit"] == {"dataset_id": "table", "grid_side": 2, "grid_axes": ["B", "A"], "spot_inset": 0.125}
     assert isinstance(result.tables["table"].X, sparse.csr_array)
     assert isinstance(result.tables["table"].layers["counts"], sparse.csr_array)
     result.tables["table"].write_h5ad(tmp_path / "out.h5ad")
     result.write(tmp_path / "out.zarr")
     stored = sd.read_zarr(tmp_path / "out.zarr")
+    assert (
+        stored.attrs
+        == result.attrs
+        == {
+            "spatialdata_io": {
+                "reader": "dbit",
+                "package_version": __version__,
+                "dataset": {"dataset_id": "table"},
+                "elements": {"spot_squares": {"grid_side": 2, "grid_axes": ["B", "A"], "spot_inset": 0.125}},
+            }
+        }
+    )
     for data in (result, stored):
         squares = data.shapes["spot_squares"]
         assert squares.index.tolist() == IDS
@@ -70,7 +81,6 @@ def test_source_order_and_annotations(tmp_path: Path) -> None:
         assert get_transformation(squares, get_all=True) == {"dbit_table_grid": Identity()}
     for table in (result.tables["table"], stored.tables["table"], ad.read_h5ad(tmp_path / "out.h5ad")):
         _check_table(table, source)
-    assert result.attrs["spatialdata_io"] == {"reader": "dbit", "package_version": __version__}
 
 
 def _check_table(table: ad.AnnData, source: ad.AnnData) -> None:
@@ -317,10 +327,15 @@ class TestDbitImages:
             dest = tmp_path / f"level{level}.zarr"
             result.write(dest)
             for data in (result, sd.read_zarr(dest)):
-                meta = json_object(data.attrs, "dbit")
-                assert (meta["image_frame"], meta["image_width"], meta["image_height"]) == (frame, width, height)
-                assert (meta["tiff_series"], meta["tiff_level"]) == (1, level)
-                assert meta["image_alignment"] == "grid_extent"
+                elements = json_object(data.attrs, "spatialdata_io", "elements")
+                assert elements["tissue_image"] == {
+                    "frame": frame,
+                    "units": "pixel",
+                    "width": width,
+                    "height": height,
+                    "source": {"tiff_series": 1, "tiff_level": level},
+                }
+                assert json_object(elements, "spot_squares")["image_alignment"] == "grid_extent"
                 image = data.images["tissue_image"]
                 assert isinstance(image, DataTree)
                 assert set(get_transformation(image, get_all=True)) == {frame}
@@ -361,7 +376,8 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
         image = data.images["tissue_image"]
         assert set(get_transformation(image, get_all=True)) == {"dbit___image_pixels"}
         check_grid(image, "dbit___image_pixels", first=(0.5, 0.5), spacing=(1, 1))
-        assert json_object(data.attrs, "dbit")["image_alignment"] == "unregistered"
+        squares = json_object(data.attrs, "spatialdata_io", "elements", "spot_squares")
+        assert squares["image_alignment"] == "unregistered"
         assert data.tables["table"].obs_names.tolist() == IDS
     path.rename(tmp_path / "pixels")
     path.symlink_to("missing")
@@ -376,11 +392,10 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
     image = dbit(tmp_path, elements=["tissue_image"], dataset_id="other")
     assert not image.tables
     assert not image.shapes
-    assert image.attrs["dbit"] == {
-        "dataset_id": "other",
-        "image_frame": "dbit_other_image_pixels",
-        "image_width": 10,
-        "image_height": height,
+    metadata = json_object(image.attrs, "spatialdata_io")
+    assert metadata["dataset"] == {"dataset_id": "other"}
+    assert metadata["elements"] == {
+        "tissue_image": {"frame": "dbit_other_image_pixels", "units": "pixel", "width": 10, "height": height}
     }
 
 
@@ -530,6 +545,8 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
     root.rename(tmp_path / "removed")
     for path in ("cli.zarr", "python.zarr"):
         stored = sd.read_zarr(path)
+        assert stored.attrs == data.attrs
+        assert json_object(stored.attrs, "spatialdata_io", "elements", "spot_squares")["spot_inset"] == 0.0
         assert set(stored.images) == {"tissue_image"}
         assert set(stored.shapes) == {"spot_squares"}
         assert set(stored.tables) == {"table"}

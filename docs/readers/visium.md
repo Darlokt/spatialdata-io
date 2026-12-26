@@ -209,12 +209,29 @@ Derived names are repaired with a warning. For example, `V1 Mouse:Brain`
 becomes `V1_Mouse_Brain`. Image-only reads use local frames by default
 and never open counts to infer a name.
 
-`sdata.attrs["visium"]` records the resolved `dataset_id` when available.
-For HDF5 matrices, `spaceranger_version` is the full suffix of a
-`spaceranger-` software label, including prerelease and build identifiers.
-An empty or whitespace-only suffix leaves the version unset. The table
-metadata retains the literal label, including labels from other producers.
-The separate positive integer matrix `version` becomes `count_matrix_format_version`.
+### Import metadata
+
+The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+stores the resolved library name in
+`sdata.attrs["spatialdata_io"]["dataset"]["dataset_id"]`.
+If a caller override or name repair changes the HDF5 library ID,
+`dataset["library_id"]` preserves the original text. The reader ignores
+HDF5 IDs that are rooted paths or URLs when resolving and publishing the
+name. The table and coordinate frames use the resolved `dataset_id`.
+An image-only read without an explicit name omits `dataset`.
+
+When the selected HDF5 matrix declares versions, `dataset["source"]` keeps
+the producer release and the file format separate.
+
+- `spaceranger_version` is the full suffix of a `spaceranger-` software label,
+  including prerelease and build identifiers. An empty or whitespace-only
+  suffix leaves the version unset. The table's spatial library metadata
+  retains the literal label, including labels from other producers.
+- `count_matrix["format_version"]` is the positive integer HDF5 `version`.
+  It describes the matrix encoding only.
+
+MEX and image-only reads omit `source`. Neither the count matrix nor the
+position filename establishes a dataset format version.
 
 ## Coordinates and transformations
 

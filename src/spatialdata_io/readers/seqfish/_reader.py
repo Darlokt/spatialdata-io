@@ -192,9 +192,9 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
           in table order, otherwise coordinate order for circles and shared
           boundaries, otherwise source boundary order.
 
-        ``attrs["seqfish"]["rois"]`` records each prefix, discriminator,
-        frame and, for points, the ordered feature vocabulary. Provenance
-        records the software version. There is no reliable export version.
+        ``attrs["spatialdata_io"]["dataset"]["source"]["rois"]`` records
+        each prefix, discriminator, frame and, for points, the ordered
+        feature vocabulary. There is no reliable export version.
 
     Raises
     ------
@@ -236,6 +236,8 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     >>> counts = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
     >>> list(counts.tables)
     ['table_Roi1']
+    >>> counts.attrs["spatialdata_io"]["dataset"]["source"]["rois"]
+    [{'prefix': 'Roi1', 'discriminator': 'Roi1', 'frame': 'global'}]
 
     Include the cell circles and link the table to them.
 
@@ -266,7 +268,7 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     output = _Elements()
     records: list[JsonValue] = []
     for roi in layout.rois:
-        features = _read_roi(roi, roi.elements, output, options, policy=policy, table_target=table_target)
+        features = _read_roi(roi, output, options, policy=policy, table_target=table_target)
         record: dict[str, JsonValue] = {
             "prefix": roi.prefix,
             "discriminator": roi.discriminator,
@@ -279,14 +281,13 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     result = SpatialData(
         images=output.images, labels=output.labels, shapes=output.shapes, points=output.points, tables=output.tables
     )
-    result.attrs["seqfish"] = {"rois": records}
-    set_reader_provenance(result.attrs, reader="seqfish")
+    provenance = set_reader_provenance(result.attrs, reader="seqfish")
+    provenance["dataset"] = {"source": {"rois": records}}
     return result
 
 
-def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
+def _read_roi(
     roi: RoiLayout,
-    selected: frozenset[Element],
     output: _Elements,
     options: RasterOptions,
     *,
@@ -307,7 +308,7 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
     if pixels is not None:
         grid = inspect_dapi(pixels.dapi)
         labels = inspect_labels(pixels.labels, grid) if pixels.labels is not None else None
-        if "dapi_image" in selected:
+        if "dapi_image" in roi.elements:
             output.images[roi.key("dapi_image")] = read_image(grid, frame=roi.frame, options=options)
 
     counts = _read_expression(roi, files, output) if files is not None else None
@@ -341,7 +342,7 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
     if cells is not None and cell_path is not None:
         cells = cells if keep is None else cells.loc[keep]
         xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
-        if "cell_circles" in selected:
+        if "cell_circles" in roi.elements:
             with reading(CELLS_CONTEXT, cell_path):
                 output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame)
 
@@ -353,7 +354,7 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
                     counts, cells, xy, frame=roi.frame, keep=keep, region=region, target=target
                 )
 
-    return counts.features if counts is not None and "transcripts" in selected else None
+    return counts.features if counts is not None and "transcripts" in roi.elements else None
 
 
 def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _Elements) -> Counts:

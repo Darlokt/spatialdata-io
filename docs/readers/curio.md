@@ -63,9 +63,17 @@ The reader always returns a linked pair.
 | `tables["table"]` | Bead-by-feature AnnData in the original H5AD row and feature order |
 | `shapes["spot_circles"]` | One nominal capture circle per bead, indexed by the same bead IDs in the same order |
 
-`sdata.attrs["curio"]["sample_id"]` records the nonempty filename prefix.
-`sdata.attrs["spatialdata_io"]` identifies the reader and package version.
-These files supply no reliable pipeline version marker.
+### Import metadata
+
+Read the sample ID from `sdata.attrs["spatialdata_io"]["dataset"]["sample_id"]`.
+It preserves the exact prefix before `_anndata.h5ad` in the staged filename,
+even when the file links to a differently named target. The import record
+also identifies the reader and package version. These files supply no
+reliable dataset format version.
+
+[Saving the table separately](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+keeps its positions and selected analysis reports. The sample ID and circles
+remain in the SpatialData store.
 
 ### AnnData tables
 

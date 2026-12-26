@@ -22,6 +22,7 @@ from xarray import DataArray, DataTree
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.experimental.pyxa import _labels
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration.experimental.pyxa._fixtures import (
     append_invalid_plane,
     set_mixed_mosaic_units,
@@ -182,8 +183,7 @@ class TestPyxaLabels:
     ) -> None:
         root = write_export(tmp_path / "input", split=True)
         set_mixed_mosaic_units(root / "Region/mosaic/mosaic_3d.ome.zarr")
-        parquet = root / "ag_output" / "segmentation_geometries_v1.parquet"
-        expected = _finest_oracle(parquet)
+        expected = _finest_oracle(root / "ag_output/segmentation_geometries_v1.parquet")
         destination = tmp_path / "combined.zarr"
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
 
@@ -228,6 +228,7 @@ class TestPyxaLabels:
 
         root.rename(tmp_path / "moved-input")
         saved = read_zarr(destination)
+        assert json_object(saved.attrs, "spatialdata_io", "dataset") == {"assumed_micrometre_axes": ["y"]}
         labels = _label_array(saved)
         _assert_centroid_mapping(saved)
         assert_array_equal(labels.to_numpy(), expected)

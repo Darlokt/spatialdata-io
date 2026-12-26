@@ -16,6 +16,7 @@ from xarray import DataArray, DataTree
 from spatialdata_io._cli import cli
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration.experimental.pyxa._fixtures import append_invalid_plane, write_export, write_mosaic
 
 if TYPE_CHECKING:
@@ -210,6 +211,7 @@ class TestPyxaCommands:
         root.rename(tmp_path / "offline")
         restored = read_zarr(output)
         assert [key for _, key, _ in restored.gen_elements()] == [product]
+        assert json_object(restored.attrs, "spatialdata_io", "dataset") == {"assumed_micrometre_axes": ["z", "y", "x"]}
         raster = restored[product]
         assert isinstance(raster, DataArray)
         assert raster.to_numpy().max() == (3 if product == "cell_labels" else 174)

@@ -14,7 +14,8 @@ from spatialdata.transformations import Scale, get_transformation
 from xarray import DataTree
 
 from spatialdata_io._cli.commands.stereoseq import stereoseq_command
-from tests.integration.readers.stereoseq._fixtures import write_dataset
+from tests._assertions import json_object
+from tests.integration.readers.stereoseq._fixtures import write_dataset, write_square_gef
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -57,7 +58,9 @@ class TestStereoseqCommand:
 
     def test_staged_products(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
-        write_dataset(tmp_path / "task", family="outs", products=("cells", "analysis", "registered", "square"))
+        fixture = write_dataset(tmp_path / "task", family="outs", products=("cells", "analysis", "registered"))
+        # A version 4 square GEF and version 2 cells share a pitch but no format version.
+        write_square_gef(fixture.square, profile="id_and_name")
         relative = "outs/analysis/sample.cellbin_0.5.h5ad"
         (tmp_path / relative).mkdir(parents=True)
         args = [
@@ -82,10 +85,21 @@ class TestStereoseqCommand:
             "--scale-factors",
             "2",
         ]
-        result = CliRunner().invoke(stereoseq_command, args)
+        with pytest.warns(UserWarning, match="different schema versions"):
+            result = CliRunner().invoke(stereoseq_command, args)
         assert result.exit_code == 0, result.exception
         (tmp_path / "task").rename(tmp_path / "moved")
         restored = read_zarr("result.zarr")
+        metadata = json_object(restored.attrs, "spatialdata_io")
+        assert "format_version" not in metadata
+        assert metadata["dataset"] == {"dataset_id": "sample"}
+        analysis = restored.tables["cell_analysis_r0_5_table"]
+        assert analysis.uns["bin_type"] == "cell_bins"
+        assert analysis.uns["bin_size"] == 1
+        assert analysis.uns["resolution"] == 500
+        assert analysis.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["calibration"] == {
+            "global": "Matching raw GEF cells resolution = 500 nm per grid unit"
+        }
         assert set(restored.images) == {"HE_registered_image"}
         assert {k: get_table_keys(v)[0] for k, v in restored.tables.items()} == {
             "bin_50_table": "bin_50_points",

@@ -26,7 +26,7 @@ from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.cosmx import _transcripts, cosmx
-from tests._assertions import numeric_array
+from tests._assertions import json_object, numeric_array
 from tests.integration._coordinates import check_grid, check_mapping
 from tests.integration._elements import check_all_products
 from tests.integration.readers.cosmx._fixtures import (
@@ -231,8 +231,12 @@ class TestCosmx:
         assert list(result.labels) == ["fov_2_cell_labels", "fov_10_cell_labels"]
         assert list(result.points) == ["transcripts"]
         assert result.attrs == {
-            "cosmx": {"file_prefix": "Run_1", "transcript_targets": list(fixture.features)},
-            "spatialdata_io": {"reader": "cosmx", "package_version": __version__},
+            "spatialdata_io": {
+                "reader": "cosmx",
+                "package_version": __version__,
+                "dataset": {"source": {"file_prefix": "Run_1"}},
+                "elements": {"transcripts": {"source": {"targets": list(fixture.features)}}},
+            }
         }
         # Without calibration nothing is in global, which always means micrometres.
         assert sorted(result.coordinate_systems) == ["fov_10_pixels", "fov_2_pixels", "global_pixels"]
@@ -296,6 +300,8 @@ class TestCosmx:
         frame = "global_pixels" if pixel_size_um is None else "global"
         scale = 1 if pixel_size_um is None else pixel_size_um
         for result in (data, read_zarr(store)):
+            dataset = json_object(result.attrs, "spatialdata_io", "dataset")
+            assert dataset.get("pixel_size_um") == pixel_size_um
             table = result.tables["table"]
             points = result.points["transcripts"]
             events = points.compute()
@@ -551,7 +557,9 @@ class TestCosmx:
         assert "spatialdata_attrs" not in table.uns
         np.testing.assert_array_equal(_expression(table).toarray(), [[1, 0, 2, 0]])
         np.testing.assert_array_equal(table.obsm["spatial_global_pixels"], [[1002, 5005.5]])
-        assert result.attrs["cosmx"] == {"file_prefix": "_"}
+        record = json_object(result.attrs, "spatialdata_io")
+        assert record["dataset"] == {"source": {"file_prefix": "_"}}
+        assert "elements" not in record
 
     def test_independent_raster_families(self, tmp_path: Path) -> None:
         write_cosmx_dataset(tmp_path)
@@ -564,7 +572,9 @@ class TestCosmx:
         frame.to_csv(path, index=False)
         images = cosmx(tmp_path, elements=("composite_images",), pixel_size_um=0.25)
         assert _keys(images) == {"fov_2_composite_image", "fov_10_composite_image"}
-        assert images.attrs["cosmx"] == {"file_prefix": "Run_1", "pixel_size_um": 0.25}
+        record = json_object(images.attrs, "spatialdata_io")
+        assert record["dataset"] == {"source": {"file_prefix": "Run_1"}, "pixel_size_um": 0.25}
+        assert "elements" not in record
         (tmp_path / "CellComposite" / "bad").touch()
         masks = cosmx(tmp_path, elements=("cell_labels",))
         assert _keys(masks) == {"fov_2_cell_labels", "fov_10_cell_labels"}
@@ -607,21 +617,6 @@ class TestCosmx:
         with pytest.raises(ValueError, match="require"):
             cosmx(tmp_path, chunks=64)
 
-    def test_empty_transcripts_keep_panel_after_reopening(self, tmp_path: Path) -> None:
-        fixture = write_cosmx_dataset(tmp_path, rasters=False)
-        path = tmp_path / "Run_1_tx_file.csv"
-        path.write_text(path.read_text().splitlines()[0] + "\n")
-        tasks: list[object] = []
-        with Callback(pretask=lambda *args: tasks.append(args)):
-            result = cosmx(tmp_path, elements=("transcripts",))
-        assert not tasks
-        output = tmp_path / "empty.zarr"
-        result.write(output)
-        restored = read_zarr(output)
-        assert not restored.tables
-        assert restored.points["transcripts"].compute().empty
-        assert restored.attrs["cosmx"] == {"file_prefix": "Run_1", "transcript_targets": list(fixture.features)}
-
     def test_reserved_dask_category_is_rejected_without_a_scan(self, tmp_path: Path) -> None:
         write_cosmx_dataset(tmp_path, rasters=False)
         path = tmp_path / "Run_1_exprMat_file.csv"
@@ -640,19 +635,27 @@ class TestCosmx:
         assert any(str(path) in note for note in exc.value.__notes__)
         assert not tasks
 
-    @pytest.mark.parametrize("rows", [0, 1])
-    def test_points_only_persistence(self, tmp_path: Path, rows: int) -> None:
-        fixture = write_cosmx_dataset(tmp_path / "data", profile="atomx", rasters=False)
+    @pytest.mark.parametrize(("profile", "rows"), [("flat_2021", 0), ("atomx", 0), ("atomx", 1)])
+    def test_points_only_persistence(self, tmp_path: Path, profile: Literal["flat_2021", "atomx"], rows: int) -> None:
+        fixture = write_cosmx_dataset(tmp_path / "data", profile=profile, rasters=False)
         path = fixture.root / "Run_1_tx_file.csv"
         pd.read_csv(path).iloc[:rows].to_csv(path, index=False)
-        result = cosmx(fixture.root, elements=("transcripts",))
+        tasks: list[object] = []
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            result = cosmx(fixture.root, elements=("transcripts",))
+        assert not tasks
         points = result.points["transcripts"]
         before = points.compute()
         assert before["target"].cat.categories.tolist() == list(fixture.features)
         store = tmp_path / "events.zarr"
         result.write(store)
         fixture.root.rename(tmp_path / "unavailable")
-        restored = read_zarr(store).points["transcripts"]
+        reopened = read_zarr(store)
+        assert not reopened.tables
+        record = json_object(reopened.attrs, "spatialdata_io")
+        assert record["dataset"] == {"source": {"file_prefix": "Run_1"}}
+        assert record["elements"] == {"transcripts": {"source": {"targets": list(fixture.features)}}}
+        restored = reopened.points["transcripts"]
         after = restored.compute()
         assert len(after) == rows
         assert list(after) == list(before)
@@ -700,7 +703,7 @@ class TestCosmx:
         actual = read_zarr(tmp_path / "cli-cells.zarr")
         assert_spatial_data_objects_are_identical(actual, expected)
         assert _keys(actual) == {"table", "fov_2_cell_labels", "fov_10_cell_labels"}
-        assert actual.attrs["cosmx"] == {"file_prefix": "Lung 5"}
+        assert json_object(actual.attrs, "spatialdata_io", "dataset") == {"source": {"file_prefix": "Lung 5"}}
         table = actual.tables["table"]
         assert list(get_table_keys(table)[0]) == ["fov_2_cell_labels", "fov_10_cell_labels"]
         assert table.obs["region"].tolist() == ["fov_2_cell_labels"] * 2 + ["fov_10_cell_labels"] * 2

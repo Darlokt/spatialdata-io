@@ -76,8 +76,6 @@ Choose a [selection](#selecting-elements) that fits your export.
 FOV numbers are positive uint64 values. The reader emits the families in
 numeric order, so `F002` precedes `F010`. Their keys use `2` and `10`.
 Look up stored elements by key because storage can change iteration order.
-`sdata.attrs["cosmx"]` contains `file_prefix` and the numeric `pixel_size_um`
-when supplied. The reader and package version are recorded separately.
 
 ### AnnData tables
 
@@ -102,6 +100,22 @@ match the complete metadata population.
   without cells have no table region. A masks-only read can cover a subset of
   FOVs. The reader checks the maximum ID against each selected mask's dtype
   without reading pixels to establish membership.
+
+## Import metadata
+
+Set `m = sdata.attrs["spatialdata_io"]` after reading the export or reopening
+the Zarr store. This [import snapshot](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+includes `reader` and `package_version`. The flat files do not establish a
+dataset format version.
+
+| Lookup | Meaning |
+| --- | --- |
+| `m["dataset"]["source"]["file_prefix"]` | Literal CSV prefix of the selected export, whether inferred or supplied. |
+| `m["dataset"]["pixel_size_um"]` | Micrometres per global pixel, present only when you supplied the scale. |
+| `m["elements"]["transcripts"]["source"]["targets"]` | All target names in count matrix column order, including controls and unused targets. Present whenever the result includes transcripts, even with no events or no table. |
+
+Use the [transformations](#coordinates-and-transformations) on each image
+and mask for its local and global mappings, including the Y reflection.
 
 ## Supported layouts
 
@@ -248,10 +262,9 @@ Event values are checked during computation or writing.
 The categorical `target` uses the full matrix vocabulary, including unused
 features. The feature name `__UNKNOWN_CATEGORIES__` is reserved for
 transcript reads. A wholly empty points element retains categories in memory.
-After a Parquet round trip its unused categories may be lost. Whenever
-transcripts are selected, the complete target list in count-column order
-is available in `sdata.attrs["cosmx"]["transcript_targets"]`, including
-for points-only reads. Empty points have no defined spatial extent.
+After a Parquet round trip its unused categories may be lost. Use the
+[import metadata](#import-metadata) to recover the full vocabulary.
+Empty points have no defined spatial extent.
 
 ### CSV grammar
 

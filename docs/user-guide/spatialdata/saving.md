@@ -69,7 +69,7 @@ Other fields depend on the reader and your selection. For example,
 of each image in `provenance["elements"][image_key]["channels"]` in channel
 order. Use the same key as in `stored.images`.
 
-After a [Curio conversion](../../readers/curio.md#output), `stored.attrs["curio"]["sample_id"]`
+After a [Curio conversion](../../readers/curio.md#import-metadata), `provenance["dataset"]["sample_id"]`
 identifies the sample. With analysis enabled, the bead table also contains
 the metrics report in `stored.tables["table"].uns["curio_metrics"]`.
 [Saving just that AnnData table](legacy_anndata.md#use-or-save-a-reader-table)

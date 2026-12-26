@@ -99,6 +99,41 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
+- [Visium](docs/readers/visium.md#import-metadata) replaces `attrs["visium"]`
+  with `dataset` under `attrs["spatialdata_io"]`. When the resolved `dataset_id`
+  differs, `library_id` preserves the original HDF5 name. Rooted paths and
+  URLs no longer supply a library ID.
+  Read the producer release from `source.spaceranger_version`
+  and the former `count_matrix_format_version` from `source.count_matrix.format_version`.
+
+- [Stereo-seq](docs/readers/stereoseq.md#import-metadata) moves the chip serial
+  from `attrs["stereoseq"]` to `attrs["spatialdata_io"]["dataset"]["dataset_id"]`.
+  Calibrated raster-only imports identify the contributing GEF populations
+  and their common pitch in `dataset.source.calibration_gefs`. A single GEF
+  cannot represent multiple calibration populations through file aliases.
+
+- [CosMx](docs/readers/cosmx.md#import-metadata) replaces `attrs["cosmx"]`
+  with records under `attrs["spatialdata_io"]`. The export prefix moves to
+  `dataset.source.file_prefix`, caller calibration to `dataset.pixel_size_um`
+  and `transcript_targets` to `elements.transcripts.source.targets`.
+
+- [DBiT](docs/readers/dbit.md#import-metadata) replaces `attrs["dbit"]` with
+  `dataset.dataset_id` and element records in `attrs["spatialdata_io"]`.
+  Read grid geometry and alignment from `elements.spot_squares` and the
+  native image dimensions, frame and TIFF selection from `elements.tissue_image`.
+
+- [seqFISH](docs/readers/seqfish.md#import-metadata) moves `attrs["seqfish"]["rois"]`
+  to `attrs["spatialdata_io"]["dataset"]["source"]["rois"]`. ROI names that
+  resolve to the same discriminator now fail even when their products differ.
+
+- [Pyxa](docs/readers/pyxa.md#import-metadata) moves `assumed_micrometre_axes`
+  from `attrs["pyxa"]` to `attrs["spatialdata_io"]["dataset"]`. The field
+  appears only when a selected grid needs a unit assumption.
+
+- [Curio](docs/readers/curio.md#import-metadata) moves the sample ID from
+  `attrs["curio"]["sample_id"]` to `attrs["spatialdata_io"]["dataset"]["sample_id"]`.
+  Analysis reports stay in the bead table.
+
 - [MERSCOPE](docs/readers/merscope.md#import-metadata) replaces
   `attrs["merscope"]` with records under `attrs["spatialdata_io"]`.
   Region and slide identifiers move to `dataset`, analysis and segmentation
@@ -303,8 +338,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Keys are now `table`, `cell_boundaries`, `cell_boundaries_z<N>`, `transcripts`
   and `mosaic_z<N>` across samples. [MERSCOPE guide](docs/readers/merscope.md)
 - **CosMx.** Replace `include_*` options with `elements` or repeated `--elements`.
-  Remove `dataset_id`. The metadata prefix selects the acquisition and is stored
-  in `attrs["cosmx"]`. Keys are `table`, `transcripts`, `fov_<n>_composite_image`
+  Remove `dataset_id`. The metadata prefix selects the acquisition.
+  Keys are `table`, `transcripts`, `fov_<n>_composite_image`
   and `fov_<n>_cell_labels`. A standalone table skips registration and has no
   `region` column. Positive transcript assignments must match metadata.
   Native raster rows are preserved. The transform carries the reflection and
@@ -437,9 +472,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 - MERSCOPE, Pyxa, Atera and Xenium reject the reserved Dask feature name
   `__UNKNOWN_CATEGORIES__` before it triggers an eager scan of transcript data.
 
-- CosMx stores the ordered transcript target list in
-  `sdata.attrs["cosmx"]["transcript_targets"]` so it survives even when
-  there are no events.
+- CosMx retains the [ordered transcript targets](docs/readers/cosmx.md#import-metadata)
+  even when there are no events.
 
 - TIFF inspection preserves the reader and file path in exception notes
   when a recognized TIFF header is truncated.

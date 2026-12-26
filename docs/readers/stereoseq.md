@@ -250,7 +250,11 @@ An unnamed `bin1_img.tif` or `bin1_img_tissue_cut.tif` can share a chip calibrat
 
 Each DNA nanoball forms a round capture spot. A square bin groups those spots by grid position. For example, bin50 sums counts across 50 rows × 50 columns. At a pitch of 500 nm between neighbouring spot centres, the bin spans 25 µm per side, including the gaps between spots. The reader returns a point at the bin’s stored upper-left grid position. [SAW glossary](https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.0/getting-started/glossary), [STOmics bin coordinates](https://github.com/STOmics/Stereopy/issues/366)
 
-Raw tables retain `uns["stereoseq"]["origin"]` and `["resolution"]`. All elements retain their local grid origin. All selected count and analysis products must agree on physical pitch. Selected raw products with conflicting origins fail. Corresponding analysis must agree with its GEF. Analysis-only input does not establish a chip origin and preserves its local coordinates. Separately cropped or recentered artifacts require an established common-frame contract rather than an assumed offset.
+All selected count and analysis products must agree on physical pitch.
+Selected raw products with conflicting origins fail. Corresponding analysis
+must agree with its GEF. Analysis-only input preserves local coordinates
+without establishing a chip origin. The reader applies no offset to align
+separately cropped or recentered artifacts.
 
 ### Cell contours
 
@@ -268,6 +272,43 @@ Original and adjusted cell populations are filtered independently. Analyses
 are checked against the original population and keep their own rows and
 point targets. Masks stay unchanged. The source area remains an independent
 measurement and imposes no extra area threshold.
+
+## Import metadata
+
+For the [default cell read](#quick-conversion), inspect the chip serial
+and the grid used to convert positions to micrometres.
+
+```python
+metadata = cells.attrs["spatialdata_io"]
+grid = cells.tables["cell_table"].uns["stereoseq"]
+print(metadata["dataset"]["dataset_id"], grid["origin"], grid["resolution"])
+```
+
+The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+contains `reader` and `package_version`. Other fields depend on the selection.
+
+- `dataset.dataset_id` is the selected or inferred chip serial, preserved as
+  text. A standalone expression raster with no identifiable chip has no
+  `dataset` record.
+- `format_version` is `gef-<n>` when all selected count GEFs declare the
+  same positive integer `version`. A missing declaration omits this field.
+  Conflicting declarations also produce a warning. A GEF version does not
+  identify a SAW release. Reads without counts omit `format_version`.
+- When companion GEFs calibrate a raster-only read,
+  `dataset.source.calibration_gefs` records their common `resolution_nm`
+  in nanometres per grid site and their `populations` in the order
+  `bins`, `cells`, `adjusted_cells`, omitting absent populations. Each
+  population must come from a distinct physical file, even for calibration alone.
+  No count tables are loaded.
+
+Each raw table keeps its own `uns["stereoseq"]`. The [GEF fields](https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format)
+`minX` and `minY` on square expression datasets or `offsetX` and `offsetY`
+on cell files supply the XY grid `origin`. The corresponding `resolution`
+is the pitch in nanometres per site. Imported analyses retain their own
+H5AD annotations. Each table's
+`uns["spatialdata_io_positions"]["coordinates"]["spatial"]["calibration"]`
+identifies the pitch source, including a matching GEF for a paired analysis.
+These table fields travel with a separately saved H5AD.
 
 ## Format-specific behavior
 
@@ -299,7 +340,7 @@ dtype, float32 through 2²⁴ and float64 through 2⁵³.
 
 See [AnnData tables](#anndata-tables) for the retained summaries.
 
-### GEF storage and provenance
+### GEF storage
 
 Each GEF stores its groups and datasets in the selected file. HDF5 soft and external links, virtual datasets, and external dataset storage are rejected.
 Square-bin names identify a unique positive numeric size. Two names for the
@@ -307,8 +348,6 @@ same size, such as `bin1` and `bin01`, are ambiguous in both count reading and
 image-only calibration.
 
 Different selected sizes must refer to distinct HDF5 groups. When present, `bin_type` must be `Bin` for square files or `CellBin` for cell files. Selected grids must have compatible origins and pitches.
-
-`sdata.attrs["spatialdata_io"]` records the reader and package version. The inferred or selected chip appears in `sdata.attrs["stereoseq"]["dataset_id"]` when known. A common positive integer `version` on all selected count GEFs sets `sdata.attrs["spatialdata_io"]["format_version"]` to `gef-<n>`. Directory names do not establish the SAW release. Missing or conflicting versions omit the format version, and conflicting declared versions warn. Image-only and analysis-only reads omit it even if a companion GEF calibrates images.
 
 Protein, H5MU/OMNI and microorganism products are outside this reader's scope.
 The reader treats a `.protein` token immediately before a GEF or analysis
