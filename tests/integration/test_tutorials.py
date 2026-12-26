@@ -17,8 +17,9 @@ from spatialdata_io import __version__
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
-from tests.integration._guides import run_guide
-from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bundle
+from tests.integration._guides import guide_text, run_guide
+from tests.integration.readers.stereoseq._fixtures import write_dataset, write_square_gef
+from tests.integration.readers.xenium._fixtures import HE_KEYPOINTS, XOA_3_0, XOA_4_0, Options, write_xenium_bundle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,11 +35,13 @@ def test_first_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: py
     assert capsys.readouterr().out.splitlines() == ["('c', 'y', 'x') (2, 3, 4)", "[4, 5, 6, 7]"]
 
 
+@pytest.mark.cli
 @pytest.mark.xenium
 def test_first_conversion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    runner: CliRunner,
     require_test_dataset: Callable[[str], Path],
 ) -> None:
     shutil.copytree(require_test_dataset("xenium_prime_mouse_ileum"), tmp_path / "mouse-ileum")
@@ -49,7 +52,7 @@ def test_first_conversion(
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == ["(23, 5006)", "['cell_labels']", "('c', 'y', 'x')"]
     assert lines[-3:-1] == ["(23, 5006)", "['cell_labels', 'nucleus_labels']"]
-    restored = namespace["restored"]
+    restored = namespace["stored"]
     assert isinstance(restored, SpatialData)
     cells = restored.tables["table"]
     assert get_table_keys(cells) == ("cell_labels", "region", "label_id")
@@ -58,7 +61,9 @@ def test_first_conversion(
     assert isinstance(positions, np.ndarray)
     np.testing.assert_allclose(positions[0], [422.65, 287.56], atol=0.005)
 
-    # Each follow-up starts in a fresh session with only the saved store available.
+    # Follow the shell route through the same checks with only its saved store available.
+    (tmp_path / "mouse-ileum.zarr").rename(tmp_path / "python.zarr")
+    _run_cli_example(runner, "getting-started/first-conversion.md")
     (tmp_path / "mouse-ileum").rename(tmp_path / "offline")
     run_guide("getting-started/first-conversion.md", {}, heading="Locate a cell in its mask")
     assert capsys.readouterr().out.strip() == "1353 1988 1 1"
@@ -78,9 +83,8 @@ def test_first_conversion(
     assert capsys.readouterr().out.splitlines()[-3:] == ["xenium", __version__, "5.0.0"]
 
 
-def _run_cli_example(runner: CliRunner, page: str) -> None:
-    guide = Path(__file__).parents[2] / "docs" / page
-    command = guide.read_text(encoding="utf-8").split("```bash\npython -m spatialdata_io ", 1)[1].split("```", 1)[0]
+def _run_cli_example(runner: CliRunner, page: str, *, heading: str | None = None) -> None:
+    command = guide_text(page, heading).split("```bash\npython -m spatialdata_io ", 1)[1].split("```", 1)[0]
     result = runner.invoke(cli, shlex.split(command.replace("\\\n", " ")))
     assert result.exit_code == 0, result.output
 
@@ -100,6 +104,8 @@ def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ru
     bundle.root.rename("offline")
     namespace: dict[str, object] = {}
     run_guide("user-guide/spatialdata/saving.md", namespace)
+    coordinates = {"stored": namespace["stored"]}
+    run_guide("user-guide/spatialdata/tables.md", coordinates, heading="Check coordinate units and frames")
     for path in ("python.zarr", "sample.zarr"):
         stored = read_zarr(path)
         metadata = json_object(stored.attrs, "spatialdata_io")
@@ -115,6 +121,37 @@ def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ru
         cells = stored.tables["table"]
         assert get_table_keys(cells) == ("cell_labels", "region", "label_id")
         assert cells.obs_names.tolist() == list(bundle.barcodes)
+
+
+@pytest.mark.cli
+@pytest.mark.xenium
+def test_saved_alignment_example(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "outs"
+    write_xenium_bundle(root, XOA_4_0, Options(aligned=("he",)))
+    (root / "synthetic_keypoints.csv").write_text(HE_KEYPOINTS, encoding="utf-8")
+    page = "readers/xenium_alignment.md"
+    _run_cli_example(runner, page)
+    root.rename("offline")
+    run_guide(page, {}, heading="Check the alignment")
+    assert capsys.readouterr().out.strip() == "global keypoints not_applicable"
+
+
+@pytest.mark.cli
+@pytest.mark.stereoseq
+def test_stereoseq_mixed_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner) -> None:
+    monkeypatch.chdir(tmp_path)
+    task = write_dataset(tmp_path / "task", family="outs", products=("registered", "cells", "square", "analysis"))
+    write_square_gef(task.square.with_name("sample.gef"), bins=(1,))
+    page = "readers/stereoseq.md"
+    namespace: dict[str, object] = {}
+    run_guide(page, namespace, heading="Combine counts, clustering and microscopy")
+    _run_cli_example(runner, page, heading="Combine outputs on the command line")
+    for data in (namespace["sdata"], read_zarr("result.zarr")):
+        assert isinstance(data, SpatialData)
+        assert set(data.tables) == {"bin_50_table", "cell_table", "cell_analysis_r0_5_table"}
 
 
 @pytest.mark.cli

@@ -27,7 +27,12 @@ Choose one method and a new output directory.
 ```python
 from spatialdata_io import seqfish
 
-sdata = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
+sdata = seqfish(
+    "dataset",
+    elements=("table",),
+    rois=("Roi1",),
+    table_target=None,
+)
 sdata.write("sample.zarr")
 ```
 :::
@@ -79,7 +84,12 @@ Circles need positive areas for all retained cells. Look up a circle by cell ID.
 ```python
 from spatialdata_io import seqfish
 
-cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
+cells = seqfish(
+    "dataset",
+    elements=("table", "cell_circles"),
+    rois=("Roi1",),
+    table_target="cell_circles",
+)
 first_id = cells.tables["table_Roi1"].obs["instance_id"].iloc[0]
 circle = cells.shapes["cell_circles_Roi1"].loc[first_id]
 print(first_id, circle["radius"])

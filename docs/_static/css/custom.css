@@ -100,6 +100,7 @@ html[data-theme="dark"] {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
+    margin-bottom: 1rem;
 }
 
 .start-actions p {
@@ -114,7 +115,16 @@ html[data-theme="dark"] {
 }
 
 @media (max-width: 575px) {
-    .reader-catalog thead {
+    article .highlight pre {
+        font-size: 0.8125rem;
+        padding-inline: 0.625rem;
+    }
+
+    article .sd-tab-content {
+        padding-inline: 0.375rem;
+    }
+
+    .stack-on-mobile thead {
         position: absolute;
         clip-path: inset(50%);
         width: 1px;
@@ -122,24 +132,45 @@ html[data-theme="dark"] {
         overflow: hidden;
     }
 
-    .reader-catalog tr:not([hidden]),
-    .reader-catalog td {
+    article :is(table.stack-on-mobile, table.autosummary),
+    article :is(.stack-on-mobile, .autosummary) :is(tbody, tr:not([hidden]), td) {
         display: block;
+        width: 100%;
     }
 
-    .reader-catalog td {
-        padding: 0.15rem 0.5rem;
+    article :is(.stack-on-mobile, .autosummary) td {
+        padding: 0.25rem 0.75rem;
         border: none;
+        overflow-wrap: anywhere;
+        white-space: normal;
+    }
+
+    .stack-on-mobile td::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--pst-color-text-base);
+    }
+
+    .stack-on-mobile tr {
+        border-bottom: 1px solid var(--pst-color-border);
+    }
+
+    .reader-catalog td:first-child::before {
+        display: none;
+    }
+
+    article :is(.stack-on-mobile, .autosummary) td:first-child {
+        padding-top: 0.75rem;
     }
 
     .reader-catalog td:first-child {
-        padding-top: 0.75rem;
         font-weight: bold;
     }
 
-    .reader-catalog td:last-child {
+    article :is(.stack-on-mobile, .autosummary) td:last-child {
         padding-bottom: 0.75rem;
-        font-size: 0.9rem;
     }
 }
 

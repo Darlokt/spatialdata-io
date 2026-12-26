@@ -61,7 +61,11 @@ matrix without reading the segmentation mask.
 ```python
 from spatialdata_io import xenium
 
-sdata = xenium("mouse-ileum", elements=("table", "cell_circles"), table_target="cell_circles")
+sdata = xenium(
+    "mouse-ileum",
+    elements=("table", "cell_circles"),
+    table_target="cell_circles",
+)
 sdata.write("circles.zarr")
 ```
 :::

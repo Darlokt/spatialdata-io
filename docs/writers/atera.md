@@ -63,6 +63,24 @@ listed under [AnnData tables](../readers/atera.md#anndata-tables). If you normal
 select a raw count layer with `x_layer="counts"` or `--x-layer counts`.
 Counts must be nonnegative integers that fit in int32.
 
+Check any annotations you added before exporting. The writer includes
+extra `obs` and `var` columns. Plain text columns must contain only strings.
+Missing values in plain text, integer or boolean columns prevent export.
+Embeddings in `obsm` and `varm` must be numeric, two-dimensional NumPy arrays.
+The writer skips `obsm["spatial"]`.
+
+For a column of repeated labels such as `review_status` with values
+`"yes"`, `"no"` and missing entries, use a categorical column to preserve
+the missing entries. Work on a copy of the annotated table in `data`.
+
+```python
+from spatialdata_io import write_atera_cell_feature_matrix
+
+export = data.tables["table"].copy()
+export.obs["review_status"] = export.obs["review_status"].astype("category")
+write_atera_cell_feature_matrix(export, "reviewed.zarr.zip")
+```
+
 ### Choose the storage order
 
 The default writes cell-major CSR. To write the optional

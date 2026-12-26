@@ -43,6 +43,7 @@ or check the {option}`command options <python -m spatialdata_io curio --input>`.
 
 ### Inspect the result in Python
 
+Use `sdata` from the Python tab or set `sdata = stored` after reopening.
 Look up the first bead by ID and compare its centre in pixels and micrometres.
 
 ```python

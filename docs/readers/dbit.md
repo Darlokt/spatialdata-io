@@ -45,6 +45,7 @@ or check the {option}`command options <python -m spatialdata_io dbit --input>`.
 
 ### Inspect the result in Python
 
+Use `sdata` from the Python tab or set `sdata = stored` after reopening.
 Check a spot with **different B and A positions** to catch swapped axes.
 Choose its row in the table.
 

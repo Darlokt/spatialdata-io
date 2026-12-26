@@ -148,7 +148,10 @@ Start with an in-memory AnnData called `adata`. For a single
 with embedded previews, the XY coordinates must index the full-resolution image.
 
 ```python
-from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
+from spatialdata_io.converters.legacy_anndata import (
+    from_legacy_anndata,
+    to_legacy_anndata,
+)
 
 imported = from_legacy_anndata(adata)
 ```

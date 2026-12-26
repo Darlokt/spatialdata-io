@@ -24,7 +24,10 @@ until writing finishes.
 ```python
 from spatialdata_io import akoya_qptiff
 
-sdata = akoya_qptiff("scans/Tonsil_Scan1.qptiff", scale_factors=())
+sdata = akoya_qptiff(
+    "scans/Tonsil_Scan1.qptiff",
+    scale_factors=(),
+)
 sdata.write("sample.zarr")
 ```
 :::

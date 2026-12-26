@@ -23,7 +23,10 @@ until writing finishes.
 ```python
 from spatialdata_io import mcmicro
 
-sdata = mcmicro("run", elements=("registered_image",))
+sdata = mcmicro(
+    "run",
+    elements=("registered_image",),
+)
 sdata.write("sample.zarr")
 ```
 :::

@@ -37,18 +37,28 @@ python -m spatialdata_io xenium -i outs -o xenium.zarr --he-alignment similarity
 
 ### Check the alignment
 
-In automatic mode with both H&E inputs, the reader checks the supplied
-matrix against the landmarks. An unreadable check or a median residual
-above ten full-resolution morphology pixels triggers a warning.
-The matrix remains in use. Verify alignment before measuring cell positions.
+Reopen the store you just wrote to check which transform it contains.
 
 ```python
-from spatialdata_io import xenium
+from spatialdata import read_zarr
 
-sdata = xenium("outs")
-registration = sdata.attrs["spatialdata_io"]["elements"]["he_image"]["registration"]
-print(registration["frame"], registration["transform_source"], registration["landmark_check"])
+sdata = read_zarr("xenium.zarr")
+elements = sdata.attrs["spatialdata_io"]["elements"]
+registration = elements["he_image"]["registration"]
+print(
+    registration["frame"],
+    registration["transform_source"],
+    registration["landmark_check"],
+)
 ```
+
+For the similarity fit above, expect `global keypoints not_applicable`.
+The landmarks determined the fit, so they cannot independently check it.
+
+If you used **automatic alignment** with both H&E inputs, the reader checks
+the supplied matrix against the landmarks. An unreadable check or a median
+residual above ten full-resolution morphology pixels triggers a warning.
+The matrix remains in use. Verify alignment before measuring cell positions.
 
 :::{dropdown} Registration fields and landmark requirements
 
@@ -151,8 +161,14 @@ from spatialdata.transformations import get_transformation
 
 from spatialdata_io import xenium_explorer_selection
 
-he_to_global = get_transformation(sdata.images["he_image"], to_coordinate_system="global")
-sdata["annotated_regions"] = xenium_explorer_selection("he_annotations.geojson", image_to_global=he_to_global)
+he_to_global = get_transformation(
+    sdata.images["he_image"],
+    to_coordinate_system="global",
+)
+sdata["annotated_regions"] = xenium_explorer_selection(
+    "he_annotations.geojson",
+    image_to_global=he_to_global,
+)
 ```
 
 :::{dropdown} Supported selection files and annotations
@@ -175,7 +191,10 @@ within the region.
 ```python
 from spatialdata import transform
 
-regions = transform(sdata.shapes["annotated_regions"], to_coordinate_system="global")
+regions = transform(
+    sdata.shapes["annotated_regions"],
+    to_coordinate_system="global",
+)
 roi = regions.geometry.loc["Selection 1"]
 cells = transform(sdata.shapes["cell_boundaries"], to_coordinate_system="global")
 cell_ids = cells.index[cells.geometry.covered_by(roi)]
@@ -198,8 +217,14 @@ from spatialdata.transformations import get_transformation
 table = sdata.tables["table"]
 cell_id = table.obs_names[0]  # replace with the cell of interest
 x_um, y_um = table[cell_id, :].obsm["spatial"][0]
-image_to_global = get_transformation(sdata.images["he_image"], to_coordinate_system="global")
-matrix = image_to_global.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
+image_to_global = get_transformation(
+    sdata.images["he_image"],
+    to_coordinate_system="global",
+)
+matrix = image_to_global.to_affine_matrix(
+    input_axes=("x", "y"),
+    output_axes=("x", "y"),
+)
 column, row, _ = np.linalg.solve(matrix, [x_um, y_um, 1.0])
 ```
 

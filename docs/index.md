@@ -76,13 +76,15 @@ stored = read_zarr("sample.zarr")
 print(stored)
 ```
 
+If you see `no parent found for` a label, [check its table link](user-guide/troubleshooting.md#no-parent-found-for-a-label).
+
 ## Where to go next
 
 - **Start from a file.** [Read an image or GeoJSON](readers/generic.md)
   or [import a spatial AnnData](user-guide/spatialdata/legacy_anndata.md#import-an-older-spatial-anndata).
 - **Customize the conversion.** [Choose elements](user-guide/spatialdata/selection.md), look up
   [Python arguments](reference/api.md) or check [CLI options](reference/cli.md#commands-and-options).
-- **Check the result.** [Inspect table links](user-guide/spatialdata/tables.md), [check coordinates](user-guide/spatialdata/tables.md#check-coordinate-units-and-frames)
+- **Check the result.** [Inspect table links](user-guide/spatialdata/saving.md#check-a-linked-table), [check coordinates](user-guide/spatialdata/tables.md#check-coordinate-units-and-frames)
   or [troubleshoot a conversion](user-guide/troubleshooting.md).
 
 ## About the project

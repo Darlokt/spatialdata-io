@@ -23,9 +23,9 @@ Choose one method and a new output directory.
 :sync: python
 
 ```python
-from spatialdata_io.experimental import pyxa
+from spatialdata_io import experimental
 
-cells = pyxa("region")
+cells = experimental.pyxa("region")
 cells.write("sample.zarr")
 ```
 :::
@@ -378,7 +378,8 @@ if isinstance(labels, DataTree):
 window = {"z": 0, "y": slice(0, 128), "x": slice(0, 128)}
 values = labels.isel(window).to_numpy()
 ids = np.unique(values[values > 0])
-cells_in_window = table.obs.set_index("label_id").loc[ids, ["cell_id", "Cluster"]]
+by_label = table.obs.set_index("label_id")
+cells_in_window = by_label.loc[ids, ["cell_id", "Cluster"]]
 print(cells_in_window.head())
 ```
 

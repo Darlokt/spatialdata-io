@@ -183,17 +183,21 @@ inspection should print `barcode-a 20.0 10.0`.
 
 `tests.integration._guides.run_guide` runs every fenced Python block on a
 page in order, including alternative workflows. To run just the inspection
-on a reopened store, pass its exact `###` heading and the variables it needs.
+on a reopened store, pass the heading text and the variables it needs.
 
 ```python
 from tests.integration._guides import run_guide
 
-run_guide("readers/visium.md", {"sdata": stored}, heading="Inspect the result in Python")
+run_guide(
+    "readers/visium.md",
+    {"sdata": stored},
+    heading="Inspect the result in Python",
+)
 ```
 
-The helper cannot select a `##` section or run shell commands. Add a test
-for each workflow you want to cover. Update it when moving a page or
-renaming a heading.
+With a heading, the helper runs the Python blocks directly under that
+heading (`##` or deeper), stopping at the next heading. Test shell commands
+separately. Update the test when moving a page or renaming a heading.
 
 Run two examples offline. The Visium test runs the Python guide and checks
 calibration. The Xenium test compares the Python and CLI stores from the
@@ -209,8 +213,8 @@ uv run --no-sync pytest -q --no-cov \
 
 In `tests/integration/test_tutorials.py`, `_convert_both_tabs` runs the
 Python blocks, renames the store and calls `_run_cli_example`. That helper
-runs only the first Bash block starting with `python -m spatialdata_io `.
-Test additional commands separately.
+runs the first Bash block starting with `python -m spatialdata_io ` on
+the page or under the specified heading.
 
 ```{literalinclude} ../../tests/integration/test_tutorials.py
 :language: python

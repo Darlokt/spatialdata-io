@@ -1,20 +1,19 @@
 # Reader tables and coordinates
 
-Start with `list(sdata.tables)` to see which tables the reader returned. Each
-table is an AnnData object. Rows in `obs` can represent spots, beads, bins,
+Each table is an AnnData object. Rows in `obs` can represent spots, beads, bins,
 cells or nuclei. An image-only read can have no table. The [reader guides](../../readers/index.md) identify each
 table, its measured population, feature order, annotations and spatial targets.
 
 Open the [tutorial store](../../getting-started/first-conversion.md#write-and-reopen-the-experiment)
 to see the cells and the first few gene names. For another dataset, choose
-one of the keys printed by `list(sdata.tables)`.
+one of the keys printed by `list(stored.tables)`.
 
 ```python
 from spatialdata import read_zarr
 
-sdata = read_zarr("mouse-ileum.zarr")
-print(list(sdata.tables))
-table = sdata.tables["table"]
+stored = read_zarr("mouse-ileum.zarr")
+print(list(stored.tables))
+table = stored.tables["table"]
 print(table.shape)
 print(table.var_names[:4].tolist())
 ```
@@ -69,9 +68,11 @@ To change a link or join tables after conversion, see
 
 Check what the positions represent before measuring distances.
 For images and masks, [check raster calibration](rasters.md#check-raster-calibration).
-For the Xenium table above, inspect the declaration for `obsm["spatial"]`.
+With the Xenium store from the [homepage](../../index.md#convert-a-dataset)
+or tutorial open as `stored`, inspect the declaration for `obsm["spatial"]`.
 
 ```python
+table = stored.tables["table"]
 description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
 print(description["position"], description["units"], description["frame"])
 ```

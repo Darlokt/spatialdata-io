@@ -76,8 +76,12 @@ Each bin covers 50 × 50 DNA nanoball (DNB) sites. At 500 nm pitch that is
   defaults. Select `cells` and `adjusted_cells` together to compare populations.
   Set `cell_geometry="polygon"` for [contours](#cell-contours) instead of centroids.
 
-This SAW 8 example reads bin 50, original cells, clustering at resolution
-0.5 and registered HE microscopy.
+### Combine counts, clustering and microscopy
+
+For the [SAW 8 layout](#saw-8-0-8-1-and-8-2-layouts), choose the tissue
+GEF explicitly when the full GEF is also present. This example reads
+bin 50, original cells, clustering at resolution 0.5 and registered HE microscopy.
+Use the [same selection on the command line](#combine-outputs-on-the-command-line).
 
 ```python
 from spatialdata_io import stereoseq
@@ -86,6 +90,7 @@ sdata = stereoseq(
     "task",
     elements=("bins", "cells", "analyses", "registered_images"),
     bin_sizes=(50,),
+    square_counts_file="outs/feature_expression/sample.tissue.gef",
     analysis_files=("outs/analysis/sample.cellbin_0.5.h5ad",),
     scale_factors=(2, 2),
 )
@@ -428,11 +433,12 @@ potentially a full plane for a single compressed strip.
 
 ## Combine outputs on the command line
 
-Reproduce the [mixed selection](#selecting-elements) from a staged task.
+Reproduce the [mixed selection](#combine-counts-clustering-and-microscopy) from a staged task.
 
 ```bash
 python -m spatialdata_io stereoseq -i task -o result.zarr \
     --elements bins --elements cells --elements analyses --elements registered_images \
+    --square-counts-file outs/feature_expression/sample.tissue.gef \
     --bin-sizes 50 --analysis-files outs/analysis/sample.cellbin_0.5.h5ad \
     --scale-factors 2 --scale-factors 2
 ```

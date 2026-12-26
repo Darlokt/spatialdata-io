@@ -31,8 +31,22 @@ Save it as `convert.sh` and run `bash convert.sh run/slide1 run/slide2`.
 Use distinct sample names and fresh destinations. Measure memory and disk
 usage on one sample before running several conversions in parallel. Each successful command
 saves the table and cell mask. If a command fails, the script stops.
-Check the failed sample before retrying it separately. A directory can
-exist even when a write did not finish.
+
+### Retry one failed sample
+
+A failed write can leave a partial store. After fixing the input, retry
+only that sample with a fresh destination. For example, if `slide1` failed,
+leave `results/slide1.zarr` untouched and run
+
+```bash
+python -m spatialdata_io xenium \
+    -i run/slide1/outs -o results/slide1-retry.zarr \
+    --elements table --elements cell_labels
+```
+
+[Verify the new store](spatialdata/saving.md#reopen-the-store) with
+`read_zarr("results/slide1-retry.zarr")`. Use that path for downstream
+tasks. Resume the batch with only the samples that have yet to run.
 
 ## Stage a Nextflow task
 

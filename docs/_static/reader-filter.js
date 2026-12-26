@@ -3,18 +3,35 @@ for (const catalog of document.querySelectorAll(".reader-catalog")) {
     const filter = catalog.querySelector(".reader-filter");
     const query = filter.querySelector("input");
     const status = filter.querySelector("output");
-    const rows = [...catalog.querySelectorAll("tbody tr")];
+
+    // Accept Python and CLI names, and any version of a numbered file pair.
+    function normalize(text) {
+        return text.toLowerCase().replace(/_v\d+(?=\.)/g, "_v").replaceAll("_", "-");
+    }
+
+    const readers = Array.from(catalog.querySelectorAll("tbody tr"), row => ({
+        row,
+        name: normalize(row.querySelector("a").textContent.replace("Experimental", "").trim()),
+        text: normalize(row.textContent),
+        suffixes: Array.from(row.querySelectorAll("code"), code => code.textContent)
+            .filter(value => value.startsWith("_") || value.startsWith("."))
+            .map(normalize),
+    }));
 
     function filterReaders() {
-        const words = query.value.toLowerCase().trim().split(/\s+/);
+        const input = normalize(query.value.trim());
+        const words = input.split(/\s+/);
+        // An exact reader name such as ISS takes precedence over fragments of "tissue".
+        const exact = readers.find(reader => reader.name === input);
         let matches = 0;
-        for (const row of rows) {
-            const text = row.textContent.toLowerCase();
-            row.hidden = !words.every(word => text.includes(word));
-            if (!row.hidden) matches++;
+        for (const reader of readers) {
+            reader.row.hidden = exact
+                ? reader !== exact
+                : !words.every(word => reader.text.includes(word) || reader.suffixes.some(s => word.endsWith(s)));
+            if (!reader.row.hidden) matches++;
         }
         status.textContent = matches
-            ? `${matches} of ${rows.length} readers`
+            ? `${matches} of ${readers.length} readers`
             : "No match. Try a shorter filename or vendor name.";
     }
 

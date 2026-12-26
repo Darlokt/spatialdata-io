@@ -35,8 +35,8 @@ bibtex_bibfiles = ["project/references.bib"]
 typehints_defaults = "braces"
 always_use_bars_union = True
 myst_url_schemes = ("http", "https", "mailto")
-# Preserve double hyphens in generated Click help so users can copy options.
-smartquotes_action = "qe"
+# Keep shell quotes and double hyphens copyable in generated Click help.
+smartquotes = False
 # Keep console prompts and output visible while copying only the input code.
 copybutton_exclude = ".linenos, .gp, .go"
 
@@ -54,7 +54,7 @@ intersphinx_mapping = {
 templates_path = ["_templates"]
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
-html_js_files = [("reader-filter.js", {"defer": "defer"})]
+html_js_files = [(name, {"defer": "defer"}) for name in ("reader-filter.js", "tables.js")]
 html_logo = "_static/img/spatialdata_io.svg"
 html_favicon = "_static/img/spatialdata_icon.svg"
 html_theme_options = {

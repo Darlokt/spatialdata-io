@@ -25,8 +25,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot, PathPolicy
+from spatialdata_io.readers._utils.errors import (
+    ReaderFormatError,
+    SourceIdentity,
+    reading,
+)
+from spatialdata_io.readers._utils.paths.artifacts import (
+    ArtifactFile,
+    DatasetRoot,
+    PathPolicy,
+)
 
 MASK = SourceIdentity("example", "cell_labels")
 
@@ -115,7 +123,11 @@ def example(
         raise TypeError(message)
     raster = make_raster_options(scale_factors, chunks)
     with reading(MASK):
-        layout = discover_layout(path, cell_labels_file=cell_labels_file, path_policy=path_policy)
+        layout = discover_layout(
+            path,
+            cell_labels_file=cell_labels_file,
+            path_policy=path_policy,
+        )
     with reading(MASK, layout.labels):
         labels = read_labels(layout.labels, raster)
     result = SpatialData(labels={"cell_labels": labels})

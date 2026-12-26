@@ -51,7 +51,13 @@ from spatialdata import read_zarr
 
 from spatialdata_io import generic_to_zarr
 
-generic_to_zarr("slide.tif", output="slide.zarr", name="slide", coordinate_system="slide_pixels", data_axes="cyx")
+generic_to_zarr(
+    "slide.tif",
+    output="slide.zarr",
+    name="slide",
+    coordinate_system="slide_pixels",
+    data_axes="cyx",
+)
 reopened = read_zarr("slide.zarr")
 print(reopened.images["slide"].isel(c=0, y=1).values.tolist())
 ```

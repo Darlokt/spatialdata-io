@@ -24,7 +24,13 @@ Choose one method and a new output directory.
 ```python
 from spatialdata_io import merscope
 
-sdata = merscope("slide/region", elements=("table", "cell_boundaries"))
+sdata = merscope(
+    "slide/region",
+    elements=(
+        "table",
+        "cell_boundaries",
+    ),
+)
 sdata.write("sample.zarr")
 ```
 :::

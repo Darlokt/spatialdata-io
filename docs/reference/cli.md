@@ -40,6 +40,7 @@ The sample contains 23 cells and 5,006 features. The second line prints
 `('cell_labels', 'region', 'label_id')`. Each row's `label_id` identifies a
 cell in the `cell_labels` mask. The [full tutorial](../getting-started/first-conversion.md)
 also reads images, boundaries and transcripts.
+If you see `no parent found for` a label, [check its table link](../user-guide/troubleshooting.md#no-parent-found-for-a-label).
 
 ## Adapt the command to your files
 

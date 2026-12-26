@@ -8,8 +8,8 @@ choose the [reader for your format](../readers/index.md) and check its output
 names. The steps to save and reopen the store are the same across dataset readers.
 
 [Install spatialdata-io](installation.md) and start in an empty working
-directory. To run the conversion in a shell, follow the
-[command-line example](../reference/cli.md) after extracting the sample.
+directory. After extracting the sample, choose the [command line](#convert-on-the-command-line)
+or [Python](#read-the-cells-and-find-their-segmentation).
 
 ## Get the experiment
 
@@ -32,9 +32,22 @@ That directory should contain `experiment.xenium`, `cell_feature_matrix.h5`,
 Leave the inner Zarr ZIPs in place.
 ```
 
+## Convert on the command line
+
+To save the full experiment in one step, run this command from the
+directory containing `mouse-ileum/`.
+
+```bash
+python -m spatialdata_io xenium \
+    -i mouse-ileum -o mouse-ileum.zarr
+```
+
+Once it succeeds, skip the Python conversion and
+[locate a cell in its mask](#locate-a-cell-in-its-mask) in a fresh Python session.
+
 ## Read the cells and find their segmentation
 
-Run the Python examples in order. Pass the directory containing
+If you chose Python, run these examples in order. Pass the directory containing
 `experiment.xenium` to the Xenium reader. This experiment's morphology image
 has several resolutions. Inspect the axes at [native resolution](../user-guide/spatialdata/rasters.md#select-the-base-array)
 using `scale0`.
@@ -45,8 +58,10 @@ from spatialdata_io import xenium
 sdata = xenium("mouse-ileum")
 cells = sdata.tables["table"]
 print(cells.shape)
-print(cells.obs["region"].unique().tolist())
-print(sdata.images["morphology_focus"]["scale0"]["image"].dims)
+regions = cells.obs["region"].unique()
+print(regions.tolist())
+focus = sdata.images["morphology_focus"]
+print(focus["scale0"]["image"].dims)
 ```
 
 The output gives the table shape, the linked segmentation and the image axes.
@@ -65,7 +80,8 @@ value of that cell in `sdata.labels["cell_labels"]`. See the first three
 identifiers and their XY centroids in micrometres.
 
 ```python
-print(cells.obs[["region", "label_id"]].head(3))
+columns = ["region", "label_id"]
+print(cells.obs[columns].head(3))
 print(cells.obsm["spatial"][:3])
 ```
 
@@ -86,17 +102,24 @@ dataset available while you write the store.
 
 ```python
 from spatialdata import read_zarr
-from spatialdata.models import get_table_keys
+from spatialdata.models import (
+    get_table_keys,
+)
 
 sdata.write("mouse-ileum.zarr")
-restored = read_zarr("mouse-ileum.zarr")
-reloaded_cells = restored.tables["table"]
+stored = read_zarr("mouse-ileum.zarr")
+saved = stored.tables["table"]
 
-assert get_table_keys(reloaded_cells) == ("cell_labels", "region", "label_id")
-print(reloaded_cells.shape)
-print(sorted(restored.labels))
-assert reloaded_cells.obs_names.equals(cells.obs_names)
-assert (reloaded_cells.X != cells.X).nnz == 0
+assert get_table_keys(saved) == (
+    "cell_labels",
+    "region",
+    "label_id",
+)
+print(saved.shape)
+print(sorted(stored.labels))
+cell_ids = cells.obs_names
+assert saved.obs_names.equals(cell_ids)
+assert (saved.X != cells.X).nnz == 0
 ```
 
 You now have a `mouse-ileum.zarr/` directory containing the cells, images,
@@ -111,30 +134,56 @@ If you see `no parent found for` a label while reopening, see
 ### Locate a cell in its mask
 
 This optional check works in a fresh session with just the saved store.
-Look up the pixel containing the first cell's centroid. The table gives **x, y** in
-micrometres. The mask uses **row, column** in pixels. Invert the mask's
-transformation to go from the `global` frame to the native grid.
+Open the cell table and select the native resolution of the mask.
 
 ```python
 import numpy as np
 from spatialdata import read_zarr
-from spatialdata.transformations import get_transformation
+from spatialdata.transformations import (
+    get_transformation,
+)
 from xarray import DataTree
 
 stored = read_zarr("mouse-ileum.zarr")
 table = stored.tables["table"]
 mask = stored.labels["cell_labels"]
-pixels = mask["scale0"]["image"] if isinstance(mask, DataTree) else mask
+if isinstance(mask, DataTree):
+    pixels = mask["scale0"]["image"]
+else:
+    pixels = mask
+```
 
-to_global = get_transformation(mask, to_coordinate_system="global")
-to_pixels = to_global.inverse().to_affine_matrix(("x", "y"), ("x", "y"))
+The table gives **x, y** in micrometres. Invert the mask's transformation
+to map the first cell's centroid from `global` to the native pixel grid.
+
+```python
+to_global = get_transformation(
+    mask,
+    to_coordinate_system="global",
+)
+axes = ("x", "y")
+to_pixels = to_global.inverse()
+matrix = to_pixels.to_affine_matrix(
+    axes,
+    axes,
+)
 x_um, y_um = table.obsm["spatial"][0]
-x, y, _ = to_pixels @ [x_um, y_um, 1]
+x, y, _ = matrix @ [x_um, y_um, 1]
 column, row = np.floor([x, y]).astype(int)
-if not (0 <= row < pixels.sizes["y"] and 0 <= column < pixels.sizes["x"]):
-    raise ValueError("Centroid outside the cell mask")
-label = pixels.isel(y=row, x=column).to_numpy().item()
-print(row, column, label, table.obs["label_id"].iloc[0])
+```
+
+Index the mask in **row, column** order and compare the pixel value with
+the cell's `label_id`.
+
+```python
+inside_y = 0 <= row < pixels.sizes["y"]
+inside_x = 0 <= column < pixels.sizes["x"]
+if not (inside_x and inside_y):
+    raise ValueError("Outside the mask")
+pixel = pixels.isel(y=row, x=column)
+label = pixel.to_numpy().item()
+expected = table.obs["label_id"].iloc[0]
+print(row, column, label, expected)
 ```
 
 You should see `1353 1988 1 1`. Pixel centres on this grid start at

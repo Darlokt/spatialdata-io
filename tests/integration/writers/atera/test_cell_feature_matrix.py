@@ -17,6 +17,7 @@ from zarr.storage import ZipStore
 
 from spatialdata_io import atera, write_atera_cell_feature_matrix
 from spatialdata_io._cli import cli
+from tests.integration._guides import run_guide
 from tests.integration.readers.atera._fixtures import (
     COUNTS,
     DESCRIPTORS,
@@ -48,6 +49,24 @@ def _dataset(root: Path) -> SpatialData:
 def test_docstring_write_atera_cell_feature_matrix(tmp_path: Path, run_docstring: RunDocstring) -> None:
     _dataset(tmp_path / "ROI")
     run_docstring(write_atera_cell_feature_matrix)
+
+
+def test_guide_preserves_missing_review_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = _dataset(tmp_path / "source")
+    obs = data.tables["table"].obs
+    assert isinstance(obs, pd.DataFrame)
+    obs["review_status"] = ["yes", "no", None]
+    original = obs["review_status"].copy()
+    monkeypatch.chdir(tmp_path)
+    run_guide("writers/atera.md", {"data": data}, heading="Use an existing table")
+    pd.testing.assert_series_equal(obs["review_status"], original)
+
+    write_manifest(tmp_path)
+    (tmp_path / "reviewed.zarr.zip").rename(tmp_path / "cell_feature_matrix.zarr.zip")
+    restored = atera(tmp_path, elements=("table",), table_target=None, feature_types="all")
+    result = restored.tables["table"].obs
+    assert isinstance(result, pd.DataFrame)
+    pd.testing.assert_series_equal(result["review_status"], original.astype("category"))
 
 
 def test_native_roundtrip(tmp_path: Path) -> None:

@@ -32,7 +32,11 @@ until writing finishes.
 ```python
 from spatialdata_io import visium_hd
 
-sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
+sdata = visium_hd(
+    "outs",
+    elements=("bins",),
+    bin_sizes=(8, 16),
+)
 sdata.write("sample.zarr")
 ```
 :::
@@ -116,6 +120,8 @@ the named products. Omit `"bins"` from it to skip all bin tables.
 | Load nucleus outlines | `elements=("nucleus_boundaries",)` | Nucleus polygons and a feature slice when no counts are selected |
 | [Derive nucleus counts](#derived-nucleus-counts) | `elements=("nucleus_table",)` | Cell matrix, nucleus polygons, barcode mappings and raw 2 µm feature counts |
 
+To keep both tables, [save cell and nucleus counts with polygons](#save-cell-and-nucleus-counts-with-polygons).
+
 **Images and segmentation require native 2 µm positions and scale factors.**
 Keep the feature slice for CytAssist or when selecting no counts.
 A native grid used only for calibration needs no matrix. With
@@ -137,7 +143,12 @@ For a probe-based assay, use `bin_counts="raw_probe"` with `bin_sizes=(2,)`.
 ```python
 from spatialdata_io import visium_hd
 
-probes = visium_hd("outs", elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
+probes = visium_hd(
+    "outs",
+    elements=("bins",),
+    bin_sizes=(2,),
+    bin_counts="raw_probe",
+)
 ```
 
 This reads `raw_probe_bc_matrix.h5`, including off-tissue barcodes and
@@ -194,7 +205,12 @@ registration and its fallback warning.
 ```python
 from spatialdata_io import visium_hd
 
-sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+sdata = visium_hd(
+    "outs",
+    elements=("bins",),
+    bin_sizes=(8,),
+    bin_geometry="source_points",
+)
 ```
 
 ```bash
@@ -250,8 +266,15 @@ sdata = visium_hd(
     bin_geometry="squares",
     fullres_image_file="tissue_image.tif",
 )
-annotations = geojson("annotations.geojson", coordinate_system="microscope_pixels", invalid_geometries="raise")
-image_to_slide = get_transformation(sdata.images["fullres_image"], to_coordinate_system="global")
+annotations = geojson(
+    "annotations.geojson",
+    coordinate_system="microscope_pixels",
+    invalid_geometries="raise",
+)
+image_to_slide = get_transformation(
+    sdata.images["fullres_image"],
+    to_coordinate_system="global",
+)
 set_transformation(annotations, image_to_slide, to_coordinate_system="global")
 roi = transform(annotations, to_coordinate_system="global").geometry.union_all()
 
@@ -410,7 +433,11 @@ record = sdata.attrs["spatialdata_io"]
 dataset = record["dataset"]
 source = dataset["source"]
 registration = dataset["registration"]
-print(registration["transform_source"], registration["frame"], registration["units"])
+print(
+    registration["transform_source"],
+    registration["frame"],
+    registration["units"],
+)
 print(source["microns_per_pixel"])
 ```
 
@@ -490,7 +517,11 @@ barcode mappings. Choose one method and a new destination.
 ```python
 from spatialdata_io import visium_hd
 
-segmented = visium_hd("outs", elements=("cell_table", "nucleus_table"), cell_counts="raw")
+segmented = visium_hd(
+    "outs",
+    elements=("cell_table", "nucleus_table"),
+    cell_counts="raw",
+)
 segmented.write("segmentation.zarr")
 ```
 

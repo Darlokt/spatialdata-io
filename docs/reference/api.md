@@ -169,7 +169,10 @@ inside the handler's scope because decoding can fail during computation.
 import logging
 
 from spatialdata_io import xenium
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
+from spatialdata_io.readers._utils.errors import (
+    RasterFormatError,
+    ReaderFormatError,
+)
 
 try:
     sample = xenium("mouse-ileum", elements=("cell_labels",), scale_factors=())

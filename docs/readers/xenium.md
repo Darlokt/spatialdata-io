@@ -114,6 +114,7 @@ python -m spatialdata_io xenium -i outs -o available.zarr --elements all
 `relabel`, `rename` and `resegment` read like XOA bundles.
 For a transcript-assignment import with placeholder masks, or a deposit
 with only cells, cell polygons and counts, link to cell polygons.
+To keep circles too, see [how to save both shapes with the counts](#link-expression-to-cell-polygons).
 
 ```python
 from spatialdata_io import xenium

@@ -29,7 +29,11 @@ from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bun
 demo = Path("reader-demo")
 demo.mkdir()
 bundle = write_xenium_bundle(demo / "outs", XOA_3_0)
-cells = xenium(demo / "outs", elements=("table", "cell_circles"), table_target="cell_circles")
+cells = xenium(
+    demo / "outs",
+    elements=("table", "cell_circles"),
+    table_target="cell_circles",
+)
 assert cells.tables["table"].obs["cell_id"].tolist() == list(bundle.cell_ids)
 print(sorted(cells.shapes))
 ```

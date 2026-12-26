@@ -24,7 +24,10 @@ until writing finishes.
 ```python
 from spatialdata_io import visium
 
-sdata = visium("outs", dataset_id="slide")
+sdata = visium(
+    "outs",
+    dataset_id="slide",
+)
 sdata.write("sample.zarr")
 ```
 :::
@@ -145,14 +148,19 @@ Replace `0.7` with your measured isotropic pitch. The example uses
 and shape transforms. Table coordinates and the saved store stay unchanged.
 
 ```python
-from spatialdata.transformations import Scale, get_transformation, set_transformation
+from spatialdata.transformations import (
+    Scale,
+    get_transformation,
+    set_transformation,
+)
 
 microns_per_pixel = 0.7  # your calibration
+calibration = Scale([microns_per_pixel, microns_per_pixel], axes=("x", "y"))
 for element in [*sdata.images.values(), *sdata.shapes.values()]:
     to_pixels = get_transformation(element, to_coordinate_system="slide_pixels")
     set_transformation(
         element,
-        to_pixels.compose_with(Scale([microns_per_pixel, microns_per_pixel], axes=("x", "y"))),
+        to_pixels.compose_with(calibration),
         to_coordinate_system="global",
     )
 ```

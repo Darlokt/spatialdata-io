@@ -21,9 +21,9 @@ Choose a new destination and keep the TIFFs available until writing finishes.
 :sync: python
 
 ```python
-from spatialdata_io.experimental import iss
+from spatialdata_io import experimental
 
-sdata = iss("field")
+sdata = experimental.iss("field")
 sdata.write("sample.zarr")
 ```
 :::
@@ -41,6 +41,8 @@ The store contains `fullres_image`, `cell_labels` and the linked `table`.
 or check the {option}`command options <python -m spatialdata_io iss --input>`.
 
 ### Inspect the result in Python
+
+Use `sdata` from the Python tab or set `sdata = stored` after reopening.
 
 ```python
 table = sdata.tables["table"]

@@ -203,15 +203,19 @@ objects, counts = np.unique(mask, return_counts=True)
 areas = pd.Series(counts, index=objects).drop(0, errors="ignore")
 missing = np.setdiff1d(ids, areas.index)
 if missing.size:
-    message = f"{region} is missing {missing.size} measured IDs, including {missing[0]}"
-    raise ValueError(message)
+    message = f"{region} is missing {missing.size} measured IDs"
+    raise ValueError(f"{message}, including {missing[0]}")
 
 if "area" in cells.obs:
     np.testing.assert_array_equal(areas.loc[ids], cells.obs["area"])
 if "spatial_pixels" in cells.obsm:
     yx = center_of_mass(mask > 0, mask, ids)
     np.testing.assert_allclose(
-        yx, cells.obsm["spatial_pixels"][:, ::-1], rtol=0, atol=1e-9, err_msg=f"Centroids differ in {region}"
+        yx,
+        cells.obsm["spatial_pixels"][:, ::-1],
+        rtol=0,
+        atol=1e-9,
+        err_msg=f"Centroids differ in {region}",
     )
 ```
 

@@ -20,7 +20,10 @@ Choose one method and a new output directory.
 ```python
 from spatialdata_io import cosmx
 
-sdata = cosmx("export", elements=("table",))
+sdata = cosmx(
+    "export",
+    elements=("table",),
+)
 sdata.write("sample.zarr")
 ```
 :::

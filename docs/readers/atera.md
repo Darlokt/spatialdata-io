@@ -30,7 +30,10 @@ until writing finishes.
 from spatialdata_io import atera
 
 sdata = atera("ROI")
-print(list(sdata.images), list(sdata.labels))
+print(
+    list(sdata.images),
+    list(sdata.labels),
+)
 sdata.write("sample.zarr")
 ```
 :::
@@ -57,7 +60,11 @@ shows where to find other products.
 ```python
 from spatialdata_io import atera
 
-sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
+sdata = atera(
+    "ROI",
+    elements=("table", "cell_labels"),
+    feature_ids=("ENSG00000103460",),
+)
 cells = sdata.tables["table"]
 print(cells.var["feature_name"].to_dict())  # {'ENSG00000103460': 'TOX3'}
 mask_ids = cells.obs[["cell_id", "label_id"]]
@@ -203,16 +210,26 @@ With 3 µm steps and a measured centre of 0.75 µm, translate by −0.75 µm
 **after** scaling. This example selects the second stored XY grid.
 
 ```python
-from spatialdata.transformations import Sequence, Translation, get_transformation, set_transformation
+from spatialdata.transformations import (
+    Sequence,
+    Translation,
+    get_transformation,
+    set_transformation,
+)
 
 from spatialdata_io import atera
 
-sdata = atera("ROI", elements=("morphology_3d", "transcripts"), morphology_3d_level=1, scale_factors=())
+sdata = atera(
+    "ROI",
+    elements=("morphology_3d", "transcripts"),
+    morphology_3d_level=1,
+    scale_factors=(),
+)
 volume = sdata.images["morphology_3d"]
 scale = get_transformation(volume, to_coordinate_system="morphology_3d_um")
 axes = ("x", "y", "z")
 step_um = scale.to_affine_matrix(axes, axes)[2, 2]
-first_plane_um = 0.75  # Example only. Replace with your measured centre in transcript Z.
+first_plane_um = 0.75  # Replace with the measured centre in transcript Z.
 shift = Translation([first_plane_um - step_um / 2], axes=("z",))
 set_transformation(volume, Sequence([scale, shift]), to_coordinate_system="global")
 ```

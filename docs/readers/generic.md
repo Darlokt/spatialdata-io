@@ -27,9 +27,9 @@ writing finishes.
 :sync: python
 
 ```python
-from spatialdata_io import generic_to_zarr
+import spatialdata_io
 
-generic_to_zarr(
+spatialdata_io.generic_to_zarr(
     "slide.ome.tif",
     output="sample.zarr",
     coordinate_system="global",
@@ -73,7 +73,12 @@ most 100 × 100 pixels. To inspect the source directly, use the same
 ```python
 from spatialdata_io import generic
 
-slide = generic("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())
+slide = generic(
+    "slide.ome.tif",
+    coordinate_system="global",
+    data_axes="cyx",
+    scale_factors=(),
+)
 ```
 
 ## Output
@@ -94,7 +99,11 @@ frame. This example preserves the top-level `id` of each feature.
 ```python
 from spatialdata_io import generic
 
-regions = generic("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)
+regions = generic(
+    "regions.geojson",
+    coordinate_system="source_pixels",
+    use_feature_ids=True,
+)
 print(regions.index[:5].tolist())
 ```
 
