@@ -99,6 +99,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
+- [MERSCOPE](docs/readers/merscope.md#import-metadata) replaces
+  `attrs["merscope"]` with records under `attrs["spatialdata_io"]`.
+  Region and slide identifiers move to `dataset`, analysis and segmentation
+  to `dataset.source`, and event origin to `elements.transcripts.source`.
+
 - [Steinbock](docs/readers/steinbock.md#import-metadata) replaces
   `attrs["steinbock"]` with `attrs["spatialdata_io"]`. Images and masks now
   reference a shared acquisition by original TIFF basename. Calibration

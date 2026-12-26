@@ -75,8 +75,19 @@ cells, keep the same region path and [select the VPT directory](#vpt).
 Each `<N>` is a decimal plane index without leading zeros. Keys are independent
 of the acquisition and the other products selected.
 
-`sdata.attrs["merscope"]` records the following string fields alongside the
-shared reader and package provenance.
+### Import metadata
+
+The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+identifies the region and the selected analysis. For the linked table and
+footprints above, you can inspect the segmentation by its source name.
+
+```python
+metadata = sdata.attrs["spatialdata_io"]
+dataset = metadata["dataset"]
+segmentation = dataset["source"]["segmentation"]
+```
+
+The `dataset` record contains the following fields.
 
 - `slide_id` and `region_id` default to the resolved instrument directory's
   parent name and basename, including for a staged directory symlink.
@@ -85,10 +96,14 @@ shared reader and package provenance.
   omitted.
 - `dataset_id` joins both components with an underscore when both exist.
   Distinct pairs can share this label. Use the individual fields for identity.
-- `analysis` is `instrument` or `vpt`. With shapes, `segmentation` identifies
-  the logical source as `instrument`, `cellpose`, `cellpose2` or `watershed`.
-  With points, `event_origin` identifies the event file as `instrument` or `vpt`.
-  The reader omits paths, producer commands and any other analysis settings.
+- `source.analysis` is `instrument` or `vpt`. With footprints or slices,
+  `source.segmentation` identifies the boundary file by its logical name
+  as `instrument`, `cellpose`, `cellpose2` or `watershed`.
+
+When you select transcripts, `metadata["elements"]["transcripts"]["source"]["event_origin"]`
+identifies the event file as `instrument` or `vpt`. This can differ from the
+selected analysis. The reader omits paths, producer commands and other
+analysis settings. The filenames do not establish a format version.
 
 ### AnnData tables
 
@@ -163,7 +178,7 @@ Cellpose uses `cellpose_micron_space.parquet` and Watershed uses
 product requires exactly one supported micron-space file. Mosaic-space
 exports are ignored.
 
-Check `sdata.attrs["merscope"]["event_origin"]` before joining transcripts
+Check the [event origin](#import-metadata) before joining transcripts
 to VPT cells. A VPT event file uses the VPT count header. If that file is
 absent, the reader warns and uses the original instrument events and their count
 header. In that case `analysis` is `vpt` and `event_origin` is `instrument`.
@@ -313,8 +328,12 @@ Dask reserves the feature name `__UNKNOWN_CATEGORIES__` for transcript reads.
 | `fov`, `barcode_id` | Nonnegative uint64 annotations. |
 | `transcript_id` | Nonempty text codebook target, which can repeat across events. |
 
-Without `cell_id` there is no assignment column or instance key. The reader
-omits the unnamed source index and local pixel XY. Events keep source order
+Cell IDs must match exactly. For example, `-1.0` is distinct from the
+unassigned marker `-1`. The reader preserves scientific notation as text
+because rounding can make different cells indistinguishable. Without
+`cell_id` there is no assignment column or instance key.
+
+The reader omits the unnamed source index and local pixel XY. Events keep source order
 and have unique row numbers that can change between reads. Each record must occupy
 one physical line and match the header width. Quoted commas and doubled quotes
 are supported. Malformed rows, unknown genes and invalid assignments fail

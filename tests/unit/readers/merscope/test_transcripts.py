@@ -113,11 +113,11 @@ class TestReadTranscripts:
             points.compute()
 
     def test_original_assignments_are_explicit_annotations(self, tmp_path: Path) -> None:
-        source = _write_source(tmp_path / "transcripts.csv", assignment="original")
+        source = _write_source(tmp_path / "transcripts.csv", assignment="original", last_cell="1.23e+18")
         points = build_transcripts(project_transcripts(source), pd.Index(["unrelated"]))
         result = points.compute()
         assert "cell_id" not in result
-        assert result["original_cell_id"].tolist() == ["9007199254740993"] * 39 + ["-1"]
+        assert result["original_cell_id"].tolist() == ["9007199254740993"] * 39 + ["1.23e+18"]
 
     def test_header_only_input_has_typed_empty_points_without_optional_annotations(self, tmp_path: Path) -> None:
         source = _write_source(tmp_path / "transcripts.csv")
@@ -143,7 +143,7 @@ class TestReadTranscripts:
 
     @pytest.mark.parametrize(
         ("gene", "cell", "message"),
-        [("Unknown", "-1", r"unknown gene values \['Unknown'\]"), ("GeneB", "9002", "unknown assigned")],
+        [("Unknown", "-1", r"unknown gene values \['Unknown'\]"), ("GeneB", "-1.0", "unknown assigned")],
     )
     def test_invalid_later_partition_does_not_execute_with_first_partition(
         self, tmp_path: Path, mocker: MockerFixture, gene: str, cell: str, message: str

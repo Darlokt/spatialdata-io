@@ -147,29 +147,27 @@ class TestProfiles:
         assert str(materialized["z_raw"].dtype) == "double[pyarrow]"
         np.testing.assert_array_equal(materialized["z_raw"], [0.0, 2.0, 2.0, 0.0])
 
-    def test_provenance_and_default_image_order(self, tmp_path: Path) -> None:
+    def test_default_read_publishes_sources_without_computing_pixels_or_events(self, tmp_path: Path) -> None:
         fixture = write_merscope_dataset(tmp_path)
-        result = merscope(fixture.root)
+        tasks: list[object] = []
+        with Callback(pretask=lambda key, *_: tasks.append(key)):
+            result = merscope(fixture.root)
+        assert not tasks
         assert list(result.images) == ["mosaic_z0", "mosaic_z2"]
         assert result.images["mosaic_z0"].coords["c"].to_numpy().tolist() == ["Cyto", "DAPI"]
         assert result.attrs == {
-            "spatialdata_io": {"reader": "merscope", "package_version": __version__},
-            "merscope": {
-                "slide_id": "slide",
-                "region_id": "region",
-                "dataset_id": "slide_region",
-                "analysis": "instrument",
-                "segmentation": "instrument",
-                "event_origin": "instrument",
-            },
+            "spatialdata_io": {
+                "reader": "merscope",
+                "package_version": __version__,
+                "dataset": {
+                    "slide_id": "slide",
+                    "region_id": "region",
+                    "dataset_id": "slide_region",
+                    "source": {"analysis": "instrument", "segmentation": "instrument"},
+                },
+                "elements": {"transcripts": {"source": {"event_origin": "instrument"}}},
+            }
         }
-
-    def test_construction_executes_no_transcript_or_pixel_tasks(self, tmp_path: Path) -> None:
-        fixture = write_merscope_dataset(tmp_path)
-        completed: list[str] = []
-        with Callback(posttask=lambda key, *_: completed.append(str(key))):
-            merscope(fixture.root)
-        assert completed == []
 
 
 class TestSelection:
@@ -570,6 +568,16 @@ class TestPersistence:
         output = tmp_path / "output.zarr"
         result.write(output)
         restored = read_zarr(output)
+        assert restored.attrs == result.attrs
+        metadata = json_object(restored.attrs, "spatialdata_io")
+        assert json_object(metadata, "dataset", "source") == {
+            "analysis": "instrument" if profile == "standard" else "vpt",
+            "segmentation": "instrument" if profile == "standard" else profile,
+        }
+        assert json_object(metadata, "elements", "transcripts", "source") == {
+            "event_origin": "vpt" if reassigned else "instrument"
+        }
+
         restored_table = restored.tables["table"]
         assert_equal(restored_table.uns["spatialdata_io_positions"], table.uns["spatialdata_io_positions"], exact=True)
         assert_position_roundtrip(table, tmp_path / "positions")
@@ -577,7 +585,7 @@ class TestPersistence:
         assert_array_equal(restored_table.X.data, table.X.data)
         blanks = restored_table.obsm["blank"]
         assert isinstance(blanks, sparse.csr_array | sparse.csr_matrix)
-        assert_array_equal(blanks.data, table.obsm["blank"].data)
+        assert (blanks - table.obsm["blank"]).count_nonzero() == 0
         assert_array_equal(restored_table.uns["blank_names"], ["Blank-1"])
         assert get_table_keys(restored_table) == ("cell_boundaries", "cells_region", "EntityID")
         assert restored_table.obs_names.tolist() == list(fixture.cell_ids)
@@ -618,27 +626,34 @@ class TestPersistence:
 
 
 class TestProvenance:
+    def test_filesystem_root_omits_unavailable_identity(self, tmp_path: Path) -> None:
+        fixture = write_merscope_dataset(tmp_path, profile="cellpose2")
+        data = merscope(tmp_path.anchor, elements=("table",), vpt_directory=fixture.analysis)
+        assert json_object(data.attrs, "spatialdata_io", "dataset") == {"source": {"analysis": "vpt"}}
+        assert {"slide", "region", "dataset_id"}.isdisjoint(data.tables["table"].obs.columns)
+
     def test_staged_acquisition_and_literal_overrides(self, tmp_path: Path) -> None:
         fixture = write_merscope_dataset(tmp_path)
         root = fixture.root.rename(fixture.root.with_name("region 1"))
         stage = tmp_path / "alias"
         stage.symlink_to(root, target_is_directory=True)
         result = merscope(stage, elements=("table",))
-        assert result.attrs["merscope"] == {
+        metadata = json_object(result.attrs, "spatialdata_io")
+        assert "elements" not in metadata
+        assert metadata["dataset"] == {
             "slide_id": "slide",
             "region_id": "region 1",
             "dataset_id": "slide_region 1",
-            "analysis": "instrument",
+            "source": {"analysis": "instrument"},
         }
         assert result.tables["table"].obs["region"].tolist() == ["region 1"] * 3
         for slide, region in (("a_b", "c"), ("a", "b_c")):
             selected = merscope(stage, elements=("cell_boundaries", "table"), slide_id=slide, region_id=region)
-            assert selected.attrs["merscope"] == {
+            assert json_object(selected.attrs, "spatialdata_io", "dataset") == {
                 "slide_id": slide,
                 "region_id": region,
                 "dataset_id": "a_b_c",
-                "analysis": "instrument",
-                "segmentation": "instrument",
+                "source": {"analysis": "instrument", "segmentation": "instrument"},
             }
             assert set(selected.shapes) == {"cell_boundaries"}
             assert get_table_keys(selected.tables["table"]) == ("cell_boundaries", "cells_region", "EntityID")
@@ -669,8 +684,7 @@ class TestProvenance:
         with pytest.warns(UserWarning, match="merscope.*VPT.*instrument transcripts.*original_cell_id"):
             data = merscope(fixture.root, elements=("table", "transcripts"), vpt_directory="vpt")
         assert data.tables["table"].var_names.tolist() == ["GeneB", "GeneA", "ZeroGene"]
-        assert json_object(data.attrs, "merscope")["analysis"] == "vpt"
-        assert json_object(data.attrs, "merscope")["event_origin"] == "instrument"
+        assert json_object(data.attrs, "spatialdata_io", "dataset", "source") == {"analysis": "vpt"}
         points = data.points["transcripts"]
         assert _instance_key(points) is None
         assert points["gene"].cat.known
@@ -707,7 +721,7 @@ class TestProvenance:
             "spatialdata_io.readers.merscope._transcripts.read_csv_blocks", partial(read_csv_blocks, block_bytes=128)
         )
         data = merscope(fixture.root, elements=("transcripts",), vpt_directory="vpt")
-        assert json_object(data.attrs, "merscope")["event_origin"] == "vpt"
+        assert json_object(data.attrs, "spatialdata_io", "elements", "transcripts", "source") == {"event_origin": "vpt"}
         points = data.points["transcripts"]
         assert _instance_key(points) is None
         assert {"cell_id", "original_cell_id"}.isdisjoint(points.columns)

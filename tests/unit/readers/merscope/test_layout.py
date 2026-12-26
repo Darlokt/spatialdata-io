@@ -274,12 +274,6 @@ class TestDiscoverLayout:
                 discover_layout(root, elements=_ALL)
 
 
-def test_filesystem_root_omits_unavailable_identity(tmp_path: Path) -> None:
-    _files(tmp_path, "cell_by_gene.csv", "cell_metadata.csv")
-    layout = discover_layout(Path(tmp_path.anchor), elements=frozenset(("table",)), vpt_directory=tmp_path)
-    assert layout.metadata() == {"analysis": "vpt"}
-
-
 def test_relaxed_vpt_link_keeps_logical_segmentation(tmp_path: Path) -> None:
     path = tmp_path / "region" / "vpt"
     path.mkdir(parents=True)
@@ -289,7 +283,8 @@ def test_relaxed_vpt_link_keeps_logical_segmentation(tmp_path: Path) -> None:
     layout = discover_layout(
         path.parent, elements=frozenset(("cell_boundaries",)), vpt_directory="vpt", path_policy="relaxed"
     )
-    assert layout.metadata()["segmentation"] == "watershed"
+    assert layout.boundaries is not None
+    assert layout.boundaries.segmentation == "watershed"
 
 
 def test_stain_filter_does_not_remove_planes_with_only_other_stains(tmp_path: Path) -> None:

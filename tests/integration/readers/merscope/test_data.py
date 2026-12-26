@@ -67,5 +67,8 @@ def test_vpt_u2os(require_test_dataset: Callable[[str], Path]) -> None:
     matrix = np.loadtxt(root / "images/micron_to_mosaic_pixel_transform.csv")
     transform = get_transformation(image, to_coordinate_system="global")
     assert not isinstance(transform, dict)
-    np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.linalg.inv(matrix))
+    # Vizgen maps micrometres to pixels. The image transform must take those pixels back to each cell.
+    pixels = matrix @ np.column_stack((centres, np.ones(len(centres)))).T
+    recovered = transform.to_affine_matrix(("x", "y"), ("x", "y")) @ pixels
+    np.testing.assert_allclose(recovered[:2].T, centres, rtol=0, atol=1e-12)
     np.testing.assert_array_equal(image[0].to_numpy(), tifffile.imread(root / "images/mosaic_DAPI_z0.tif"), strict=True)

@@ -76,12 +76,13 @@ def test_staged_selection_matches_python(tmp_path: Path) -> None:
     python_store = read_zarr(tmp_path / "python.zarr")
     restored = read_zarr(tmp_path / "cli.zarr")
     assert restored.attrs == python_store.attrs == expected.attrs
-    assert restored.attrs["merscope"] == {
+    metadata = json_object(restored.attrs, "spatialdata_io")
+    assert "elements" not in metadata
+    assert metadata["dataset"] == {
         "slide_id": "slide",
         "region_id": "region",
         "dataset_id": "slide_region",
-        "analysis": "vpt",
-        "segmentation": "cellpose2",
+        "source": {"analysis": "vpt", "segmentation": "cellpose2"},
     }
     for result in (python_store, restored):
         assert set(result.shapes) == {"cell_boundaries", "cell_boundaries_z2"}
@@ -129,7 +130,9 @@ def test_default_conversion_with_events(tmp_path: Path, runner: CliRunner) -> No
     assert set(data.images) == {"mosaic_z0", "mosaic_z2"}
     assert set(data.shapes) == {"cell_boundaries"}
     assert get_table_keys(data.tables["table"]) == ("cell_boundaries", "cells_region", "EntityID")
-    assert json_object(data.attrs, "merscope")["event_origin"] == "instrument"
+    assert json_object(data.attrs, "spatialdata_io", "elements", "transcripts", "source") == {
+        "event_origin": "instrument"
+    }
     events = data.points["transcripts"].compute()
     assert events["cell_id"].tolist() == ["1001", "2002", "3003", "-1"]
     assert_array_equal(events["z_raw"], [0, 2, 2, 0])

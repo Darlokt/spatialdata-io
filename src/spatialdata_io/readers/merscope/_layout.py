@@ -29,7 +29,6 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory, requir
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _MOSAIC_NAME = re.compile(r"mosaic_(?P<stain>.+)_z(?P<z>[0-9]+)\.tif")
@@ -123,21 +122,6 @@ class MerscopeLayout:
     images: Mosaics | None
     boundaries: BoundarySource | None
     transcripts: TranscriptSource | None
-
-    def metadata(self) -> dict[str, JsonValue]:
-        """Publish only acquisition labels and the logical origins of selected products."""
-        fields: dict[str, JsonValue] = {"analysis": self.analysis}
-        if self.acquisition.slide_id is not None:
-            fields["slide_id"] = self.acquisition.slide_id
-        if self.acquisition.region_id is not None:
-            fields["region_id"] = self.acquisition.region_id
-        if self.acquisition.dataset_id is not None:
-            fields["dataset_id"] = self.acquisition.dataset_id
-        if self.boundaries is not None:
-            fields["segmentation"] = self.boundaries.segmentation
-        if self.transcripts is not None:
-            fields["event_origin"] = "instrument" if self.transcripts.assignment == "original" else self.analysis
-        return fields
 
 
 def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:

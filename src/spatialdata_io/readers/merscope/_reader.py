@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 
 _DEFAULT_RASTER = make_raster_options()
@@ -128,9 +129,25 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
 
     points = {} if events is None else {"transcripts": build_transcripts(events, population)}
     tables = {} if cells is None else {"table": build_table(cells, footprints)}
-    result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
-    result.attrs["merscope"] = layout.metadata()
-    set_reader_provenance(result.attrs, reader="merscope")
+    return SpatialData(images=images, points=points, shapes=shapes, tables=tables)
+
+
+def _report_sources(result: SpatialData, layout: MerscopeLayout) -> None:
+    """Record the selected sources and warn about uncalibrated mosaics or original events beside VPT cells."""
+    metadata = set_reader_provenance(result.attrs, reader="merscope")
+    source: dict[str, JsonValue] = {"analysis": layout.analysis}
+    if layout.boundaries is not None:
+        source["segmentation"] = layout.boundaries.segmentation
+
+    acquisition = layout.acquisition
+    dataset: dict[str, JsonValue] = {"source": source}
+    if acquisition.slide_id is not None:
+        dataset["slide_id"] = acquisition.slide_id
+    if acquisition.region_id is not None:
+        dataset["region_id"] = acquisition.region_id
+    if (dataset_id := acquisition.dataset_id) is not None:
+        dataset["dataset_id"] = dataset_id
+    metadata["dataset"] = dataset
 
     if layout.images is not None and layout.images.transform is None:
         warn_user(
@@ -138,13 +155,15 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
             "mosaic_pixels, separate from the global micrometre frame of vector data."
         )
 
-    if events is not None and events.source.assignment == "original":
-        warn_user(
-            "merscope: VPT detected_transcripts.csv is absent. Using instrument transcripts and their "
-            "feature vocabulary. Any original_cell_id values refer to the instrument segmentation."
-        )
-
-    return result
+    if layout.transcripts is not None:
+        origin = layout.analysis
+        if layout.transcripts.assignment == "original":
+            origin = "instrument"
+            warn_user(
+                "merscope: VPT detected_transcripts.csv is absent. Using instrument transcripts and their "
+                "feature vocabulary. Any original_cell_id values refer to the instrument segmentation."
+            )
+        metadata["elements"] = {"transcripts": {"source": {"event_origin": origin}}}
 
 
 def _check_available(layout: MerscopeLayout, policy: InvalidGeometryPolicy, *, require_mosaics: bool) -> None:
@@ -238,10 +257,12 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     Returns
     -------
     spatialdata.SpatialData
-        Selected elements with acquisition labels and source roles in
-        ``attrs["merscope"]`` (``slide_id``, ``region_id``, their underscore-joined
-        ``dataset_id``, ``analysis`` and, when selected, ``segmentation`` and
-        ``event_origin``).
+        In ``attrs["spatialdata_io"]``, ``dataset`` holds the available
+        ``slide_id``, ``region_id`` and their underscore-joined ``dataset_id``.
+        ``dataset.source`` records ``analysis`` and, for selected boundaries,
+        ``segmentation``. With transcripts, ``elements.transcripts.source.event_origin``
+        identifies the event file as ``instrument`` or ``vpt`` independently of the
+        selected analysis.
 
         - ``images["mosaic_z<index>"]``: lazy ``(c, y, x)`` mosaic per
           selected plane in the source dtype; channels are the stains in
@@ -327,6 +348,8 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
 
     >>> from spatialdata_io import merscope
     >>> data = merscope("slide/region", elements=("table", "cell_boundaries"))
+    >>> data.attrs["spatialdata_io"]["dataset"]["source"]["segmentation"]
+    'instrument'
     >>> ids = data.tables["table"].obs["EntityID"].head(2)
     >>> data.shapes["cell_boundaries"].loc[ids].index.tolist()
     ['1001', '2002']
@@ -382,4 +405,6 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     )
     if selected == "all":
         _check_available(layout, policy, require_mosaics=require_mosaics)
-    return _read_products(layout, policy, options)
+    result = _read_products(layout, policy, options)
+    _report_sources(result, layout)
+    return result

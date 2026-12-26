@@ -243,7 +243,7 @@ class TestBoundarySlices:
         assert set(slices.shapes) == {"cell_boundaries_z0"}
         expected = slices.shapes["cell_boundaries_z0"]
         assert isinstance(expected.geometry.iloc[1], Polygon)
-        assert json_object(slices.attrs, "merscope")["segmentation"] == "watershed"
+        assert json_object(slices.attrs, "spatialdata_io", "dataset", "source")["segmentation"] == "watershed"
         store = tmp_path / "planes.zarr"
         slices.write(store, shapes_geometry_encoding="geoarrow")
         plane = read_zarr(store).shapes["cell_boundaries_z0"]
