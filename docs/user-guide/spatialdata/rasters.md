@@ -12,20 +12,9 @@ that layout across sessions.
 | Add half- and quarter-resolution levels | `scale_factors=(2, 2)` | `--scale-factors 2 --scale-factors 2` |
 | Store one image channel per 512 × 512 tile | `chunks=(1, 512, 512)` | `--chunks 1 --chunks 512 --chunks 512` |
 
-For example, given the [extracted Xenium sample](../../getting-started/first-conversion.md#get-the-experiment),
-write two additional pyramid levels and store channels separately.
-
-```bash
-python -m spatialdata_io xenium --input mouse-ileum --output pyramid.zarr \
-  --scale-factors 2 --scale-factors 2 \
-  --chunks 1 --chunks 512 --chunks 512
-```
-
-In Python the same options are `scale_factors=(2, 2)` and `chunks=(1, 512, 512)`.
-Each factor of two halves the size of the preceding level along the spatial axes.
-
-Keep the source files accessible until the write finishes. To read small
-windows repeatedly, reopen the Zarr store.
+Choose a single scale for measurements if you only need the native data.
+For interactive viewing, start with automatic levels and adjust the chunks
+for the size of the areas you read most often.
 
 ## Select the base array
 
@@ -46,14 +35,13 @@ print(window.shape)
 ```
 
 This reads a 100 × 100 window from the [first tutorial store](../../getting-started/first-conversion.md).
-Use `pyramid.zarr` instead if you ran the command above. For a volume, also
-select a plane with `z=0`. For an image, use `c=0` to select the first channel.
+For a volume, also select a plane with `z=0`. For an image, use `c=0` to
+select the first channel.
 
 ```{warning}
 Coarser levels are useful for display. A small object can disappear when
-sampling a label image. In SpatialData 0.8.0, changing the chunks can change
-which label is sampled at a coarse pixel. Generated images can also be
-misaligned when downsampling trims an axis. Use the base array for analysis.
+sampling a label image. Coarse labels can depend on chunk size, and trimming an odd-sized
+image can shift an overlay. Use the base array for analysis.
 ```
 
 ## Choose chunk sizes
@@ -78,8 +66,7 @@ tiles for Atera, Pyxa or Generic volumes.
 Smaller spatial chunks can help if you repeatedly read small windows. A single
 channel per chunk lets you read a channel independently. The original file's
 encoding still determines how much data each read decodes. A TIFF can supply
-tiles or full-width strips. For ISS and Generic TIFF images the output
-chunk height also limits whole-row reads. A compressed strip must be
+tiles or full-width strips. A compressed strip must be
 decoded together. PNG and JPEG require decoding the whole frame.
 
 ## Choose resolutions
@@ -89,18 +76,28 @@ Use `scale_factors=()` in Python or `--scale-factors none` on the CLI for one
 scale. Pass explicit integer factors of at least two to apply each factor to
 all spatial axes.
 
-In automatic mode, SpatialData halves each
-spatial axis whose length exceeds 1.5 times its corresponding chunk size,
-rounding the new length down. The pyramid stops once all spatial axes fit
-within that threshold. For example, with 512 × 512 chunks, a 4096 × 600 image
-gets levels of 2048 × 600, 1024 × 600 and 512 × 600. Channels keep their
-resolution throughout. If no axis exceeds its threshold, the result is
-single-scale.
+For example, convert the [extracted Xenium sample](../../getting-started/first-conversion.md#get-the-experiment)
+to a new store with 512 × 512 tiles and two extra levels. Keep the
+original files available until writing finishes.
 
-The rule uses output chunk sizes along Y and X for 2D rasters and Z, Y and X
-for 3D rasters. Images and labels that support pyramid generation get the same
-level shapes when they share a spatial grid and output chunk sizes. Native
-level selections can give the image and labels different starting grids.
+```bash
+python -m spatialdata_io xenium --input mouse-ileum --output pyramid.zarr \
+  --scale-factors 2 --scale-factors 2 \
+  --chunks 1 --chunks 512 --chunks 512
+```
+
+Open `pyramid.zarr` in the [window example](#select-the-base-array).
+The new store has `scale0`, `scale1` and `scale2`. Each factor of two
+halves the preceding level along the spatial axes, rounding down.
+
+:::{dropdown} Predict the number of automatic levels
+
+SpatialData halves each spatial axis longer than 1.5 times its chunk size.
+It rounds down and repeats until every axis fits the threshold. For example,
+with 512 × 512 chunks a 4096 × 600 image gets levels of 2048 × 600,
+1024 × 600 and 512 × 600. Channels keep their resolution.
+For volumes this rule applies to Z as well.
+:::
 
 Generated image levels average intensities. Generated labels sample
 a nearest neighbour. An explicit factor must leave at least one pixel or

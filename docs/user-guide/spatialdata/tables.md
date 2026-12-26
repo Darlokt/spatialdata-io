@@ -2,8 +2,7 @@
 
 Start with `list(sdata.tables)` to see which tables the reader returned. Each
 table is an AnnData object. Rows in `obs` can represent spots, beads, bins,
-cells or nuclei. Some tables contain only channel metadata, and an image-only
-read can have no table. The [reader guides](../../readers/index.md) identify each
+cells or nuclei. An image-only read can have no table. The [reader guides](../../readers/index.md) identify each
 table, its measured population, feature order, annotations and spatial targets.
 
 Open the [tutorial store](../../getting-started/first-conversion.md#write-and-reopen-the-experiment)
@@ -46,13 +45,12 @@ A table without a link can still contain useful measurements and positions.
 Check the reader's output before looking up an instance. Keep string IDs
 such as `"007"` and `"7"` distinct. Numeric IDs can repeat in different regions.
 
-| Reader | What to match |
-| --- | --- |
-| [Curio](../../readers/curio.md) and [DBiT](../../readers/dbit.md) | Match `bead_id` to `spot_circles` or the complete `spot_id`, including its suffix, to `spot_squares`. |
-| [CosMx](../../readers/cosmx.md) | A linked `cell_ID` is local to a field of view. Select `table` and `cell_labels` together for mask linkage. |
-| [seqFISH](../../readers/seqfish.md#anndata-tables) | `instance_id` identifies an object in the selected ROI labels, boundaries or circles. With `table_target=None`, the table retains IDs and physical centroids without a region link. |
-| [Pyxa](../../readers/pyxa.md) | The expression table links to `cell_centroids`. A `cell_id` can occur on many slice polygons or molecules. With derived labels, use `label_id` for voxel values. |
-| [ISS](../../readers/iss.md) and [Steinbock](../../readers/steinbock.md) | Choose the H5AD and the mask from the same segmentation. Readers leave pixels lazy, so they cannot confirm every ID is present. ISS masks can include extra cells. |
+For example, a [CosMx](../../readers/cosmx.md) cell ID is local to one field of view.
+A [Pyxa](../../readers/pyxa.md) cell can have several slice polygons but only one
+linked centroid. Check the target in your reader's **Output** section.
+A known pixel checks one object. To check every linked row, compare
+the IDs for each region with the nonbackground values in its native mask.
+This can require reading the entire mask. A mask can contain extra objects.
 
 ## Where to find annotations and positions
 
@@ -90,6 +88,8 @@ Check the reader guide before using a source summary as a library size.
 
 ### Raw-count precision
 
+:::{dropdown} Check integer limits and duplicate entries
+
 For seqFISH, MERSCOPE, CosMx, Pyxa, raw Stereo-seq and the 10x-backed readers,
 completed integer counts use float32 through 2²⁴ and float64 through 2⁵³.
 Larger integer results raise an error to avoid rounding. Data already stored
@@ -103,6 +103,8 @@ Integer data retain their dtype when the sums fit, or promote to a floating
 dtype that preserves all values exactly. A warning identifies affected inputs
 and dtype changes. Processed expression keeps its scientific meaning even
 when its values are signed or fractional.
+
+:::
 
 ## Saving a table
 

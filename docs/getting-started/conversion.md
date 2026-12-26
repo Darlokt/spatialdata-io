@@ -9,7 +9,7 @@ convert your own files without downloading a tutorial dataset.
 ## 1. Identify the input
 
 [Find a reader](../readers/index.md) by manufacturer, technology or
-filename. Check **Input** and **Supported layouts** in its guide. Use the
+filename. Check **Input** and **Supported layouts** in its guide. For a dataset, use the
 directory at the top of the file tree. For example, a Visium HD reader
 needs the parent of `binned_outputs/`, and a Xenium reader needs the
 directory containing `experiment.xenium`.
@@ -33,11 +33,18 @@ For a first pass on a [large dataset](../user-guide/spatialdata/large-datasets.m
 smallest selection that answers your question. If you need counts for
 segmented cells, keep their spatial target too.
 
+For example, to keep just the counts and cell mask from a Xenium bundle,
+use `elements=("table", "cell_labels")` in Python or
+`--elements table --elements cell_labels` in the CLI. The saved store should
+contain those two keys. [Copy the two-element Xenium example](../index.md#convert-a-dataset).
+Other readers use different product names.
+
 ## 3. Run the conversion
 
 [Install spatialdata-io](installation.md), then copy **one** tab from your
-reader's quick conversion. Replace the sample path, identifiers and region
-names with yours. Choose a new output directory such as `sample.zarr`.
+reader's quick conversion. Before running it, apply the selection you chose
+in step 2. Replace the sample path, identifiers and region names with yours.
+Choose a new output directory such as `sample.zarr`.
 
 - **Python** returns a SpatialData object for a dataset. Inspect it with
   `print(sdata)` before calling `sdata.write("sample.zarr")`. See the

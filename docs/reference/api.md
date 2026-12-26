@@ -1,7 +1,10 @@
 # Python API reference
 
-Choose a [reader by file layout](../readers/index.md) or look up a function
-below. Pass the input as `path` and supply additional options by keyword.
+[Find a reader by input file](../readers/index.md) or go directly to
+[technology readers](#technology-readers), [single files](#single-file-readers),
+[experimental readers](#experimental-readers), [converters](#conversion-functions),
+[Atera writers](#experimental-writers), [Xenium helpers](#xenium-images-and-selections)
+or [format errors](#format-errors).
 
 ## Technology readers
 
@@ -9,7 +12,8 @@ below. Pass the input as `path` and supply additional options by keyword.
 ```
 
 Import these functions from `spatialdata_io`. Each returns a SpatialData
-object. For example, select the expression table and cell mask from the
+object. Pass the input as `path` and other arguments by keyword.
+For example, select the expression table and cell mask from the
 [tutorial experiment](../getting-started/first-conversion.md#get-the-experiment).
 
 ```python
@@ -63,10 +67,8 @@ These operations return one image or shapes element. Use
 
 ## Experimental readers
 
-The ISS reader selects an intensity image, a cell mask or both from a 2D
-field. An optional H5AD table links to the mask. The Stellaromics Pyxa reader imports
-RNA counts and registered 3D spatial data. Select a native mosaic grid to
-include lazy 3D cell labels. Import these functions from `spatialdata_io.experimental`.
+Import [ISS](../readers/iss.md) and [Pyxa](../readers/pyxa.md) from
+`spatialdata_io.experimental`.
 
 ```{eval-rst}
 .. autosummary::
@@ -82,7 +84,8 @@ Use [the AnnData converters](../user-guide/spatialdata/legacy_anndata.md) to imp
 images or export a table with stored positions or recalculated centroids.
 Standalone `obsm["spatial"]` holds pixel or physical XY for one frame.
 Specify `coordinate_system_units` when importing undeclared XY without images.
-Embedded previews stay in the table. Separate images stay in SpatialData. Use [Generic](../readers/generic.md) to save an individual image
+Embedded previews stay in the table. Separate images stay in SpatialData.
+Use [Generic](../readers/generic.md) to save an individual image
 or polygon file to Zarr.
 
 ```{eval-rst}

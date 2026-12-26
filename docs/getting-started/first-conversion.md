@@ -20,7 +20,7 @@ fields of view. [10x Genomics example datasets](https://www.10xgenomics.com/supp
 
 ```bash
 curl --fail --location --output mouse-ileum.zip \
-  https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_Mouse_Ileum_tiny/Xenium_Prime_Mouse_Ileum_tiny_outs.zip
+  https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_Mouse_Ileum_tiny/Xenium_Prime_Mouse_Ileum_tiny_outs.zip &&
 python -m zipfile -e mouse-ileum.zip mouse-ileum
 ```
 
@@ -86,11 +86,13 @@ dataset available while you write the store.
 
 ```python
 from spatialdata import read_zarr
+from spatialdata.models import get_table_keys
 
 sdata.write("mouse-ileum.zarr")
 restored = read_zarr("mouse-ileum.zarr")
 reloaded_cells = restored.tables["table"]
 
+assert get_table_keys(reloaded_cells) == ("cell_labels", "region", "label_id")
 print(reloaded_cells.shape)
 print(sorted(restored.labels))
 assert reloaded_cells.obs_names.equals(cells.obs_names)
@@ -102,6 +104,9 @@ labels, shapes and transcript points together. The reopened table has the
 same 23 cells and count values, and the masks are `cell_labels` and
 `nucleus_labels`. In a new Python session you can start directly with
 `read_zarr("mouse-ileum.zarr")`.
+
+If you see `no parent found for` a label while reopening, see
+[how to check the mask and its table link](../user-guide/troubleshooting.md#no-parent-found-for-a-label).
 
 ## Explore the saved experiment
 

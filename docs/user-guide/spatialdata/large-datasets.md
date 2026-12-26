@@ -16,6 +16,12 @@ image planes.
    For a 20,000 × 20,000 plane of 16-bit integers, the pixels alone take
    800 MB. Four such channels take 3.2 GB before temporary arrays.
 
+For a [base array](rasters.md#select-the-base-array) called `image`,
+inspect `image.sizes`, `image.dtype` and `image.chunks` without loading
+pixels. Use `image.nbytes / 2**30` for the uncompressed size of that
+level in GiB. Peak memory also depends on how many chunks and temporary
+arrays the operation needs at once.
+
 ## Read a small area
 
 For a single-scale image, use `image.isel(c=0, y=slice(0, 256), x=slice(0, 256))`

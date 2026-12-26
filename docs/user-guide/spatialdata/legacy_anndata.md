@@ -1,65 +1,56 @@
 # Work with AnnData tables
 
-Choose the task that matches your starting point.
-
-- **SpatialData**. [Use a table directly](#use-or-save-a-reader-table) or
-  [export a copy with positions](#export-stored-positions-or-linked-element-centroids).
-- **AnnData**. [Import a legacy spatial library](#import-an-older-spatial-anndata)
-  with its original images and locations.
-
-The examples below cover different datasets. For the first example, use the
-`sdata` object from the [sample dataset tutorial](../../getting-started/first-conversion.md) or any dataset
-with a table called `table`.
+| Starting point | What to do |
+| --- | --- |
+| A SpatialData table for analysis | [Use the table or save a standalone H5AD](#use-or-save-a-reader-table). |
+| A table with positions from several samples | [Choose one coordinate frame](#choose-a-frame-for-spatial-analysis). |
+| A registered dataset | [Export positions from the transformed elements](#recalculate-positions-after-registration). |
+| An older spatial AnnData | [Import the library and its embedded images](#import-an-older-spatial-anndata). |
 
 ## Use or save a reader table
 
-Choose a table from `sdata.tables`. You can use it directly with AnnData
-tools. Make a copy if you want to edit it independently of the SpatialData
-object.
+Start with `sdata` from the [sample dataset tutorial](../../getting-started/first-conversion.md)
+or another dataset with a table called `table`. You can pass the table directly
+to AnnData tools. Make one independent copy to edit or save it on its own.
 
 ```python
 table = sdata.tables["table"]
-independent = table.copy()
-```
-
-To save a standalone H5AD without references to external spatial elements,
-remove the linkage declaration on a copy.
-
-```python
-standalone = sdata.tables["table"].copy()
+standalone = table.copy()
 standalone.uns.pop("spatialdata_attrs", None)
 standalone.write_h5ad("table.h5ad")
 ```
 
+Removing the linkage declaration on the copy leaves the original table linked.
 Use a SpatialData Zarr store to save the target geometries, pixels and
 transformations together with the table. See [What a reader table contains](tables.md).
 
 ## Choose a frame for spatial analysis
 
-Inspect `table.uns["spatialdata_io_positions"]` before treating XY values as
-physical distances. Canonical reader `obsm["spatial"]` is in micrometres. A
-scalar `frame` describes a single frame. When the declaration uses `frame_key`,
-select rows from one frame before computing distances or neighbourhoods.
-The next example requires a table with a `frame_key`.
+Check whether the table's XY positions share a frame before computing
+distances or neighbourhoods. For a reader table with `obsm["spatial"]`,
+the positions are in micrometres.
 
 ```python
 description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
-frame_key = description["frame_key"]
-frame = table.obs[frame_key].iloc[0]
-one_frame = table[table.obs[frame_key] == frame].copy()
+if "frame" in description:
+    print(description["frame"])
+    one_frame = table
+else:
+    frame_key = description["frame_key"]
+    frame = table.obs[frame_key].iloc[0]
+    one_frame = table[table.obs[frame_key] == frame].copy()
 ```
 
-This selects the first observation's frame. Slicing keeps row-aligned
-embeddings, although linkage metadata may retain surplus region names.
-Concatenating tables in AnnData does not register samples with one another.
-See [Coordinate systems and calibration](coordinates.md).
+The Xenium sample prints `global` and keeps the whole table. For a table
+with frames in an observation column, the example selects the first
+observation's frame. Concatenating tables does not register their samples.
+[Check the coordinates](coordinates.md).
 
 ## Export stored positions or linked-element centroids
 
-Use `to_legacy_anndata()` for an independent table with an explicit position
-source. Select a table if the dataset contains several and pass
-`coordinate_system` when stored observations occupy multiple frames. Rows in a
-selected table frame keep their relative order.
+Use `to_legacy_anndata()` for an independent table with positions. Specify
+`table_name` when there are several tables. For a table with multiple frames,
+pass `coordinate_system` to select one. The rows keep their relative order.
 
 ```python
 from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
@@ -67,8 +58,13 @@ from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 exported = to_legacy_anndata(sdata, table_name="table")
 ```
 
-The default uses the stored measurements without reading linked targets.
-It chooses the frame of the declared `spatial` array. Without that declaration,
+The default uses stored positions. For the Xenium sample, the result has
+23 cells with vendor centroids in micrometres. To use the current
+transformations, [recalculate centroids](#recalculate-positions-after-registration).
+
+:::{dropdown} Choose among multiple position measurements
+
+The exporter chooses the frame of the declared `spatial` array. Without that declaration,
 the table must have just one observed frame and one matching measurement, or
 you must select a frame explicitly. For example, use
 `coordinate_system="global_pixels"` to export all uncalibrated CosMx cells or
@@ -76,28 +72,39 @@ you must select a frame explicitly. For example, use
 Selecting a frame cannot resolve two competing measurements in that frame
 unless one is the declared `spatial` array.
 
+:::
+
 **Check the units before analysis.** In a standalone export,
 `obsm["spatial"]` holds the selected XY in **pixels or micrometres**.
 Its meaning travels with the array in
 `uns["spatialdata_io_positions"]["coordinates"]["spatial"]`.
+Separate SpatialData images stay in the dataset.
+
+:::{dropdown} Existing embeddings and embedded previews
+
 The exporter moves a displaced declared primary measurement to
 `spatial_original` and an unverified one to `spatial_source`.
 Occupied destinations raise an error. Grid positions stay under a native
 key such as `spatial_grid`. Grid and unknown units have no default plotting
 basis. Check any retained `X_spatial` before using tools that fall back to it.
 
-The export keeps images already embedded in the table. Separate SpatialData
-images stay in the dataset. For **coordinate-only** plots of a calibrated
+The export keeps images already embedded in the table. For **coordinate-only** plots of a calibrated
 Visium export with scale metadata, use
 `sq.pl.spatial_scatter(exported, img=False, img_res_key=None)` with Squidpy
 imported as `sq`. Disabling the image alone can still scale the positions.
 
+:::
+
 ### Recalculate positions after registration
 
-To calculate positions from the current transformations of linked shapes,
-labels or points, select a frame with known units.
+Use this option for linked **2D** shapes, labels or points in a frame with
+known units. For XYZ targets, use the stored XY positions when available.
+Computing label centroids can read the entire mask. Points can require a
+full scan.
 
 ```python
+from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
+
 centroids = to_legacy_anndata(
     sdata,
     table_name="table",
@@ -110,10 +117,7 @@ Centroids are matched by region and instance ID. Pixel and physical
 centroids become `spatial`. Grid centroids go in `spatial_centroids`.
 Vendor cell centres and geometry centroids can describe different positions.
 
-```{note}
-Computing label centroids can require reading the complete label image, and
-points can require a full scan.
-```
+:::{dropdown} Export regions registered into a new frame
 
 After registering multiple regions into a new frame, pass its name and units
 to export all rows in one AnnData. Every linked target referenced by the
@@ -135,6 +139,8 @@ declaration for the destination must agree with the supplied units. Export
 records the destination frame, units and contributing targets, and keeps
 observation order, feature order and the original position snapshots.
 
+:::
+
 ## Import an older spatial AnnData
 
 Start with an in-memory AnnData called `adata`. For a single
@@ -142,7 +148,7 @@ Start with an in-memory AnnData called `adata`. For a single
 with embedded previews, the XY coordinates must index the full-resolution image.
 
 ```python
-from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
+from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
 
 imported = from_legacy_anndata(adata)
 ```
@@ -206,8 +212,9 @@ images use a library-local pixel frame.
 For an automatic spot overlay use a standard `hires` or `lowres` preview
 with a positive `spot_diameter_fullres`. A missing diameter still permits
 image registration. Supply the plotting size yourself in that case.
-With both previews and the diameter, try
-`sq.pl.spatial_scatter(exported, img_res_key="hires")` on the exported table.
+With both previews and the diameter, export the imported library with
+`exported = to_legacy_anndata(imported)`. Then use
+`sq.pl.spatial_scatter(exported, img_res_key="hires")` with Squidpy imported as `sq`.
 
 ### What survives a return trip?
 

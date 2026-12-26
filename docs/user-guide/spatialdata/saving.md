@@ -32,72 +32,16 @@ print(stored)
 
 Compare the keys, shapes and coordinate systems with the **Output** section
 of your [reader guide](../../readers/index.md). The summary does not read every
-pixel. For images or labels, inspect a [small window at native resolution](rasters.md#select-the-base-array).
-
-## Inspect import metadata
-
-Dataset readers and new Generic conversions save an import record in the
-same Zarr store as the elements. Read it from the result in Python or
-after reopening the store.
-
-```python
-provenance = stored.attrs["spatialdata_io"]
-print(provenance["reader"])
-print(provenance["package_version"])
-print(provenance.get("format_version"))
-```
-
-`package_version` identifies the spatialdata-io package used for the import.
-The last line prints `None` when the reader could not establish a format
-version for the selection.
-
-For the [homepage Xenium conversion](../../index.md#convert-a-dataset),
-compare the file format with the software that produced it.
-
-```python
-experiment = provenance["dataset"]["source"]["experiment"]
-print(experiment["analysis_sw_version"])
-```
-
-The [tutorial experiment](../../getting-started/first-conversion.md#get-the-experiment)
-uses file format `5.0.0` and analysis software `xenium-3.0.0.15`. See
-[Xenium import metadata](../../readers/xenium.md#import-metadata) for the other
-selected experiment fields.
-
-Other fields depend on the reader and your selection. For example,
-[MACSima](../../readers/macsima.md#import-metadata) records the measurements
-of each image in `provenance["elements"][image_key]["channels"]` in channel
-order. Use the same key as in `stored.images`.
-
-After a [Curio conversion](../../readers/curio.md#import-metadata), `provenance["dataset"]["sample_id"]`
-identifies the sample. With analysis enabled, the bead table also contains
-the metrics report in `stored.tables["table"].uns["curio_metrics"]`.
-[Saving just that AnnData table](legacy_anndata.md#use-or-save-a-reader-table)
-keeps the report and the table's position descriptions. The dataset
-attributes and spot circles stay in the SpatialData store.
-
-An absent field can mean its source was outside the selection. Treat a
-reported zero or `False` as a value. Reader metadata describes the original
-import. Appending with the Generic converter preserves that provenance.
-After subsetting, renaming or combining datasets, records can still refer
-to the original elements or disappear. Check the current element keys,
-[transformations](coordinates.md) and [table links](tables.md) before
-relying on those records.
-
-## Check raster units in other tools
-
-When opening a store outside SpatialData, verify the reader's coordinate
-frame and a known distance before making physical measurements. SpatialData
-0.8.0 can preserve a calibrated transformation while omitting units on
-the raster axes and writing the placeholder `unit` on transformation axes.
-A viewer may display pixels even when the reader provides a mapping to
-micrometres. Check the [coordinate systems](coordinates.md) after reopening
-with SpatialData. Avoid applying the scale a second time.
+pixel. If you see a [warning about a missing parent image](../troubleshooting.md#no-parent-found-for-a-label),
+check the table link below. For images or labels, inspect a [small window at native resolution](rasters.md#select-the-base-array).
 
 ## Check a linked table
 
-For the [homepage Xenium conversion](../../index.md#convert-a-dataset),
-inspect the table dimensions and the link to the segmentation.
+If you followed the [homepage Xenium conversion](../../index.md#convert-a-dataset),
+inspect the table dimensions and the link to the segmentation. For other
+datasets, check `list(stored.tables)` and choose a linked table from the
+[reader guide](../../readers/index.md). Skip this step for an unlinked table
+or an image-only store.
 
 ```python
 from spatialdata.models import get_table_keys
@@ -112,5 +56,61 @@ the shape is `(23, 5006)`. The link is `('cell_labels', 'region', 'label_id')`.
 The first value names the mask. The other two name the observation columns
 that identify the target and its individual cells.
 
-For another format, use its table key and [check what the rows represent](tables.md).
-Some tables are unlinked and some conversions contain no table at all.
+[Learn how to match rows to spatial objects](tables.md#which-spatial-element-does-a-row-describe).
+
+## Inspect import metadata
+
+For a store written by a dataset reader or a new Generic conversion,
+inspect the import record. If `"spatialdata_io"` is absent from
+`stored.attrs`, skip this step.
+
+```python
+provenance = stored.attrs["spatialdata_io"]
+print(provenance["reader"])
+print(provenance["package_version"])
+print(provenance.get("format_version"))
+```
+
+`package_version` identifies the spatialdata-io package used for the import.
+The last line prints `None` when the reader could not establish a format
+version for the selection.
+
+The import record describes the original conversion. Appending with Generic
+preserves it. After subsetting, renaming or combining datasets, check the
+current keys and links before relying on the original record.
+
+:::{dropdown} Find the producer version for the Xenium tutorial
+
+```python
+experiment = provenance["dataset"]["source"]["experiment"]
+print(experiment["analysis_sw_version"])
+```
+
+The [tutorial experiment](../../getting-started/first-conversion.md#get-the-experiment)
+uses file format `5.0.0` and analysis software `xenium-3.0.0.15`. See
+[Xenium import metadata](../../readers/xenium.md#import-metadata) for the other
+selected experiment fields.
+
+:::
+
+::::{dropdown} Find channel and sample metadata in other readers
+
+- [MACSima](../../readers/macsima.md#import-metadata) lists measurements in
+  channel order in `provenance["elements"][image_key]["channels"]`.
+  Use the image key from `stored.images`.
+- [Curio](../../readers/curio.md#import-metadata) stores the sample ID in
+  `provenance["dataset"]["sample_id"]`. With analysis enabled,
+  `stored.tables["table"].uns["curio_metrics"]` contains the metrics report.
+  [Saving the table alone](legacy_anndata.md#use-or-save-a-reader-table)
+  keeps that report. The dataset attributes and circles stay in SpatialData.
+::::
+
+## Check raster units in other tools
+
+When opening a store outside SpatialData, verify the reader's coordinate
+frame and a known distance before making physical measurements. SpatialData
+0.8.0 can preserve a calibrated transformation while omitting units on
+the raster axes and writing the placeholder `unit` on transformation axes.
+A viewer may display pixels even when the reader provides a mapping to
+micrometres. Check the [coordinate systems](coordinates.md) after reopening
+with SpatialData. Avoid applying the scale a second time.

@@ -1,18 +1,12 @@
 # Troubleshoot a conversion
 
-Start with the command or Python call that failed. For a file error, look for
-the path and the expected input in the exception. For an unexpected result,
-check which elements and coordinate systems the reader returned.
-
-## My log is missing the input path
-
-In Python, logging only `str(error)` loses exception notes. The notes can
-identify the file, product and detected version. For example, an invalid
-Visium scale can name the field `tissue_hires_scalef` in the message and
-the selected `scalefactors_json.json` in a note. Keep the traceback with
-[`logging.exception()`](../reference/api.md#log-a-failed-read). For a
-[command-line conversion](../reference/cli.md#diagnose-a-failed-command),
-capture standard error.
+| What happened? | Start here |
+| --- | --- |
+| Missing reader, keyword or command | [Check the version and interpreter](#check-the-active-environment). |
+| File, layout or selection error | [Check the input and required files](#the-reader-cannot-open-my-data). |
+| The conversion failed during a write | [Check the source and destination](#reading-succeeded-but-writing-failed). |
+| Missing data, unexpected counts or shifted images | [Inspect the saved result](#check-a-saved-result). |
+| The log omits the failing path | [Keep the traceback](#my-log-is-missing-the-input-path). |
 
 ## Check the active environment
 
@@ -50,9 +44,8 @@ Keep source files, linked targets and mounted storage available until the
 write finishes. Check the original error, destination permissions and free
 space before retrying.
 
-If the destination exists, choose a new `--output` directory. The CLI has no
-overwrite flag. A failed write can leave a partial store, so check the source
-error before retrying.
+Choose a fresh `--output` directory for the retry. A failed write can leave
+a partial store and the CLI has no overwrite flag.
 In scripts, check the command's exit status before publishing a result.
 If you intended to add one image or shape element to an existing store,
 see [appending with Generic](../readers/generic.md#coordinate-systems-and-stores).
@@ -68,10 +61,13 @@ from spatialdata import read_zarr
 
 stored = read_zarr("mouse-ileum.zarr")
 print(stored)
-provenance = stored.attrs["spatialdata_io"]
-print(provenance["reader"])
-print(provenance["package_version"])
-print(provenance.get("format_version"))
+provenance = stored.attrs.get("spatialdata_io")
+if provenance:
+    print(provenance["reader"])
+    print(provenance["package_version"])
+    print(provenance.get("format_version"))
+else:
+    print("No spatialdata-io import record in this store")
 ```
 
 `package_version` identifies the spatialdata-io release used for the
@@ -90,6 +86,25 @@ format version `5.0.0`. If the reader omitted `format_version`, the last line pr
   measuring. Two samples called `global` can have different origins.
 - **Slow viewing.** Open the saved Zarr store for repeated analysis. For large
   images, [choose chunks and pyramid levels](spatialdata/rasters.md) to suit your viewer.
+
+### No parent found for a label
+
+When reopening the Xenium tutorial, you may see `no parent found for`
+followed by `ome_zarr.reader.Label`. This message concerns the label's
+parent image in OME-Zarr. The table links to the mask separately.
+[Check the link](spatialdata/saving.md#check-a-linked-table) and
+[look up a known cell in the mask](spatialdata/coordinates.md#locate-a-cell-in-its-mask).
+If you expected an image too, check `stored.images` against your selection.
+
+## My log is missing the input path
+
+In Python, logging only `str(error)` loses exception notes. The notes can
+identify the file, product and detected version. For example, an invalid
+Visium scale can name the field `tissue_hires_scalef` in the message and
+the selected `scalefactors_json.json` in a note. Keep the traceback with
+[`logging.exception()`](../reference/api.md#log-a-failed-read). For a
+[command-line conversion](../reference/cli.md#diagnose-a-failed-command),
+capture standard error.
 
 ## Get help
 

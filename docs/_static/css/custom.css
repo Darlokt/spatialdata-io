@@ -142,3 +142,11 @@ html[data-theme="dark"] {
         font-size: 0.9rem;
     }
 }
+
+.command-index > ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    padding: 0;
+    list-style: none;
+}

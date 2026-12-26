@@ -35,6 +35,8 @@ bibtex_bibfiles = ["project/references.bib"]
 typehints_defaults = "braces"
 always_use_bars_union = True
 myst_url_schemes = ("http", "https", "mailto")
+# Preserve double hyphens in generated Click help so users can copy options.
+smartquotes_action = "qe"
 # Keep console prompts and output visible while copying only the input code.
 copybutton_exclude = ".linenos, .gp, .go"
 

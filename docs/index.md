@@ -20,6 +20,9 @@ Convert your own dataset
 
 :::
 
+**No data yet?** [Create a two-channel TIFF locally](getting-started/first-image.md)
+or [try the Xenium tutorial](getting-started/first-conversion.md) with a 12 MB download.
+
 ## Install spatialdata-io
 
 Choose your package manager and use Python 3.12 or newer.
@@ -74,8 +77,6 @@ print(stored)
 
 ## Where to go next
 
-- **Try a tutorial.** [Convert a sample dataset](getting-started/first-conversion.md) (12 MB download)
-  or [create a two-channel TIFF locally](getting-started/first-image.md) without a download.
 - **Start from a file.** [Read an image or GeoJSON](readers/generic.md)
   or [import a spatial AnnData](user-guide/spatialdata/legacy_anndata.md#import-an-older-spatial-anndata).
 - **Customize the conversion.** [Choose elements](user-guide/spatialdata/selection.md), look up

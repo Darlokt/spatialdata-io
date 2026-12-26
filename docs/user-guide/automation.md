@@ -45,9 +45,10 @@ python -m spatialdata_io xenium -i outs -o cells.zarr \
 ```
 
 Carry the sample ID alongside the output when collecting results.
-Keep linked files accessible to workers. The default [strict path policy](spatialdata/paths.md#choose-a-path-policy)
-checks where the files resolve. For trusted inputs staged as links to files
-outside the dataset, use `--path-policy relaxed`. Keep related OME-TIFF
-members together under their original names.
+A symlink to the whole export works with the default
+[strict path policy](spatialdata/paths.md#choose-a-path-policy). If individual
+files link outside that directory, check their targets and use
+`--path-policy relaxed` for trusted inputs. Keep linked files accessible
+to workers and related OME-TIFF members together under their original names.
 
 Publish outputs only after the task succeeds. [Check the saved table and its target](spatialdata/saving.md#check-a-linked-table) before combining samples.

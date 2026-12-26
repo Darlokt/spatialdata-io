@@ -11,8 +11,7 @@ output directory. Only Generic can append to a compatible store.
 The [experimental Atera writers](../writers/atera/index.md) write
 individual Parquet or ZIP files instead.
 
-[Jump to commands and options](#commands-and-options) or
-[automate conversions](../user-guide/automation.md) for a batch of samples.
+[Find a command and its options](#commands-and-options) or [automate a batch](../user-guide/automation.md).
 
 ## Convert a dataset
 
@@ -45,12 +44,15 @@ also reads images, boundaries and transcripts.
 ## Adapt the command to your files
 
 Find the expected input layout in the [reader guides](../readers/index.md).
-List commands or check a specific reader's options and defaults with
+Use `--help` to list commands or see the options and defaults for one reader.
 
 ```bash
 python -m spatialdata_io --help
 python -m spatialdata_io visium-hd --help
 ```
+
+Use `--elements` when you can choose products independently. Curio and
+Generic have fixed outputs. [Compare selection modes](../user-guide/spatialdata/selection.md).
 
 | Task | Command-line syntax |
 | --- | --- |
@@ -58,7 +60,7 @@ python -m spatialdata_io visium-hd --help
 | Discover available outputs | Pass `--elements all` once, alone. Missing products are skipped. A present product with a missing dependency fails the conversion. |
 | Select outputs | Repeat `--elements` once per product. The selection replaces the default set. Include any required target for a linked table. |
 | Select an unlinked table | Atera, seqFISH and Xenium accept `--elements table --table-target none`. To keep the default link, use `--elements table --elements cell_labels`. |
-| Set image chunks | Pass one size for every axis or repeat in CYX order, for example `--chunks 1 --chunks 256 --chunks 256`. Volume commands also accept CZYX order. |
+| Set image chunks | Pass one size to apply to all axes or repeat the option in CYX order, for example `--chunks 1 --chunks 256 --chunks 256`. Volume commands also accept CZYX order. |
 | Translate Python names | Use hyphens for command and option names. For example, `visium_hd` becomes `visium-hd` and `bin_sizes` becomes `--bin-sizes`. Keep values such as `cell_labels` unchanged. |
 | Pass a sequence | Repeat the option for each value. For example, use `--bin-sizes 8 --bin-sizes 16` for two Visium HD resolutions in µm. |
 | Choose resolution | Use `--scale-factors none` for one scale or repeat `--scale-factors 2` for successive reductions. See [raster options](../user-guide/spatialdata/rasters.md). |
@@ -113,8 +115,16 @@ applies to GeoJSON. When appending, the option applies to the new element.
 
 ## Commands and options
 
+```{contents}
+:local:
+:depth: 1
+:backlinks: none
+:class: command-index
+```
+
 ```{eval-rst}
 .. click:: spatialdata_io.__main__:cli
     :prog: python -m spatialdata_io
     :nested: full
+    :hide-header:
 ```
