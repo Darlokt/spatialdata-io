@@ -188,7 +188,10 @@ run/
 ```
 
 The processing directory is optional. Regional files can also be exported
-at the root. Region, cycle and channel numbers are positive. Each marker
+at the root. A sample prefix such as `processed_` or `segm-` in a scan
+or table filename does not identify a run directory.
+
+Region, cycle and channel numbers are positive. Each marker
 file contributes one plane. Planes must share shape, dtype and any declared
 physical spacing. Channels follow numeric cycle then channel order.
 Repeated markers keep their source names in metadata. The reader reserves
@@ -433,7 +436,10 @@ limits apply to OME pixel sizes on the native grid.
   Duplicate encodings fail. Other competing exports require an explicit choice.
 - An anonymous counterpart needs one unambiguous owner. With several possible
   owners select one region and give an explicit file override. Conflicting
-  numbered claims always fail. Use an explicit table companion for a direct
+  numbered claims always fail. Marker and montage filenames must agree with
+  their numbered parent folder. A QPTIFF under `stitched/reg007/` belongs
+  to region 7 even when supplied directly or as an absolute override.
+  Use an explicit table companion for a direct
   unnumbered CIM scan with a numeric FCS region. Implicit associations
   require matching sample prefixes where both are present. Conflicting
   prefixes or segmentation runs require a narrower root or explicit choice.

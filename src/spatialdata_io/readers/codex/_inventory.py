@@ -3,8 +3,9 @@
 Walk the supported Processor and Uploader directories by name. Parse region
 numbers, sample prefixes, signals and encodings from the staged entries,
 including links. This lets a CIM image-only read check for a compatible
-Processor owner without opening a cell file. A regional parent is an
-independent constraint on a scan, even if its own stem has no number.
+Processor owner without opening a cell file. Numbered references must
+agree with their regional parent. A scan under stitched/regNNN retains
+that constraint even when supplied directly or as an absolute override.
 
 .. code-block:: text
 
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
 _CELL_FORMATS: dict[str, Literal["csv", "fcs"]] = {".csv": "csv", ".fcs": "fcs"}
 _TABLE_SIDECARS = frozenset({"channels.csv", "channelnames_report.csv", "tilemap.csv", "regionmap.csv"})
 _IMAGE_SUFFIXES = frozenset({".tif", ".tiff", ".btf"})
+_EXPORT_SUFFIXES = _IMAGE_SUFFIXES.union(_CELL_FORMATS, {".qptiff", ".xpd", ".json", ".txt"})
 _REGION = re.compile(r"reg([0-9]+)", re.IGNORECASE)
 _MARKER = re.compile(r"(reg[0-9]+)_cyc([0-9]+)_cha?([0-9]+)_(.*)\.tiff?", re.IGNORECASE | re.DOTALL)
 _MONTAGE = re.compile(r"(reg[0-9]+)_montage\.tiff?", re.IGNORECASE)
@@ -140,7 +142,21 @@ def is_region_selector(name: str) -> bool:
     return _portable_name(name) and (name == "flat" or name.lower() != "flat")
 
 
-def _scan(root: DatasetRoot, group: ScanGroup) -> ScanName:
+def _parent_region(path: Path, number: str | None) -> str | None:
+    """Check independent region claims on the staged path without inspecting siblings."""
+    folder = path.parent
+    if not _REGION.fullmatch(folder.name):
+        return None
+
+    parent = _regional_name(folder.name, folder)
+    if number is not None and number != parent:
+        with reading(IMAGE_CONTEXT, path):
+            message = f"Expected a reference belonging to the parent region {parent!r}. Found {number}."
+            raise ReaderFormatError(message)
+    return parent
+
+
+def _scan(group: ScanGroup) -> ScanName:
     """Preserve the complete stem and reconcile independent numbered claims."""
     stem = group.stem
     folder = group.parent
@@ -150,23 +166,11 @@ def _scan(root: DatasetRoot, group: ScanGroup) -> ScanName:
             message = f"Expected a portable unambiguous QPTIFF stem. Found {stem}."
             raise ReaderFormatError(message)
 
-    parent = None
-    if (
-        folder.parent.is_relative_to(root.path)
-        and folder.parent.name.lower() == "stitched"
-        and _REGION.fullmatch(folder.name)
-    ):
-        parent = _regional_name(folder.name, folder)
-
-    if not tokens:
-        return ScanName(stem, None, None, parent)
-    token = tokens[0]
-    region = _regional_name(token[1], folder / stem)
-    if parent and parent != region:
-        with reading(IMAGE_CONTEXT, folder / stem):
-            message = f"Expected a scan belonging to parent region {parent}. Found {region}."
-            raise ReaderFormatError(message)
-    return ScanName(stem, region, stem[: token.start()] or None, parent)
+    path = folder / stem
+    number = _regional_name(tokens[0][1], path) if tokens else None
+    sample = stem[: tokens[0].start()] if tokens else None
+    parent = _parent_region(path, number) if folder.parent.name.lower() == "stitched" else None
+    return ScanName(stem, number, sample or None, parent)
 
 
 def marker_id(match: re.Match[str]) -> tuple[int, int, str] | None:
@@ -175,15 +179,18 @@ def marker_id(match: re.Match[str]) -> tuple[int, int, str] | None:
     return (cycle, channel, marker) if cycle and channel and portable_text(marker) else None
 
 
-def _marker_region(path: Path, match: re.Match[str]) -> str:
-    """Require the marker filename and any numbered parent directory to identify the same region."""
+def _tiff_region(path: Path, match: re.Match[str]) -> str:
+    """Reconcile a marker or montage filename with its numbered folder."""
     region = _regional_name(match[1], path)
-    if _REGION.fullmatch(path.parent.name) and _regional_name(path.parent.name, path) != region:
-        message = f"Expected a marker belonging to the parent region {path.parent.name!r}. Found {region}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, IMAGE_CONTEXT, path)
-        raise failure
+    _parent_region(path, region)
     return region
+
+
+def _directory_candidates(entries: tuple[Path, ...], pattern: re.Pattern[str]) -> Iterator[Path]:
+    """Exclude staged exports before matching run names, without following file links."""
+    for path in entries:
+        if pattern.fullmatch(path.name) and path.suffix.lower() not in _EXPORT_SUFFIXES:
+            yield path
 
 
 @dataclass(slots=True)
@@ -232,7 +239,7 @@ class Inventory:
         """List the root and its unique processing run once for both product families."""
         with reading(LAYOUT_CONTEXT):
             entries = self._list_image_directory(self.root.path)
-            runs = (p for p in entries if _PROCESSING_RUN.fullmatch(p.name))
+            runs = _directory_candidates(entries, _PROCESSING_RUN)
             if run := optional_unique_path(runs, search_path=self.root.path):
                 self.root.directory(run)
                 entries += self._list_image_directory(run)
@@ -253,9 +260,7 @@ class Inventory:
             for level in levels:
                 pattern = re.compile(level, re.IGNORECASE)
                 children = []
-                for path in entries:
-                    if not pattern.fullmatch(path.name):
-                        continue
+                for path in _directory_candidates(entries, pattern):
                     try:
                         self.root.directory(path)
                     except FileNotFoundError:
@@ -316,9 +321,9 @@ class Inventory:
     def _add_tiff(self, path: Path, *, allow_flat: bool) -> None:
         """Group each staged TIFF with its marker set, montage or flat export."""
         if marker := _MARKER.fullmatch(path.name):
-            self.regions[_marker_region(path, marker)].markers.append((path, marker))
+            self.regions[_tiff_region(path, marker)].markers.append((path, marker))
         elif montage := _MONTAGE.fullmatch(path.name):
-            self.regions[_regional_name(montage[1], path)].montages.append(path)
+            self.regions[_tiff_region(path, montage)].montages.append(path)
         elif allow_flat:
             self.regions["flat"].files.append(path)
 
@@ -350,7 +355,7 @@ class Inventory:
             elif scan is not None:
                 # A malformed neighboring plane cannot establish Processor ownership.
                 if (marker := _MARKER.fullmatch(path.name)) and marker_id(marker) is not None:
-                    self.marker_regions.add(_marker_region(path, marker))
+                    self.marker_regions.add(_tiff_region(path, marker))
             elif path.suffix.lower() in _IMAGE_SUFFIXES:
                 self._add_tiff(path, allow_flat=path.parent == self.root.path and path not in masks)
 
@@ -362,7 +367,7 @@ class Inventory:
         """Use all staged scan stems to rank even a single selected encoding."""
         anonymous = []
         for group in group_scans(scans):
-            scan = _scan(self.root, group)
+            scan = _scan(group)
             if scan.number is None:
                 anonymous.append(scan.stem)
             if explicit is None or explicit in group.extended or explicit in group.ordinary:

@@ -147,10 +147,11 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="positive cycle and channel"):
             discover_layout(tmp_path)
 
-    def test_marker_must_match_parent_region(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("filename", ["reg002_cyc001_ch001_A.tif", "reg002_montage.tif"])
+    def test_reference_must_match_parent_region(self, tmp_path: Path, filename: str) -> None:
         region = tmp_path / "stitched" / "reg001"
         region.mkdir(parents=True)
-        (region / "reg002_cyc001_ch001_A.tif").touch()
+        (region / filename).touch()
         tifffile.imwrite(tmp_path / "reg002_cyc001_ch001_B.tif", np.ones((8, 9), np.uint8))
 
         with pytest.raises(ReaderFormatError, match="belonging to the parent region 'reg001'"):
@@ -431,6 +432,15 @@ class TestProcessorAssociation:
         with pytest.raises(ReaderFormatError, match="candidates"):
             discover_layout(tmp_path)
 
+    @pytest.mark.parametrize("prefix", ["processed_Sample", "segm-Sample"])
+    def test_run_prefix_in_export_names(self, tmp_path: Path, prefix: str) -> None:
+        write_cim(tmp_path / f"{prefix}_reg001.qptiff")
+        write_csv(tmp_path / f"{prefix}_reg001_compensated.csv")
+
+        result = codex(tmp_path)
+        assert list(result.images) == ["reg001_fullres_image"]
+        assert list(result.tables) == ["reg001_table"]
+
     def test_raster_only_skips_cell_io(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_cim(tmp_path / "A_reg7.qptiff")
         directory = tmp_path / "segm" / "segm-4" / "fcs"
@@ -506,6 +516,9 @@ class TestProcessorAssociation:
         scan = scan.rename(directory / "Slide.qptiff")
         assert list(codex(tmp_path, elements=("fullres_image",)).images) == ["fullres_image"]
 
+        with pytest.raises(ReaderFormatError, match="akoya_qptiff"):
+            codex(scan)
+
         write_csv(tmp_path / "cells.csv")
         with pytest.raises(ReaderFormatError, match="reg007"):
             codex(tmp_path, fullres_image_file=scan, cell_table_file="cells.csv")
@@ -515,6 +528,21 @@ class TestProcessorAssociation:
         result = codex(tmp_path)
         assert list(result.tables) == ["reg007_table"]
         assert set(result.coordinate_systems) == {"image_um", "table_pixels"}
+
+    def test_explicit_pair_keeps_parent_constraint_across_input_roots(self, tmp_path: Path) -> None:
+        folder = tmp_path / "stitched" / "reg007"
+        folder.mkdir(parents=True)
+        scan = folder / "Slide.qptiff"
+        write_cim(scan)
+        table = write_processor_table(tmp_path, 1)
+
+        for root in (tmp_path, scan, table):
+            with pytest.raises(ReaderFormatError, match=r"reg007.*reg001"):
+                codex(
+                    root,
+                    cell_table_file=table if root != table else None,
+                    fullres_image_file=scan if root != scan else None,
+                )
 
     def test_parent_with_competing_scans_cannot_bind_by_subset(self, tmp_path: Path) -> None:
         folder = tmp_path / "stitched" / "reg002"

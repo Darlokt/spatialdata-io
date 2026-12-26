@@ -448,6 +448,9 @@ def _scan_association(
             raise ReaderFormatError(message)
 
         if table is None:
+            if inventory.image_file is not None and not image_override:
+                message = "A direct CIM scan requires cell_table_file. Use akoya_qptiff() for a standalone scan."
+                raise ReaderFormatError(message)
             _require_processor_owner(scan, inventory)
             return None
         if not inventory.explicit and scan.sample and table.sample and scan.sample != table.sample:

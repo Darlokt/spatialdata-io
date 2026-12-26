@@ -127,6 +127,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Montage labels retain surrounding spaces. Invalid Processor and montage
   labels and malformed FCS identifiers fail.
 
+- CODEX checks regional folders when pairing scans with tables through
+  direct inputs and overrides. Montage filenames must agree with numbered
+  folders. Export names beginning with `processed_` or `segm-` no longer
+  interfere with run discovery.
+
 - CODEX and Akoya QPTIFF reject singular registrations and transformations
   that overflow at the edges of an image or mask.
 
