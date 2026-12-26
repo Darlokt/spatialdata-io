@@ -14,7 +14,9 @@ that layout across sessions.
 
 Choose a single scale for measurements if you only need the native data.
 For interactive viewing, start with automatic levels and adjust the chunks
-for the size of the areas you read most often.
+for the size of the areas you read most often. Check free space for the
+output and any intermediate files. The [CLI encoding options](../../reference/cli.md#output-encoding)
+control compression on disk.
 
 ## Select the base array
 
@@ -43,6 +45,45 @@ Coarser levels are useful for display. A small object can disappear when
 sampling a label image. Coarse labels can depend on chunk size, and trimming an odd-sized
 image can shift an overlay. Use the base array for analysis.
 ```
+
+### Estimate image size
+
+[Select the base array](#select-the-base-array) of your image or mask as
+`pixels`. Inspect `pixels.sizes`, `pixels.dtype` and `pixels.chunks` to see
+the grid, pixel type and chunks without loading the full array.
+Use `pixels.nbytes / 2**30` for the uncompressed size of that level in GiB.
+
+For example, one 20,000 × 20,000 plane of 16-bit integers takes 800 MB.
+Four channels take 3.2 GB. Peak memory depends on how many chunks and
+temporary arrays the operation needs at once.
+
+## Check raster calibration
+
+Before measuring a distance, inspect the transformations on the image
+or mask. This works even if you imported no tables. For the
+[Xenium tutorial store](../../getting-started/first-conversion.md#write-and-reopen-the-experiment),
+check the focus image.
+
+```python
+from spatialdata import read_zarr
+from spatialdata.transformations import get_transformation
+
+stored = read_zarr("mouse-ileum.zarr")
+image = stored.images["morphology_focus"]
+transforms = get_transformation(image, get_all=True)
+print(transforms)
+```
+
+The `global` transform scales both X and Y by 0.2125 µm per pixel.
+For your own store, replace the path and image key or select a mask from
+`stored.labels`. Check the units under **Coordinates and transformations**
+in the [reader guide](../../readers/index.md). A frame called `global` alone
+does not establish the units or a shared origin across samples.
+
+To go from physical coordinates back to a mask pixel,
+[locate a cell in its mask](../../getting-started/first-conversion.md#locate-a-cell-in-its-mask).
+See SpatialData's [transformation tutorial](https://spatialdata.scverse.org/en/stable/tutorials/notebooks/notebooks/examples/transformations.html)
+for more on aligning elements.
 
 ## Choose chunk sizes
 

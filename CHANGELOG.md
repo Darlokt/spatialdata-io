@@ -6,7 +6,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
-- [Experimental Atera writers](docs/writers/atera/index.md) support converting
+- [Experimental Atera writers](docs/writers/atera.md) support converting
   transcripts to Parquet for Proseg and writing a cell-feature matrix archive
   from an Atera table in Python or on the command line.
 
@@ -263,7 +263,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   cores and ROIs retain their own frames. For example, Xenium morphology pixels
   map into the same physical frame as cell centroids and transcripts. Classic
   Visium adds micrometre coordinates when the original OME-TIFF declares
-  equal X and Y pixel sizes. [Calibration](docs/user-guide/spatialdata/coordinates.md),
+  equal X and Y pixel sizes. [Calibration](docs/user-guide/spatialdata/tables.md#check-coordinate-units-and-frames),
   [#441](https://github.com/scverse/spatialdata-io/issues/441)
 - **AnnData positions and counts.** Reader-produced `obsm["spatial"]` holds
   float64 `(x, y)` coordinates in micrometres. Where available, native positions

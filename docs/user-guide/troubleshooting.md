@@ -81,9 +81,9 @@ format version `5.0.0`. If the reader omitted `format_version`, the last line pr
 - **Unexpected counts.** Check the table's population, feature selection and
   units. A vendor summary may include features absent from the returned
   [expression matrix](spatialdata/tables.md#expression-and-counts).
-- **Shifted overlay or wrong distances.** Compare [frames and units](spatialdata/coordinates.md).
-  Inspect the [native image or mask](spatialdata/rasters.md#select-the-base-array) before
-  measuring. Two samples called `global` can have different origins.
+- **Shifted overlay or wrong distances.** Check [raster calibration](spatialdata/rasters.md#check-raster-calibration)
+  on the native grid and compare [table units and frames](spatialdata/tables.md#check-coordinate-units-and-frames).
+  Two samples called `global` can have different origins.
 - **Slow viewing.** Open the saved Zarr store for repeated analysis. For large
   images, [choose chunks and pyramid levels](spatialdata/rasters.md) to suit your viewer.
 
@@ -93,7 +93,7 @@ When reopening the Xenium tutorial, you may see `no parent found for`
 followed by `ome_zarr.reader.Label`. This message concerns the label's
 parent image in OME-Zarr. The table links to the mask separately.
 [Check the link](spatialdata/saving.md#check-a-linked-table) and
-[look up a known cell in the mask](spatialdata/coordinates.md#locate-a-cell-in-its-mask).
+[look up a known cell in the mask](../getting-started/first-conversion.md#locate-a-cell-in-its-mask).
 If you expected an image too, check `stored.images` against your selection.
 
 ## My log is missing the input path

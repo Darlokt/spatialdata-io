@@ -8,7 +8,7 @@ Run these commands in the Python environment where you
 
 Reader commands convert local input to a SpatialData Zarr store. Choose a new
 output directory. Only Generic can append to a compatible store.
-The [experimental Atera writers](../writers/atera/index.md) write
+The [experimental Atera writers](../writers/atera.md) write
 individual Parquet or ZIP files instead.
 
 [Find a command and its options](#commands-and-options) or [automate a batch](../user-guide/automation.md).

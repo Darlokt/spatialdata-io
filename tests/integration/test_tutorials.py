@@ -48,7 +48,7 @@ def test_first_conversion(
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == ["(23, 5006)", "['cell_labels']", "('c', 'y', 'x')"]
-    assert lines[-2:] == ["(23, 5006)", "['cell_labels', 'nucleus_labels']"]
+    assert lines[-3:-1] == ["(23, 5006)", "['cell_labels', 'nucleus_labels']"]
     restored = namespace["restored"]
     assert isinstance(restored, SpatialData)
     cells = restored.tables["table"]
@@ -60,12 +60,20 @@ def test_first_conversion(
 
     # Each follow-up starts in a fresh session with only the saved store available.
     (tmp_path / "mouse-ileum").rename(tmp_path / "offline")
+    run_guide("getting-started/first-conversion.md", {}, heading="Locate a cell in its mask")
+    assert capsys.readouterr().out.strip() == "1353 1988 1 1"
     run_guide("user-guide/spatialdata/tables.md", {})
-    assert "['A1cf', 'A2m', 'Aatf', 'Abca1']" in capsys.readouterr().out.splitlines()
-    run_guide("user-guide/spatialdata/coordinates.md", {})
-    assert capsys.readouterr().out.splitlines()[0] == "1353 1988 1 1"
-    run_guide("user-guide/spatialdata/rasters.md", {})
-    assert capsys.readouterr().out.strip() == "(100, 100)"
+    table_output = capsys.readouterr().out.splitlines()
+    assert "['A1cf', 'A2m', 'Aatf', 'Abca1']" in table_output
+    assert "vendor cell centroid micrometer global" in table_output
+    raster_example: dict[str, object] = {}
+    run_guide("user-guide/spatialdata/rasters.md", raster_example)
+    assert capsys.readouterr().out.splitlines()[0] == "(100, 100)"
+    transforms = raster_example["transforms"]
+    assert isinstance(transforms, dict)
+    np.testing.assert_allclose(
+        transforms["global"].to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.2125, 0.2125, 1])
+    )
     run_guide("user-guide/troubleshooting.md", {})
     assert capsys.readouterr().out.splitlines()[-3:] == ["xenium", __version__, "5.0.0"]
 

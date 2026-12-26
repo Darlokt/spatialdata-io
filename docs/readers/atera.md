@@ -7,8 +7,8 @@ Use {func}`spatialdata_io.atera` for a native region of interest (ROI)
 with `experiment.spatial`. For a preview converted to `experiment.xenium`,
 use [Xenium](xenium.md).
 
-The experimental Atera writers can [save a cell-feature matrix](../writers/atera/cell-feature-matrix.md)
-or [export transcripts for Proseg](../writers/atera/proseg.md).
+The experimental Atera writers can [save a cell-feature matrix](../writers/atera.md#save-a-cell-feature-matrix)
+or [export transcripts for Proseg](../writers/atera.md#prepare-transcripts-for-proseg).
 
 ## Input
 

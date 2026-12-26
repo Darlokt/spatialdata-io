@@ -1,4 +1,4 @@
-# What a reader table contains
+# Reader tables and coordinates
 
 Start with `list(sdata.tables)` to see which tables the reader returned. Each
 table is an AnnData object. Rows in `obs` can represent spots, beads, bins,
@@ -38,19 +38,20 @@ print(table.obs[[region_key, instance_key]].head(3))
 ```
 
 For the tutorial, the target is `cell_labels`. The first cell has
-`label_id` 1. [Locate its centroid in the mask](coordinates.md#locate-a-cell-in-its-mask)
+`label_id` 1. [Locate its centroid in the mask](../../getting-started/first-conversion.md#locate-a-cell-in-its-mask)
 to see how the ID relates to the pixel values.
 
-A table without a link can still contain useful measurements and positions.
-Check the reader's output before looking up an instance. Keep string IDs
-such as `"007"` and `"7"` distinct. Numeric IDs can repeat in different regions.
+Unlinked tables can still contain measurements and positions. For linked
+tables, keep string IDs such as `"007"` and `"7"` distinct. Numeric IDs can
+repeat across regions. For example, a [CosMx](../../readers/cosmx.md)
+cell ID is local to one field of view.
 
-For example, a [CosMx](../../readers/cosmx.md) cell ID is local to one field of view.
-A [Pyxa](../../readers/pyxa.md) cell can have several slice polygons but only one
-linked centroid. Check the target in your reader's **Output** section.
-A known pixel checks one object. To check every linked row, compare
-the IDs for each region with the nonbackground values in its native mask.
+A known pixel checks one object. To check every linked row, compare the
+IDs for each region with the nonbackground values in its native mask.
 This can require reading the entire mask. A mask can contain extra objects.
+
+To change a link or join tables after conversion, see
+[SpatialData's annotation guide](https://spatialdata.scverse.org/en/stable/tutorials/notebooks/notebooks/examples/tables.html).
 
 ## Where to find annotations and positions
 
@@ -64,14 +65,34 @@ This can require reading the entire mask. A mask can contain extra objects.
 | `uns["spatialdata_attrs"]` | For a linked table, the target element names and the columns identifying each row's region and instance. |
 | `uns["spatial"]` | May hold legacy library metadata such as Visium scale factors. Use the position declaration to determine coordinate units. |
 
-A [standalone legacy export](legacy_anndata.md) can also use `spatial` for
-pixel XY. Check the position declaration before measuring distances.
+## Check coordinate units and frames
 
-For example, a Xenium table stores vendor centroids in `obsm["spatial"]`.
-Classic Visium always stores spot centres in `obsm["spatial_pixels"]`. When
-the original image supplies isotropic OME spacing on the Space Ranger grid,
-the table also stores those centres in micrometres in `obsm["spatial"]`.
-[Coordinate systems and calibration](coordinates.md)
+Check what the positions represent before measuring distances.
+For images and masks, [check raster calibration](rasters.md#check-raster-calibration).
+For the Xenium table above, inspect the declaration for `obsm["spatial"]`.
+
+```python
+description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
+print(description["position"], description["units"], description["frame"])
+```
+
+Expect `vendor cell centroid micrometer global`. If the declaration has
+`frame_key` instead of `frame`, [select one frame](legacy_anndata.md#choose-a-frame-for-spatial-analysis)
+using the named observation column. A region identifies a target element.
+Several regions can share a frame.
+
+- **No physical XY.** Check the native positions above. [Classic Visium](../../readers/visium.md#coordinates-and-transformations)
+  keeps spot centres in full-resolution pixels. A matching original OME-TIFF
+  with equal X and Y pixel sizes can add micrometres. [Visium HD](../../readers/visium_hd.md#coordinates-and-transformations)
+  uses the manufactured 2 µm grid. A table with only some rows calibrated
+  omits physical XY.
+- **Several samples.** Two frames named `global` can have different origins.
+  Check a known landmark before overlaying samples. See SpatialData's
+  [transformations and coordinate systems](https://spatialdata.scverse.org/en/stable/tutorials/notebooks/notebooks/examples/transformations.html).
+- **After registration.** Stored positions are snapshots. Changing a transform
+  leaves the table arrays unchanged. [Export new centroids](legacy_anndata.md#recalculate-positions-after-registration)
+  to use the current geometry. A standalone AnnData export can use
+  `obsm["spatial"]` for pixels or micrometres.
 
 ## Expression and counts
 

@@ -101,8 +101,8 @@ or polygon file to Zarr.
 
 ## Experimental writers
 
-Export [Atera transcripts for Proseg](../writers/atera/proseg.md)
-directly from an ROI or [write a native count matrix](../writers/atera/cell-feature-matrix.md)
+Export [Atera transcripts for Proseg](../writers/atera.md#prepare-transcripts-for-proseg)
+directly from an ROI or [write a native count matrix](../writers/atera.md#save-a-cell-feature-matrix)
 from an Atera table.
 
 ```{eval-rst}

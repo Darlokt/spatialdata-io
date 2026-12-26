@@ -326,8 +326,10 @@ Combine sections when one table can answer several questions.
   calibration and transform direction where users need them.
 - Put warnings beside the choices they affect. Explain what loads into memory,
   which reads are deferred and when a crop can decode a whole image.
-  Link to [shared guidance](../user-guide/spatialdata/index.md) for common
-  options and describe any differences here.
+  Link to [selection](../user-guide/spatialdata/selection.md),
+  [paths](../user-guide/spatialdata/paths.md) and
+  [raster options](../user-guide/spatialdata/rasters.md) where applicable.
+  Describe any differences here.
 - Include tested versions, a file tree for each layout and manufacturer
   references. Keep uncommon input restrictions in a short, clearly titled
   dropdown. Give a substantial standalone workflow its own linked page.

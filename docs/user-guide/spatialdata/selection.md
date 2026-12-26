@@ -30,6 +30,23 @@ outputs and do not accept `elements`.
 Use explicit selections in [automated conversions](../automation.md) when
 downstream steps depend on fixed outputs.
 
+## Limit memory use on large datasets
+
+Start with one region, bin size or image level if the reader supports it.
+Choose products explicitly when discovery would include large optional files.
+Check **Performance and memory** in the [reader guide](../../readers/index.md)
+before expanding the selection.
+
+- Counts and geometries can occupy memory as soon as the read finishes.
+  Smaller image chunks won't shrink these tables or polygons.
+- Images and masks load on demand. [Estimate the uncompressed size](rasters.md#estimate-image-size)
+  before loading a full plane. [Writing the store](saving.md) reads the
+  selected data and generates any requested pyramid levels.
+
+Before converting a batch, measure memory and disk usage on one sample.
+Allow space for the [output and intermediate files](rasters.md#choose-image-chunks-and-pyramid-levels).
+Keep the original export until you have [verified the store](saving.md).
+
 ## Keep a table and its target together
 
 In the [Xenium example](../../getting-started/first-conversion.md#get-the-experiment), the default

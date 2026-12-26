@@ -225,7 +225,7 @@ with null fill fails when selected. A dangling link always fails.
 
 Use `ome.ome_pixel_sizes_um()` and `ome.require_matching_pixel_sizes()`
 where applicable. Spacing converts distances. To place two grids in the
-same [coordinate system](../../user-guide/spatialdata/coordinates.md),
+same [coordinate system](https://spatialdata.scverse.org/en/stable/tutorials/notebooks/notebooks/examples/transformations.html),
 verify acquisition identity, orientation, origin, crop and transform
 direction. Use `global` for a verified shared frame in micrometres.
 Name uncalibrated pixel frames and keep independent acquisitions distinct.

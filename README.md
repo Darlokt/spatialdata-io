@@ -107,7 +107,7 @@ or append one element with `append=True`. The [in situ sequencing (ISS) reader](
 and [Stellaromics Pyxa reader](docs/readers/pyxa.md) are available from
 `spatialdata_io.experimental`.
 
-The [experimental Atera writers](docs/writers/atera/index.md) export a
+The [experimental Atera writers](docs/writers/atera.md) export a
 cell-feature matrix to a native Atera Zarr ZIP or prepare transcript
 coordinates and annotations for Proseg in Parquet.
 

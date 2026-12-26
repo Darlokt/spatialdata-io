@@ -44,7 +44,7 @@ else:
 The Xenium sample prints `global` and keeps the whole table. For a table
 with frames in an observation column, the example selects the first
 observation's frame. Concatenating tables does not register their samples.
-[Check the coordinates](coordinates.md).
+[Check the coordinates](tables.md#check-coordinate-units-and-frames).
 
 ## Export stored positions or linked-element centroids
 

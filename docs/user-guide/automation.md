@@ -28,7 +28,8 @@ done
 ```
 
 Save it as `convert.sh` and run `bash convert.sh run/slide1 run/slide2`.
-Use distinct sample names and fresh destinations. Each successful command
+Use distinct sample names and fresh destinations. Measure memory and disk
+usage on one sample before running several conversions in parallel. Each successful command
 saves the table and cell mask. If a command fails, the script stops.
 Check the failed sample before retrying it separately. A directory can
 exist even when a write did not finish.

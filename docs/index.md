@@ -1,6 +1,6 @@
 # <span class="visually-hidden">spatialdata-io</span><img class="home-wordmark dark-light" src="_static/img/spatialdata_io.svg" alt="">
 
-Convert spatial omics datasets to [SpatialData](user-guide/spatialdata/index.md) in Python or
+Convert spatial omics datasets to [SpatialData](https://spatialdata.scverse.org/en/stable/tutorials/notebooks/notebooks/examples/intro.html) in Python or
 from the command line. Save images, masks, transcripts and expression tables
 together in a Zarr store.
 
@@ -66,7 +66,8 @@ python -m spatialdata_io xenium \
 ::::
 
 [Reopen the store](user-guide/spatialdata/saving.md) in Python. You should see `table` under
-Tables and `cell_labels` under Labels.
+Tables and `cell_labels` under Labels. Each table row's `label_id` identifies
+the cell by its pixel value in the mask.
 
 ```python
 from spatialdata import read_zarr
@@ -81,7 +82,7 @@ print(stored)
   or [import a spatial AnnData](user-guide/spatialdata/legacy_anndata.md#import-an-older-spatial-anndata).
 - **Customize the conversion.** [Choose elements](user-guide/spatialdata/selection.md), look up
   [Python arguments](reference/api.md) or check [CLI options](reference/cli.md#commands-and-options).
-- **Check the result.** [Inspect table links](user-guide/spatialdata/tables.md), [check coordinates](user-guide/spatialdata/coordinates.md)
+- **Check the result.** [Inspect table links](user-guide/spatialdata/tables.md), [check coordinates](user-guide/spatialdata/tables.md#check-coordinate-units-and-frames)
   or [troubleshoot a conversion](user-guide/troubleshooting.md).
 
 ## About the project
@@ -109,9 +110,14 @@ TIFF image tutorial <getting-started/first-image>
 ```{toctree}
 :caption: User guide
 :hidden:
-:maxdepth: 2
+:maxdepth: 1
 
-user-guide/spatialdata/index
+user-guide/spatialdata/selection
+user-guide/spatialdata/paths
+Image chunks and pyramids <user-guide/spatialdata/rasters>
+user-guide/spatialdata/tables
+user-guide/spatialdata/saving
+AnnData import and export <user-guide/spatialdata/legacy_anndata>
 user-guide/automation
 Troubleshooting <user-guide/troubleshooting>
 ```
@@ -154,9 +160,9 @@ readers/xenium
 ```{toctree}
 :caption: Writers
 :hidden:
-:maxdepth: 2
+:maxdepth: 1
 
-writers/atera/index
+writers/atera
 ```
 
 ```{toctree}

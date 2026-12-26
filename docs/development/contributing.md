@@ -189,8 +189,8 @@ hatch check types
 ## Writing documentation
 
 The folders under `docs/` follow the sidebar. Add a new page to its section's
-toctree in `docs/index.md`. For **Working with SpatialData**, **Implementation
-guides** and **Atera** under **Writers**, use the subfolder's `index.md`.
+toctree in `docs/index.md`. For **Implementation guides**, use
+`docs/development/implementation/index.md`.
 For a workflow specific to one reader, use that reader's toctree, as in
 [Xenium](../readers/xenium.md).
 
@@ -199,7 +199,7 @@ For a workflow specific to one reader, use that reader's toctree, as in
 | Reader input or output | [Reader guide](readers.md#write-a-reader-guide) in `docs/readers/`, [public docstring](readers.md#document-the-public-contract) and [executable examples](testing.md#test-public-api-examples) |
 | Public names or CLI options | Update `docs/reference/api.md` for new or renamed functions. Document options in the public docstring and Click help. |
 | Getting started | `docs/getting-started/` and the Getting started toctree in `docs/index.md` |
-| User task | `docs/user-guide/` for automation and troubleshooting, or `docs/user-guide/spatialdata/` for working with SpatialData |
+| User task | `docs/user-guide/` for automation and troubleshooting, or `docs/user-guide/spatialdata/` for shared conversion guidance |
 | Contributor workflow | `docs/development/` and the relevant link in `docs/development/implementation/index.md` or `docs/index.md` |
 | Project history or citations | `CHANGELOG.md` at the repository root or `docs/project/references.bib` |
 

@@ -3,8 +3,9 @@
 ```{index} !convert, !convert dataset, !convert my dataset
 ```
 
-Start with the export from your instrument or analysis pipeline. You can
-convert your own files without downloading a tutorial dataset.
+Start with the export from your instrument or analysis pipeline.
+The reader converts the files you select into named SpatialData elements.
+A single store can hold images, masks, points, shapes and linked tables.
 
 ## 1. Identify the input
 
@@ -29,7 +30,7 @@ Check required files for that selection before adding optional images,
 transcripts or analyses. [Selecting elements](../user-guide/spatialdata/selection.md) explains the
 difference between defaults, explicit requests and discovery.
 
-For a first pass on a [large dataset](../user-guide/spatialdata/large-datasets.md), start with the
+For a first pass on a [large dataset](../user-guide/spatialdata/selection.md#limit-memory-use-on-large-datasets), start with the
 smallest selection that answers your question. If you need counts for
 segmented cells, keep their spatial target too.
 
@@ -62,7 +63,8 @@ samples, [automate the conversion](../user-guide/automation.md).
 [Reopen the store](../user-guide/spatialdata/saving.md) and compare the element keys with **Output**
 in the reader guide. Check the number of cells or spots, the feature count
 and the spatial target of each linked table. Before overlaying images
-or measuring distances, verify the [coordinate units](../user-guide/spatialdata/coordinates.md).
+or measuring distances, check the [image calibration](../user-guide/spatialdata/rasters.md#check-raster-calibration)
+and [table coordinates](../user-guide/spatialdata/tables.md#check-coordinate-units-and-frames).
 
 If anything is missing or a write fails, [troubleshoot the conversion](../user-guide/troubleshooting.md).
 To try the whole workflow with public data, [convert a sample dataset](first-conversion.md).

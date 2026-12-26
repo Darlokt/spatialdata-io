@@ -1,11 +1,11 @@
-# Save and reopen a Zarr store
+# Save and verify a Zarr store
 
 ```{index} !write Zarr, !read_zarr
 ```
 
-A SpatialData Zarr store is a directory containing the selected data,
-their coordinate transformations and table links. Keep the whole directory
-together when copying it.
+A SpatialData Zarr store keeps the selected elements, their transformations
+and table links together. If you converted on the command line,
+[reopen the store](#reopen-the-store) to check the result.
 
 ## Save a reader result
 
@@ -30,10 +30,15 @@ stored = read_zarr("sample.zarr")
 print(stored)
 ```
 
+Check `stored.images`, `stored.labels`, `stored.points`, `stored.shapes`
+and `stored.tables` for the products you selected.
 Compare the keys, shapes and coordinate systems with the **Output** section
 of your [reader guide](../../readers/index.md). The summary does not read every
 pixel. If you see a [warning about a missing parent image](../troubleshooting.md#no-parent-found-for-a-label),
 check the table link below. For images or labels, inspect a [small window at native resolution](rasters.md#select-the-base-array).
+
+Keep the entire directory together when copying it. For opening only
+part of a store, see [SpatialData input and output](https://spatialdata.scverse.org/en/stable/api/io.html).
 
 ## Check a linked table
 
@@ -112,5 +117,5 @@ frame and a known distance before making physical measurements. SpatialData
 0.8.0 can preserve a calibrated transformation while omitting units on
 the raster axes and writing the placeholder `unit` on transformation axes.
 A viewer may display pixels even when the reader provides a mapping to
-micrometres. Check the [coordinate systems](coordinates.md) after reopening
-with SpatialData. Avoid applying the scale a second time.
+micrometres. [Check the raster calibration](rasters.md#check-raster-calibration)
+after reopening with SpatialData. Avoid applying the scale a second time.
