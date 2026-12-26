@@ -50,7 +50,7 @@ def test_xenium_explorer_roi_example(
     assert isinstance(image_to_global, BaseTransformation)
     sdata["annotated_regions"] = xenium_explorer_selection(export, image_to_global=image_to_global)
     namespace: dict[str, object] = {"sdata": sdata}
-    run_guide("readers/xenium.md", namespace, heading="Query cell expression in a named Explorer ROI")
+    run_guide("readers/xenium_alignment.md", namespace, heading="Query cell expression in a named Explorer ROI")
 
     table = namespace["selected"]
     assert isinstance(table, AnnData)
@@ -64,7 +64,7 @@ def test_xenium_explorer_roi_example(
 def test_xenium_he_centroid_example(tmp_path: Path) -> None:
     bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
     namespace: dict[str, object] = {"sdata": xenium(bundle.root)}
-    run_guide("readers/xenium.md", namespace, heading="Locate a cell in the H&E image")
+    run_guide("readers/xenium_alignment.md", namespace, heading="Locate a cell in the H&E image")
 
     # The first cell is centred at morphology (6, 5). The fixture alignment
     # rotates and scales H&E (6, 8) to (-4, 3), then translates by (10, 2).

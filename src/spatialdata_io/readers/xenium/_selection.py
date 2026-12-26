@@ -337,8 +337,8 @@ def xenium_explorer_selection(
 
     Notes
     -----
-    The result contains selection polygons. See the :doc:`Xenium guide
-    </readers/xenium>` for a query that finds cells fully inside a selection.
+    The result contains selection polygons. See the :doc:`Xenium alignment guide
+    </readers/xenium_alignment>` for a query that finds cells fully inside a selection.
 
     References
     ----------

@@ -280,20 +280,36 @@ that import it and show a small, stable result.
 
 ### Write a reader guide
 
-Use [ISS](../readers/iss.md) as a short example. Omit inapplicable sections.
+Start with the task someone can complete with their files. See
+[ISS](../readers/iss.md) for a linked table and mask or
+[Curio](../readers/curio.md) for a fixed result with optional analysis.
 
-1. **Input** and **Quick conversion** give the path and matching Python
-   and CLI tabs writing a new store. Name the result and link to [verification](../user-guide/spatialdata/saving.md).
-2. **Output** lists keys, types and units. Under **AnnData tables** explain
-   `X`, `obs`, `var`, positions, order and links.
-3. **Supported layouts** includes a file tree per layout and tested versions.
-4. **Selecting elements** maps defaults, explicit requests and dependencies to keys.
-5. **Coordinates and transformations** explains frames, calibration and direction.
-6. **Format-specific behavior** covers assumptions, limitations, warnings and failures.
-7. **Performance and memory** identifies eager allocations, lazy sources, chunks and whole-frame reads.
-8. **CLI examples** show explicit selections matching Python. Start each command
-   with `python -m spatialdata_io` in a `bash` block for generated installation tabs.
-9. **References** provides links to specifications and manufacturer pages.
+1. **Input** identifies the path to pass, the files needed for the example
+   and anything users must check themselves, such as units or segmentation identity.
+2. **Quick conversion** gives matching Python and CLI tabs writing a new
+   store. Name the resulting keys and say how the example differs from defaults.
+   Link to [reopening the store](../user-guide/spatialdata/saving.md#reopen-the-store).
+3. **Inspect the result** prints a small, meaningful result. Explain how
+   to interpret it. A known landmark or an ID lookup can reveal a wrong
+   axis order or table target.
+
+Arrange the remaining material around the choices this reader offers.
+Combine sections when a single table can answer several questions.
+
+- Map defaults, explicit selections and discovery to required files,
+  output keys, types and units. Show an explicit selection in Python and
+  on the CLI. Start commands with `python -m spatialdata_io` in a `bash` block.
+- For AnnData, explain what `X` measures, row and feature order, useful
+  `obs` and `var` fields, positions and links. Describe coordinate frames,
+  calibration and transform direction where users need them.
+- Put warnings beside the choices they affect. Explain what loads into memory,
+  which reads are deferred and when a crop can decode a whole image.
+  Link to [shared guidance](../user-guide/spatialdata/index.md) for common
+  options and describe any differences here.
+- Include tested versions, a file tree for each layout and manufacturer
+  references. Keep uncommon input restrictions in a short, clearly titled
+  dropdown. Give a substantial standalone workflow its own linked page.
+  Leave implementation details to the developer guides.
 
 ### Write module docstrings
 

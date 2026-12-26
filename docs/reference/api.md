@@ -113,7 +113,7 @@ from an Atera table.
 ## Xenium images and selections
 
 Use these functions to add a registered image or interpret a region exported
-from Xenium Explorer. See the [Xenium guide](../readers/xenium.md) for examples.
+from Xenium Explorer. See [Xenium image alignment and selections](../readers/xenium_alignment.md) for examples.
 
 ```{eval-rst}
 .. currentmodule:: spatialdata_io

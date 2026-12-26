@@ -135,7 +135,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     Notes
     -----
     Keep the TIFF available until computation or writing finishes. See the
-    :doc:`Xenium guide </readers/xenium>` for landmark fits and how to locate
+    :doc:`Xenium alignment guide </readers/xenium_alignment>` for landmark fits and how to locate
     a cell in a registered image.
 
     References

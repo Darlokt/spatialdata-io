@@ -21,13 +21,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - Xenium recognizes H&E landmark tables published as `*_he_imagealignment.csv`
   and matching `*_he_alignment.csv` matrices from 10x preview exports.
-  [Xenium alignment files](docs/readers/xenium.md#aligned-images-and-selections)
+  [Xenium alignment files](docs/readers/xenium_alignment.md#use-a-stain-in-the-bundle)
 
 - Atera and Xenium support explicit H&E keypoint fits via `he_alignment` in
   Python and `--he-alignment` in the CLI. Automatic alignment uses a supplied
   matrix first. With only keypoints, both readers and the standalone
   `xenium_aligned_image` now fit a 10x Explorer-style similarity. Request
-  `he_alignment="affine"` or standalone `keypoint_model="affine"` for unequal scales and shear. [Aligned image guide](docs/readers/xenium.md#aligned-images-and-selections)
+  `he_alignment="affine"` or standalone `keypoint_model="affine"` for unequal scales and shear. [Aligned image guide](docs/readers/xenium_alignment.md#use-a-stain-in-the-bundle)
 
 - MERSCOPE returns source outlines with `elements=("cell_boundary_slices",)`
   and `boundary_z_layers`. The table links only to all-plane footprints.
@@ -55,7 +55,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [Generic GeoJSON](docs/readers/generic.md#geojson), [#249](https://github.com/scverse/spatialdata-io/issues/249)
 - The reader guides show how to locate Xenium cells in H&E pixels and query
   Visium HD expression using QuPath polygons.
-  [Xenium H&E coordinates](docs/readers/xenium.md), [Visium HD region queries](docs/readers/visium_hd.md#query-bins-with-a-qupath-annotation)
+  [Xenium H&E coordinates](docs/readers/xenium_alignment.md#locate-a-cell-in-the-h-e-image), [Visium HD region queries](docs/readers/visium_hd.md#query-bins-with-a-qupath-annotation)
 - Generic image readers support 2D and 3D grayscale and multichannel data, BigTIFF (`.btf`),
   explicit TIFF series and stored pyramid levels, and calibration from complete OME spatial
   sizes. [Generic images and GeoJSON](docs/readers/generic.md)
@@ -63,7 +63,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   and selected protein feature annotations are available for supported bundles.
   Gene features retain base and current panel coverage separately. Explorer
   selections can be read from annotated CSV or registered image-space GeoJSON.
-  The [Xenium guide](docs/readers/xenium.md#query-cell-expression-in-a-named-explorer-roi)
+  The [Xenium guide](docs/readers/xenium_alignment.md#query-cell-expression-in-a-named-explorer-roi)
   shows how to select expression rows for cells fully contained in a named ROI. [#385](https://github.com/scverse/spatialdata-io/issues/385)
   When an H&E alignment matrix is missing, matching exported keypoints can supply the
   transformation. XOA 3.0 Prime layouts have also been verified with public bundles.
