@@ -3,70 +3,63 @@
 ```{index} !add a reader, !write a reader, !new format, !contribute a reader, !custom reader
 ```
 
-A dataset reader maps one export to a `SpatialData` object. Start with one
-documented layout and a small input you can generate offline. This guide
-uses `my_format` for the Python package and `my-format` for the command.
+Start with one layout and a small export you can generate offline.
+Follow [10x Visium](../readers/visium.md) from counts to a linked spot table.
+Replace `my_format` and `my-format` below with your package and command names.
 
-- [See the source and test tree](#create-the-package-and-matching-tests) and [how the modules work together](#split-the-work-between-modules).
-- [Choose option names and defaults](readers.md#name-and-order-options) and [find shared utilities](implementation/contracts.md#choose-a-shared-utility).
-- [Write a working mask reader](implementation/rasters.md#write-a-small-mask-reader) in one Python session.
-
-Check the [reader directory](../readers/index.md) and [open proposals](https://github.com/scverse/spatialdata-io/issues).
-For another version of a supported format, [extend its discovery](readers.md#bind-format-differences-at-discovery).
+Check the [reader directory](../readers/index.md) and [open proposals](https://github.com/scverse/spatialdata-io/issues)
+first. For a new version of a supported format, [extend its discovery](readers.md#bind-format-differences-at-discovery).
 For a standalone image or GeoJSON, try [Generic](../readers/generic.md).
 
 ## Run an existing reader test
 
-[Set up the checkout](contributing.md#installing-dev-dependencies). From
-the repository root, run the ISS conversion in
-`tests/integration/experimental/iss/test_cli.py`.
+[Set up the checkout](contributing.md#installing-dev-dependencies).
+From the repository root, run the two Visium conversions.
 
 ```bash
-uv run --no-sync pytest -q --no-cov tests/integration/experimental/iss/test_cli.py -k test_conversion
+uv run --no-sync pytest -q --no-cov tests/integration/readers/visium/test_reader.py::TestVisium::test_staged_cli_matches_python
 ```
 
-Expect two passing cases. One converts the whole field through a staged
-symlink. The other reads a mask and its table while the unselected image
-is broken. Both move the input before reopening the store.
+Expect two passes. One case converts the default slide. The other selects
+spots and two images while a third, unselected image is broken. Both move
+the source before reopening the store. Start with the reader closest to
+your format.
 
-| If your format has… | Start in `src/spatialdata_io/` | Look for |
+| Your export | Example under `src/spatialdata_io/` | What to follow |
 | --- | --- | --- |
-| A fixed linked pair | [Curio](../readers/curio.md) in `readers/curio/` | One H5AD supplies bead circles and expression. |
-| Selectable rasters and a table | [ISS](../readers/iss.md) in `experimental/iss/` | One mask supplies pixels and the ID range for a table. |
-| Multiple versions, counts and points | [Xenium](reader-workflow.md) in `readers/xenium/` | Discovery binds the schema. Points and tables share the original matrix axes. |
+| Fixed linked pair | [Curio](../readers/curio.md) in `readers/curio/` | One H5AD supplies bead circles and expression. |
+| Spots and previews | [Visium](../readers/visium.md#selecting-elements) in `readers/visium/` | One selector returns circles and a linked table. Preview images are independent. |
+| Multichannel images | [MACSima](../readers/macsima.md) in `readers/macsima/` | Filter cycles and register planes before building the channels. |
+| Multiple versions, counts and points | [Xenium](reader-workflow.md) in `readers/xenium/` | Discovery selects the schema. Parquet and CSV transcripts use the matrix axes. |
 
 ## Describe the input and expected result
 
-In the [feature request](https://github.com/scverse/spatialdata-io/issues/new?template=feature_request.yml),
-include a file tree, producer and version, specification or observed export,
-and one example call. Write one row per product before deciding how many
-modules to create. For example, the [ISS field](../readers/iss.md#supported-layouts)
-requires all three products by default.
+Include a file tree, producer and version, format evidence and an example
+call in the [feature request](https://github.com/scverse/spatialdata-io/issues/new?template=feature_request.yml).
+Describe each output's [dependencies](readers.md#choose-how-callers-select-outputs),
+units, axis order and transform direction.
 
-| Output key | Evidence of presence | Other requirements | Independent check |
-| --- | --- | --- | --- |
-| `fullres_image` | `raw.ome.tif` | Same YX grid as the mask when paired | Known intensity in a named channel |
-| `cell_labels` | `label.ome.tif` | Lossless integer mask | Label 7 at row 2, column 3 |
-| `table` | `iss.h5ad` | Selected `cell_labels` | Observation order 7, 2 and target key `cell_labels` |
+The Visium fixture in `tests/integration/readers/visium/_fixtures.py`
+writes a filtered matrix, four positions and two previews. By default
+the reader requires spots and includes available previews.
 
-The IDs above come from the synthetic fixture. Label 11 has no table row.
-That catches both positional joins and an incorrect requirement that every
-mask object have expression. Also specify coordinate units, axis order,
-transform direction and which products can be omitted.
-[Choose selectors and output names](readers.md#public-python-api).
+| Product | Required inputs | Independent check |
+| --- | --- | --- |
+| `spots` | Counts, positions, scale factors and a library ID from the HDF5 file in this fixture | Three matrix barcodes give three circles and three rows. The fourth position has no counts. |
+| `hires_image` | High-resolution PNG and scale factors | One preview pixel spans two full-resolution pixels. |
+| `lowres_image` | Low-resolution PNG and scale factors | One preview pixel spans four full-resolution pixels. |
 
 ### Experimental readers
 
 Discuss experimental status if evidence covers only a limited or evolving
-export. Use `experimental/` in place of `readers/` in the **source package
-and both test trees** below. Keep CLI and guide locations unchanged.
+export. Substitute `experimental/` for `readers/` in the source package
+and both test trees below. CLI and guide locations stay the same.
 Use the same implementation and test standards.
 
 ## Create the package and matching tests
 
-For a reader like ISS, start with `_fixtures.py` and a failing public
-read in the integration suite. Create only the modules needed for the
-format. Each testable `_module.py` has a matching `test_module.py`.
+Start with `_fixtures.py`, `test_reader.py`, `__init__.py` and `_reader.py`.
+Add other modules as needed. A format with spots and images might use this tree.
 
 ```text
 src/spatialdata_io/
@@ -74,7 +67,8 @@ src/spatialdata_io/
 │   ├── __init__.py          # public exports
 │   ├── _reader.py           # my_format(), option checks and assembly
 │   ├── _layout.py           # Element, layout records and discover_layout()
-│   ├── _rasters.py          # image and mask on a shared grid
+│   ├── _images.py           # preview images and their transforms
+│   ├── _geometry.py         # spot circles on the shared grid
 │   ├── _schemas.py          # field types and validity rules
 │   └── _tables.py           # table loading, alignment and linkage
 └── _cli/commands/my_format.py
@@ -85,7 +79,8 @@ tests/
 │   │   ├── __init__.py
 │   │   ├── test_reader.py   # invalid option combinations before I/O
 │   │   ├── test_layout.py   # file selection and overrides
-│   │   ├── test_rasters.py  # axes, calibration and mask dtype
+│   │   ├── test_images.py   # axes and calibration
+│   │   ├── test_geometry.py # spot coordinates and radii
 │   │   ├── test_schemas.py  # field and identifier rules
 │   │   └── test_tables.py   # sparse storage, row order and links
 │   └── cli/commands/test_my_format.py
@@ -98,8 +93,42 @@ tests/
 docs/readers/my_format.md
 ```
 
-In `readers/my_format/__init__.py`, expose the function under the package
-name. Keep implementation helpers private.
+### Write the first test
+
+Start with one product and a known landmark. Run this example with
+the Visium fixture or substitute your own reader, files and expected values.
+
+```python
+from __future__ import annotations
+
+from pathlib import Path
+
+from spatialdata.models import get_table_keys
+
+from spatialdata_io import visium
+from tests.integration.readers.visium._fixtures import write_spots
+
+
+def test_spots(tmp_path: Path) -> None:
+    write_spots(tmp_path)
+    result = visium(tmp_path, elements=("spots",))
+    assert not result.images
+    table = result.tables["table"]
+    circles = result.shapes["spot_circles"]
+    assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+    assert table.obs["spot_id"].tolist() == circles.index.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
+    assert table["barcode-a", "gene-a"].X[0, 0] == 1
+    assert circles.geometry.loc["barcode-a"].coords[0] == (20, 10)
+```
+
+The position file gives row 10 and column 20. The circle must use XY
+order. Checking a count for the same barcode also catches a row swap
+that leaves the IDs unchanged.
+
+### Expose the function
+
+Define `my_format()` in `_reader.py` with the [public signature and defaults](readers.md#public-python-api).
+In `src/spatialdata_io/readers/my_format/__init__.py` export only the public operation.
 
 ```python
 """Read a My Format export."""
@@ -111,94 +140,81 @@ from spatialdata_io.readers.my_format._reader import my_format
 __all__ = ["my_format"]
 ```
 
-Use absolute imports, `from __future__ import annotations`, concrete
-types and [module docstrings](readers.md#write-module-docstrings).
-Declare direct runtime imports in `pyproject.toml`. Keep optional dependencies
-inside the feature that needs them.
+Before testing the public import, [export the function](readers.md#expose-document-and-verify-the-reader)
+from the lazy package root for a stable reader or from
+`spatialdata_io.experimental` for an experimental reader. Then run the
+test from the repository root as you implement the read.
+
+```bash
+uv run --no-sync pytest -q --no-cov tests/integration/readers/my_format/test_reader.py
+```
 
 ## Split the work between modules
 
-For the mask and table selection, the reader calls discovery and two
-builders. Each imports only the helpers it needs. Keep shared utilities
-independent of individual readers.
+For a complete single-output implementation, [build a mask reader](implementation/rasters.md#write-a-small-mask-reader).
+For the spot selection above, follow these steps in `readers/visium/`.
 
-```text
-Python caller or CLI command
-└── _reader.my_format()
-    ├── _layout.discover_layout() → paths
-    ├── _rasters.read_rasters()   → image
-    ├── _tables.read_table()      → _schemas, table
-    └── provenance.set_reader_provenance(result.attrs, ...)
-```
+1. In `_reader.py`, [validate the selection](readers.md#choose-how-callers-select-outputs).
+   Reject a counts override for a preview-only request before opening any files.
+2. Call `_layout.discover_layout()` once. The `SpatialLayout` for this
+   selection holds a `SpotSource` and the [validated path](implementation/contracts.md#resolve-artifacts)
+   to the scale factors. Leave the preview pixels unread.
+3. Build one `Grid` from the scale factors, dataset ID and any calibrated
+   spacing. A selected preview and the circles must agree on this grid.
+4. In `_tables.build_spots()`, align positions to matrix barcodes. Use the
+   same ordered XY centres for `_geometry.make_circles()` and the table.
+   [Link the table once](implementation/tables.md#choose-the-table-target)
+   using the final circle index.
+5. In `_reader.py`, assemble the selected elements and
+   [record provenance](implementation/contracts.md#read-metadata-and-attach-provenance).
 
-1. **Validate the request** in `_reader.py`. Use the shared [selection and
-   raster options](readers.md#public-python-api). Reject a table without
-   its required target before opening the root.
-2. **Resolve inputs once** in `_layout.py`. Return a frozen, slotted record
-   with [validated paths](implementation/contracts.md#resolve-artifacts).
-   For the mask and table selection, leave the intensity file untouched.
-   Use separate layout records when a mode changes which inputs must exist.
-3. **Build the target** in `_rasters.py`. Return the lazy mask and its
-   native dtype. The reader passes the dtype and emitted key to
-   `_tables.py`. That module can check the ID range without reopening
-   the TIFF or computing its pixels. The following lines from ISS show
-   exactly which inputs cross that boundary.
-
-   ```{literalinclude} ../../src/spatialdata_io/experimental/iss/_reader.py
-   :language: python
-   :start-at: tables["table"], duplicates = read_table(
-   :end-before: if duplicates:
-   :dedent: 8
-   ```
-4. **Build the table** in `_tables.py`. Call `_schemas.py` for field rules.
-   Align observations and features before filtering. Finalize annotations,
-   normalize owned expression and [link the table once](implementation/tables.md#choose-the-table-target).
-5. **Assemble and return** in `_reader.py`. Add [provenance](implementation/contracts.md#read-metadata-and-attach-provenance).
-   Report any collected warnings after successful assembly.
-
-[Report errors and warnings](implementation/contracts.md#errors-and-warnings)
-where the cause is known. A required output must never disappear silently.
-
-If two outputs need the same data, read it once and pass the relevant
-values to both builders. In Curio, `_tables.build_beads()` reads the H5AD,
-then passes positions and IDs to `_geometry.make_circles()`. Neither
-builder imports the public reader. For versioned declarations, multiple
-count sources, transcripts or transforms, see the [module responsibility table](readers.md#implement-one-path-from-layout-to-result).
-Keep vendor meaning local and [reuse the shared decoders](implementation/contracts.md#choose-a-shared-utility).
+[Report errors](implementation/contracts.md#errors-and-warnings) at the source.
+For other layouts see [module responsibilities](readers.md#implement-one-path-from-layout-to-result)
+and [shared utilities](implementation/contracts.md#choose-a-shared-utility).
 
 ## Connect Python to the command line
 
-Follow the [registration table](readers.md#expose-document-and-verify-the-reader)
-for package exports, command discovery, pytest markers and documentation.
-Import the reader inside `my_format_command`. Translate options with the
-[shared Click decorators](readers.md#match-the-cli-to-the-python-reader)
-and call `write()` on the returned object.
+In `_cli/commands/my_format.py` import the reader inside `my_format_command`.
+Use [shared Click decorators](readers.md#match-the-cli-to-the-python-reader)
+to translate repeatable options. Pass writer options only to `write()`.
+[Register the reader](readers.md#expose-document-and-verify-the-reader)
+in Python, the CLI, pytest and the docs. Declare direct dependencies in
+`pyproject.toml`. Import optional packages inside the feature that needs them.
 
-For example, the following command corresponds to
-`iss("field", elements=("cell_labels", "table"))` followed by a write.
+To try the same spot selection from the repository root, create a fresh
+`visium-demo` directory. The earlier pytest run used a temporary directory.
 
 ```bash
-python -m spatialdata_io iss -i field -o cells.zarr \
-    --elements cell_labels --elements table
+uv run --no-sync python - <<'PYTHON'
+from pathlib import Path
+from tests.integration.readers.visium._fixtures import write_spots
+
+root = Path("visium-demo/outs")
+root.mkdir(parents=True)
+write_spots(root)
+PYTHON
+uv run --no-sync python -m spatialdata_io visium \
+    -i visium-demo/outs -o visium-demo/spots.zarr --elements spots
 ```
+
+The store should contain only `table` and `spot_circles`.
 
 ## Verify the result
 
-- Write one synthetic fixture per supported layout under `tmp_path`.
-  [Test each rule at its owner](testing.md#organize-reader-tests).
-  Include malformed selected input and a broken **unselected** file.
-- Compare a known pixel, vertex or centroid with its source ID. Check
-  exact keys, values, units, order and links in Python and after a real
-  CLI conversion. [See the complete round trip](reader-workflow.md).
-- Check `--help`, typed arguments and a nonzero exit on failure. Run
-  [registration checks](testing.md#check-reader-registration) and
-  [focused checks with coverage](testing.md#verify-a-reader-change).
+- [Test one fixture per supported layout](testing.md#organize-reader-tests).
+  Break a selected file and check the failure. Break an unselected file
+  and check that the requested outputs still match.
+- [Test both guide tabs and the printed check](testing.md#test-a-reader-guide).
+  [Reopen the CLI store](reader-workflow.md#check-the-stored-result)
+  and compare keys, values, units, order and links with the fixture.
+- [Check command help and typed arguments](testing.md#check-reader-registration).
+  Verify a nonzero exit on failure.
 
 ## Before opening a pull request
 
-- [ ] Link the issue, specification and tested layouts. State limitations and any changes to scientific interpretation.
-- [ ] Verify exports, CLI defaults, examples and at least 90% branch-aware reader coverage.
-- [ ] Add [tested docstrings](testing.md#test-public-api-examples), a [reader guide](readers.md#write-a-reader-guide), API and navigation entries, and a changelog entry.
+- [ ] Link the issue, specification and tested layouts. State limitations and any scientific changes.
+- [ ] Confirm exports, CLI defaults and [at least 90% branch-aware reader coverage](testing.md#verify-a-reader-change).
+- [ ] Add [tested public examples](testing.md#test-public-api-examples), [module docstrings](readers.md#write-module-docstrings), a [reader guide](readers.md#write-a-reader-guide), API and navigation entries, and a changelog entry.
 - [ ] Run [repository checks](testing.md#run-the-broader-checks) and [build the docs](contributing.md#building-the-docs-locally). Report which tests and datasets you used.
 
 ## Share example data

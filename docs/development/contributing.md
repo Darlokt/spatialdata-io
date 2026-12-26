@@ -118,7 +118,7 @@ and select one class with `-b`. Keep the same input for comparisons.
 | Class | Environment variable | Required input |
 | --- | --- | --- |
 | `IOBenchmarkXenium` | `SPATIALDATA_IO_XENIUM_BENCHMARK` | XOA bundle with masks, both boundaries, transcripts and focus images. Explorer and analysis cases require their respective files. |
-| `IOBenchmarkVisiumHD` | `SPATIALDATA_IO_VISIUM_HD_BENCHMARK` | Directory containing `binned_outputs` with filtered 8 µm counts and positions. |
+| `IOBenchmarkVisiumHD` | `SPATIALDATA_IO_VISIUM_HD_BENCHMARK` | Directory containing `binned_outputs` with filtered 8 µm counts, positions and scale factors. |
 | `IOBenchmarkCosmx` | `SPATIALDATA_IO_COSMX_BENCHMARK` | Flat acquisition with counts, metadata, transcripts, composites and masks. |
 
 For example, after [downloading](datasets.md) `xenium_prime_mouse_ileum`, run
@@ -189,13 +189,15 @@ hatch check types
 ## Writing documentation
 
 The folders under `docs/` follow the sidebar. Add a new page to its section's
-toctree in `docs/index.md`. For a page under **Working with SpatialData** or
-**Implementation guides**, edit the corresponding subfolder's `index.md` instead.
+toctree in `docs/index.md`. For **Working with SpatialData**, **Implementation
+guides** and **Atera** under **Writers**, use the subfolder's `index.md`.
+For a workflow specific to one reader, use that reader's toctree, as in
+[Xenium](../readers/xenium.md).
 
 | What changed | Where to update the docs |
 | --- | --- |
-| Reader input or output | [Reader guide](readers.md#document-the-public-contract) in `docs/readers/`, public docstring and [executable examples](testing.md#test-public-api-examples) |
-| Public names or CLI options | `docs/reference/api.md` and the command's Click help. Sphinx regenerates `docs/reference/api/` from the public docstrings. |
+| Reader input or output | [Reader guide](readers.md#write-a-reader-guide) in `docs/readers/`, [public docstring](readers.md#document-the-public-contract) and [executable examples](testing.md#test-public-api-examples) |
+| Public names or CLI options | Update `docs/reference/api.md` for new or renamed functions. Document options in the public docstring and Click help. |
 | Getting started | `docs/getting-started/` and the Getting started toctree in `docs/index.md` |
 | User task | `docs/user-guide/` for automation and troubleshooting, or `docs/user-guide/spatialdata/` for working with SpatialData |
 | Contributor workflow | `docs/development/` and the relevant link in `docs/development/implementation/index.md` or `docs/index.md` |
@@ -210,7 +212,8 @@ For links to external Python objects, check `intersphinx_mapping` in
 
 ### Test a tutorial
 
-Keep input setup reproducible. For Markdown examples, follow
+For reader guides, [test both tabs and the inspection example](testing.md#test-a-reader-guide).
+For other Markdown examples, follow
 `tests/integration/test_tutorials.py` to run the published code against
 a fixture in a temporary directory. If you add a [MyST-NB](https://myst-nb.readthedocs.io/)
 notebook, rerun it before submitting and inspect the saved outputs.

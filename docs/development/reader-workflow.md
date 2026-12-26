@@ -1,21 +1,24 @@
 # Trace a reader from Python to Zarr
 
-Follow one selection through a reader, its command and the saved result.
+Create a small Xenium export, read expression and one circle per cell in
+Python, then run the same selection through the CLI. Reopen the store and
+check a known cell's position, counts and link.
+
 Use a [development checkout](contributing.md#installing-dev-dependencies)
-with test dependencies. This example creates its input locally. For a first
-conversion without a checkout, use the [sample dataset tutorial](../getting-started/first-conversion.md).
+with test dependencies. For a first conversion without a checkout,
+try the [sample dataset tutorial](../getting-started/first-conversion.md).
 
 ## Run the reader offline
 
-Suppose a workflow needs expression and a circle for each cell. The
-[Xenium reader](../readers/xenium.md) can return just those two elements.
-The table normally annotates a mask, so select its target explicitly.
+The [Xenium table](../readers/xenium.md#selecting-elements) normally links
+to `cell_labels`. To link it to circles instead, request `cell_circles`
+in `elements` and set `table_target="cell_circles"`.
 
 ### Create a synthetic export
 
-Start Python with `uv run --no-sync python` at the repository root.
-Use a fresh `reader-demo` directory. The fixture writer creates a small
-Xenium Onboard Analysis 3.0 bundle and returns the expected identifiers.
+From the repository root, start `uv run --no-sync python`. Keep this
+session open for the final check. Use a fresh `reader-demo` directory.
+The fixture writes four cells in the Xenium Onboard Analysis 3.0 layout.
 
 ```python
 from pathlib import Path
@@ -27,54 +30,39 @@ demo = Path("reader-demo")
 demo.mkdir()
 bundle = write_xenium_bundle(demo / "outs", XOA_3_0)
 cells = xenium(demo / "outs", elements=("table", "cell_circles"), table_target="cell_circles")
-assert list(cells.tables["table"].obs["cell_id"]) == list(bundle.cell_ids)
+assert cells.tables["table"].obs["cell_id"].tolist() == list(bundle.cell_ids)
 print(sorted(cells.shapes))
 ```
 
-You should see `['cell_circles']`. The identifiers come from the fixture,
-so the check can catch an incorrect mapping even if both the table and
-the circles use the same wrong IDs.
+Expect `['cell_circles']`. The IDs come from the fixture, so the assertion
+catches an incorrect mapping even when both outputs agree with each other.
 
 ## Follow the inputs
 
-Trace `src/spatialdata_io/readers/xenium/` in dependency order.
+Trace this call in `src/spatialdata_io/readers/xenium/`.
 
-1. **Validate the request.** `_reader.py` checks that `table_target` is among
-   the requested elements. Omitting `cell_circles` here would fail before
-   opening the dataset.
-2. **Resolve the sources.** `_layout.discover_layout()` reads the experiment
-   declaration, binds the family-specific column types and selects a
-   `TableSource` with a cells file and count matrix. The same cells file
-   supplies both the table annotations and the circle geometry. There is
-   no need to open a morphology TIFF or read any mask pixels.
-3. **Check identity.** `_counts.py` decodes the sparse expression and its
-   axes. `_tables.reconcile_cells()` checks the cell IDs against the matrix
-   barcodes and any selected native identities. Equal row counts alone could
-   hide a different population.
-4. **Build the target.** `_geometry.make_circles()` uses the cell centroids
-   and chooses a radius of `sqrt(cell_area / π)` in micrometres. The shape
-   index identifies cells. Multiple nuclei belonging to one cell would be
-   unsuitable as a one-to-one target.
-5. **Link and assemble.** `_tables.py` finalizes the annotations and links
-   the table to `cell_circles` through `region` and `cell_id`. `_reader.py`
-   assembles the result and records metadata and provenance. The Python
-   call returns without writing any files.
+| Where | What happens for this selection |
+| --- | --- |
+| `_reader._validate_selection()` | Omitting `cell_circles` while targeting it would fail before opening the dataset. |
+| `_layout.discover_layout()` | The fixture's experiment format version `5.0.0` selects the polygon-set family. A `TableSource` pairs `cells.parquet` with `cell_feature_matrix.h5`. |
+| `_reader._segmentation()` | The optional `cells.zarr.zip` supplies IDs and summaries for the table. Mask pixels and morphology TIFFs stay unread. |
+| `_reader._read_expression()` and `_tables.reconcile_cells()` | Read the cells once for both outputs. Decode sparse counts and require the same IDs in order across cells, barcodes and the native store. |
+| `_geometry.make_circles()` | Index vendor centroids by `cell_id`. A radius of `sqrt(cell_area / π)` in µm preserves the measured area. |
+| `_tables.TableData.assemble()` | Finalize observations and check the link against the circle index. `_reader.py` assembles the result and records provenance. |
 
 ### Discover products in a variable bundle
 
-Use `xenium(demo / "outs", elements="all")` or `--elements all` for a conversion
-whose outputs can vary with the bundle. A cells file supplies circles.
-Together with a count matrix it also supplies a table. Without a cells
-file, the matrix can still supply axes for transcripts. Native archive
-metadata determines whether the masks are usable. The table still needs
-its chosen target. Keep the explicit selection above when a downstream
-task depends on those two exact products.
+Use `elements="all"` or `--elements all` when the set of outputs may vary.
+Cells supply circles. Cells plus a count matrix also select a table, which
+still needs its target. A matrix alone can supply axes for transcripts.
+Keep the explicit selection when downstream tasks depend on exactly two
+outputs. See [partial exports](../readers/xenium.md#xenium-ranger-and-stripped-deposits).
 
 ## Run a workflow task
 
-Run the matching command in a shell at the repository root. For a
-[Nextflow task](../user-guide/automation.md#stage-a-nextflow-task), substitute
-the staged input path and declare the Zarr directory as the task output.
+In a second terminal at the repository root, use the same environment.
+If the virtual environment is inactive, prefix the command with
+`uv run --no-sync`. The Python read left the destination free.
 
 ```bash
 python -m spatialdata_io xenium \
@@ -83,37 +71,55 @@ python -m spatialdata_io xenium \
     --table-target cell_circles
 ```
 
-The command in `_cli/commands/xenium.py` translates the repeatable options
-and calls the same reader. Writer options apply to `write()`. Keep the
-input accessible until writing finishes, since lazy tasks can reopen files.
-For a staged directory containing links to external files, review the
-[path policy](../user-guide/spatialdata/paths.md) before choosing `--path-policy relaxed`.
-A missing requested product fails the task. Propagate its exit status.
+`src/spatialdata_io/_cli/commands/xenium.py` translates the repeated
+`--elements` flags into a sequence and calls the same reader. Writer
+options go to `write()`.
+
+For a [Nextflow task](../user-guide/automation.md#stage-a-nextflow-task),
+substitute the staged path and declare the Zarr directory as output.
+Keep inputs available until writing finishes. Check the
+[path policy](../user-guide/spatialdata/paths.md) for external symlinks.
+Propagate a nonzero exit status and publish the store only on success.
 
 ### Check the stored result
 
-Back in the same Python session, check that the command preserved the
-counts, observation order and links to the circles.
+Return to the first Python session. The first fixture cell is centred at
+XY (6, 5) in morphology pixels. At 0.2125 µm per pixel, its circle centre
+should be (1.275, 1.0625) in `global` µm. Look it up by the fixture ID.
 
 ```python
+import numpy as np
+from scipy.sparse import csr_array
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
+from spatialdata.transformations import get_transformation
 
 stored = read_zarr(demo / "cells.zarr")
 table = stored.tables["table"]
+circles = stored.shapes["cell_circles"]
 assert table.obs_names.equals(cells.tables["table"].obs_names)
 assert table.var_names.equals(cells.tables["table"].var_names)
 assert (table.X != cells.tables["table"].X).nnz == 0
+assert (table.X != csr_array(bundle.expected_expression())).nnz == 0
 assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
-assert set(table.obs["cell_id"]) == set(stored.shapes["cell_circles"].index)
+assert table.obs["cell_id"].tolist() == circles.index.tolist() == list(bundle.cell_ids)
+centre = circles.geometry.loc[bundle.cell_ids[0]]
+to_global = get_transformation(circles, to_coordinate_system="global")
+xy = to_global.to_affine_matrix(("x", "y"), ("x", "y")) @ [centre.x, centre.y, 1]
+np.testing.assert_allclose(xy[:2], [1.275, 1.0625])
 print(get_table_keys(table))
 ```
 
-The expected result is `('cell_circles', 'region', 'cell_id')`.
-When adapting the test, choose a known source ID and check where it lands
-in the target. For lazy label images, check a small region around a known
-pixel instead of loading the entire mask.
+Expect `('cell_circles', 'region', 'cell_id')`. The first name identifies
+the target. The others name observation columns. For a lazy mask, check a
+small crop around a known pixel.
 
-The corresponding workflow in `tests/integration/readers/xenium/test_cli.py`
-also selects secondary analysis and verifies that the metadata survives a
-round trip. See [reader design](readers.md) and [testing](testing.md).
+Run the whole example offline with one test.
+
+```bash
+uv run --no-sync pytest -q --no-cov tests/integration/test_tutorials.py::test_developer_reader_workflow
+```
+
+For secondary analysis and metadata checks, see
+`tests/integration/readers/xenium/test_cli.py`. For a new reader,
+[test both guide tabs and the printed check](testing.md#test-a-reader-guide).

@@ -1,10 +1,16 @@
 # Reader design
 
-Use [Add a reader](add-reader.md) for the steps from fixture to pull request.
-This page defines the [Python interface](#public-python-api),
-[module responsibilities](#implement-one-path-from-layout-to-result),
-[CLI](#match-the-cli-to-the-python-reader) and [documentation](#document-the-public-contract).
-See [shared utilities](implementation/contracts.md) for the functions to call.
+Use this reference when deciding what a reader should accept and return.
+For a first implementation, follow [Add a reader](add-reader.md).
+The [Xenium example](reader-workflow.md) traces one selection from Python
+through the CLI to a reopened store.
+
+| Decision | Where to start |
+| --- | --- |
+| What can a caller request? | [Option order](#public-python-api), [output selection](#choose-how-callers-select-outputs) and [CLI equivalents](#match-the-cli-to-the-python-reader) |
+| What will downstream code see? | [Element keys](#name-the-returned-elements) and [metadata locations](#choose-where-metadata-belongs) |
+| Which code should change? | [Module responsibilities](#implement-one-path-from-layout-to-result), [version differences](#bind-format-differences-at-discovery) and [shared utilities](implementation/contracts.md#choose-a-shared-utility) |
+| How will people find and use it? | [Examples and guides](#document-the-public-contract) and [registration](#expose-document-and-verify-the-reader) |
 
 ## Establish the format contract
 
@@ -21,20 +27,15 @@ that distinguish deliberate corrections from unintended changes.
 
 ## Make a breaking change
 
-Do not maintain backward compatibility with earlier spatialdata-io releases.
-Remove superseded Python names, CLI options,
-selectors and output keys in the same change that updates their callers,
-tests, benchmarks and documentation. Do not add a deprecation period,
-aliases or compatibility wrappers. Continue to test each supported vendor
-layout.
+Replace the old interface in one change. Update Python names, CLI options,
+selectors, output keys and all uses in code, tests, benchmarks and docs.
+Keep support for documented vendor layouts. Skip deprecation periods,
+aliases, wrappers and migrations for older spatialdata-io releases.
 
-For example, when a metadata field moves, write it once at its new location.
-Update every lookup directly. Verify the value and the absence of the old key
-in Python and after reopening the Zarr store. Do not add fallback reads or
-migration tools for earlier spatialdata-io outputs.
-
-Show only the current usage in guides, help and examples. Record removals
-and replacements in the [changelog](../project/changelog.md).
+For example, move a metadata field by updating its writer and every lookup.
+Verify the new value and absence of the old key in Python and after reopening
+the store. Avoid fallback reads and duplicate writes. Record the replacement
+in the [changelog](../project/changelog.md). Show only current usage elsewhere.
 
 ## Public Python API
 
@@ -69,54 +70,65 @@ for reader-defined values, preserving vendor literals such as
 `"Gene Expression"`. Reserve flags for behavior. Give each product
 one selector and keep storage decoder settings private.
 
-For example, here is the ISS signature with the shared planar raster defaults.
-Readers supporting both planar and volumetric data can also accept a
-four-tuple and default to `None` for rank-specific chunks.
-[Raster example](implementation/rasters.md#assemble-the-result)
+For readers that support both planes and volumes, allow a CZYX tuple
+and use `chunks=None` for rank-specific defaults.
+[See how to apply the raster options](implementation/rasters.md#assemble-the-result).
 
-```{literalinclude} ../../src/spatialdata_io/experimental/iss/_reader.py
+::::{dropdown} MACSima signature for selectable images
+
+```{literalinclude} ../../src/spatialdata_io/readers/macsima/_reader.py
 :language: python
-:start-at: def iss(
+:start-at: def macsima(
 :end-at: ) -> SpatialData:
 ```
+::::
 
 ### Choose how callers select outputs
 
-Omit the selector for one fixed result, as in [Curio](../readers/curio.md).
-For independent products, declare `Element` in `_layout.py` and expose
+First decide what the caller can request independently.
+
+| Product | How to expose it |
+| --- | --- |
+| Fixed result | Omit `elements`. [Curio](../readers/curio.md) always returns a table and circles. |
+| Individual elements | Use the exact keys. In [Xenium](../readers/xenium.md#selecting-elements), `elements=("table", "cell_circles"), table_target="cell_circles"` selects both. Document any unlinked mode such as `table_target=None`. |
+| Fixed pair | Give the pair one selector. In [Visium](../readers/visium.md#selecting-elements), `spots` returns both `table` and `spot_circles`. |
+| Repeated family | Give the family one selector and a separate parameter. [Visium HD](../readers/visium_hd.md) uses `bins` and `bin_sizes`. Document the key pattern at each resolution. |
+
+For selectable products, expose
 `elements: Sequence[Element] | Literal["all"] | None = None`.
-For example, [ISS](../readers/iss.md#selecting-elements) defines
-`Element = Literal["fullres_image", "cell_labels", "table"]`.
+Define `Element` in `_layout.py` using a direct assignment, as in
+[MACSima](../readers/macsima.md#selecting-elements).
 
-Call `select_elements(elements, get_args(Element))` using
-`readers._utils.elements` and `typing.get_args`. Keep the three results
-distinct until the reader has applied its defaults and dependencies.
+```python
+from typing import Literal, get_args
 
-| Caller passes | Helper returns | What the reader must do |
+from spatialdata_io.readers._utils.elements import select_elements
+
+Element = Literal["fullres_image", "nuclei_image"]
+selected = select_elements(("nuclei_image",), get_args(Element))
+```
+
+In the reader, pass the caller's `elements` as the first argument.
+The assignment lets `get_args(Element)` return the literal choices.
+The `type Element = ...` syntax wraps them in an alias and leaves this
+call with no choices. Keep the three selection modes distinct.
+
+| Caller passes | Helper returns | Required behavior |
 | --- | --- | --- |
-| Nothing or `None` | `None` | Require the documented standard products and include the documented companions when present. |
-| `"all"` alone | `"all"` | Discover available products within the selected acquisition and source modes. Require dependencies of each present product. Reject an empty result. |
+| Nothing or `None` | `None` | Require the standard products. Include documented companions when present. |
+| `"all"` alone | `"all"` | Discover products within the selected sources. Require every dependency of each present product. Reject an empty result. |
 | A sequence | A `frozenset` | Replace defaults. Require every named product and emit keys in deterministic format order. |
 
 The helper rejects other bare strings, non-string members, empty sequences,
-duplicates, unknown names and mixed modes. Before I/O, reject incompatible
-options and explicit sequences missing a selectable table target.
-During discovery, honor every explicit override. A missing dependency of
-a detected product is an [error](implementation/contracts.md#errors-and-warnings).
+duplicates, unknown names and mixed modes. Reject incompatible options and
+selections missing a required table target before I/O. Honor explicit overrides during discovery.
 
-- **Individual outputs** use their exact key. For Xenium,
-  `elements=("table", "cell_circles"), table_target="cell_circles"`
-  selects both. Document any unlinked mode such as `table_target=None`.
-- **Fixed pairs** have one product name. In [Visium](../readers/visium.md#selecting-elements),
-  `spots` returns both `table` and `spot_circles`.
-- **Families** have one selector and a separate parameter. In
-  [Visium HD](../readers/visium_hd.md), `bins` selects the family and
-  `bin_sizes` selects resolutions. List the resulting key patterns.
-
-Define evidence of presence separately from dependencies. For example,
-Xenium transcripts need matrix axes even if the table is omitted. Reading
-the axes neither selects the table nor proves one exists.
-[Trace the selected sources](reader-workflow.md#follow-the-inputs)
+Separate evidence that a product exists from files needed to read it.
+For example, Xenium Parquet and CSV transcripts need matrix axes even
+without a table. [Explorer archives](../readers/xenium.md#explorer-archives)
+supply their own vocabulary.
+The matrix alone cannot establish that a table is available. The reader
+also needs the [cells file](reader-workflow.md#follow-the-inputs).
 
 ### Name the returned elements
 
@@ -143,19 +155,19 @@ repeated products document a deterministic discriminator, for example
 
 ### Choose where metadata belongs
 
-Give each fact one owner. For example, an image transform maps pixels into
-a coordinate system. Reader metadata can explain which calibration or
-registration produced that mapping. A table can store positions independently
-of the target its rows annotate.
+Store each fact once. For import metadata, start at
+`record = sdata.attrs["spatialdata_io"]`. Include only the sections that
+apply to the selection. [Build the import record](implementation/contracts.md#read-metadata-and-attach-provenance)
+after assembly.
 
-| Fact | Owner |
+| Fact | Location |
 | --- | --- |
-| Reader, package version and known dataset format version | [Shared provenance](implementation/contracts.md#read-metadata-and-attach-provenance) in `sdata.attrs["spatialdata_io"]` |
-| Sample, library and run identities, selected source declarations and run summaries | Dataset metadata in `sdata.attrs` |
-| Calibration shared by several products | Acquisition metadata for the corresponding source grid |
-| Processing decisions and diagnostics for one product | Metadata associated with its final element key, including any prefix |
+| Reader, package version and reliably detected dataset format version | `record["reader"]`, `record["package_version"]`, optional `record["format_version"]` |
+| Sample, library and run identities or run summaries | `record["dataset"]` |
+| Calibration shared by several products | `record["acquisitions"][acquisition_id]` |
+| Decisions and diagnostics for one product | `record["elements"][key]` using the final key, including any prefix |
+| Measurement annotations in channel order | Image record's `channels`, as in [MACSima](../readers/macsima.md#import-metadata) |
 | Current grid, ordered channel labels and spatial mappings | Native axis coordinates and SpatialData transformations |
-| Measurement annotations in C order | `channels` on the image's import record, as in [MACSima](../readers/macsima.md#import-metadata) |
 | Cell, feature or event annotations | `obs`, `var`, points or shapes columns aligned to the corresponding rows |
 | Stored positions and their interpretation | Table `obsm` and `uns["spatialdata_io_positions"]` |
 | Table targets and instance IDs | Table `uns["spatialdata_attrs"]` and the referenced `obs` columns |
@@ -164,64 +176,6 @@ Keep table-specific reports with the table. For example, [Curio](../readers/curi
 records the sample ID on the dataset and the optional analysis reports in
 the bead table's `uns`. Document which fields depend on selection and which
 remain available [when the table is saved separately](../user-guide/spatialdata/saving.md#inspect-import-metadata).
-
-## Implement one path from layout to result
-
-Start with `_reader.py` and `_layout.py` in the reader package. Split out
-a parser, calculation or resource lifetime when it needs a distinct owner.
-Keep simple operations together. Avoid a base class, registry, catch-all
-options object or local utility module.
-
-| Owner | Responsibility |
-| --- | --- |
-| `__init__.py` | Export intentional public operations. |
-| `_reader.py` | Validate options, call `discover_layout()` once, coordinate shared reads and product builders, assemble `SpatialData` and attach provenance. |
-| `_layout.py` | Define selectable products. Normalize the root, identify the format and resolve selected artifacts with their logical names, roles, encodings and schema. |
-| `_metadata.py`, `_version.py` | Parse bounded declarations into typed values. Map versions to layout families when their meanings differ. |
-| `_schemas.py` | Declare Arrow types, field roles, required and optional columns, extra-column policy and semantic validation. |
-| `_counts.py` | Handle multiple expression encodings, projections or roles. Keep a single simple read in `_tables.py`. |
-| `_tables.py` | Align rows, expression and annotations. Finalize the owned AnnData and link once to the finished target. |
-| `_images.py`, `_labels.py` or `_rasters.py` | Interpret grids, channels and models. Delegate raster access to [shared image utilities](implementation/rasters.md). |
-| `_geometry.py` | Build shapes, reconcile owners and apply the [drop policy](implementation/rasters.md#polygonal-outputs). |
-| `_transcripts.py` | Project point fields and construct lazy transcript partitions. |
-| `_transforms.py` | Own calibration, registration and numerical coordinate maps. |
-
-### Pass validated inputs to builders
-
-1. Filter names for the selected sample, region or plane before resolving
-   candidates. Include dependencies such as calibration and identity.
-   For example, Visium HD needs native 2 µm positions even for a 16 µm read.
-   Leave unselected payloads unopened. [Resolve artifacts](implementation/contracts.md#resolve-artifacts)
-2. Return a frozen, slotted layout with validated paths and small typed
-   facts. Use separate records for alternatives with different requirements.
-   In `experimental/iss/_layout.py`, `ImageOnly` requires an image and
-   `SegmentedField` requires a mask. Only the latter can carry a table.
-   Keep open resources, frames, Dask collections and elements out of layouts.
-3. Pass each builder only its inputs. Parse a shared source once. Validate
-   a field at its parser and relationships where inputs meet. For example,
-   check barcode spelling in the schema and match barcodes to positions
-   during alignment. Keep the path and producer release at the operation
-   that [identifies the failing input](implementation/contracts.md#errors-and-warnings).
-   A barcode validator needs the identifiers and their rules.
-   [Reconcile identities before filtering](implementation/tables.md#check-identities-before-filtering).
-4. Finish filtering and [linkage](implementation/tables.md#choose-the-table-target)
-   before assembly. [Attach provenance](implementation/contracts.md#read-metadata-and-attach-provenance)
-   and return the result. Keep writes in the caller.
-
-### Bind format differences at discovery
-
-Read the declaration once from the artifact that owns it. Separate the
-producer release, dataset format and individual storage encodings. A
-filename pattern may establish a layout while leaving its release unknown.
-Preserve the producer's spelling. Compare run IDs where selected sources
-must come from the same acquisition.
-
-Bind version-dependent types and interpretations to selected sources during
-discovery. Builders consume those normalized facts. For example, Xenium
-families can map a cell to its label by integer ID, a stored mask value or
-a polygon ordinal. See [Xenium layouts](../readers/xenium.md).
-Require a particular release only when the format evidence warrants it.
-[Test version changes independently of structural changes](testing.md#distinguish-format-versions).
 
 ## Match the CLI to the Python reader
 
@@ -246,28 +200,93 @@ defaults, including omitted sequences and flags that default to off.
 Import the reader inside the command to keep help lightweight. Forward
 typed reader arguments, including defaults. Leave scientific validation
 and discovery in the reader. Pass the destination and [writer options](../reference/cli.md#output-encoding)
-only to `result.write()`. Here is the Curio command definition.
-For selectable outputs, see `_cli/commands/iss.py`.
+only to `result.write()`. [Test the command against the Python result](testing.md#verify-a-cli-conversion).
+For selectable outputs, see `_cli/commands/macsima.py`.
+
+::::{dropdown} Example command for Curio with a writer-only encoding option
 
 ```{literalinclude} ../../src/spatialdata_io/_cli/commands/curio.py
 :language: python
 :start-at: @click.command
 ```
+::::
 
 ### Run unattended
 
-Support staged inputs in arbitrary working directories. Never prompt,
-download or change inputs. Propagate read and write failures with an
-actionable diagnostic and a nonzero exit status. Click handles syntax errors.
-The shared `__main__.py` reports filesystem and format errors with their
-source notes on stderr. Decide how to handle failures by exception type
-and native attributes such as `filename`. Never parse a message or note
-to choose a recovery action. A translated `ReaderFormatError` carries
-the complete explanation. Show it once and leave its cause available to
-Python callers. For a raster error, show any direct cause once alongside
-the decoder's explanation. Preserve unexpected tracebacks. Publish stores
-only after success because failed writes can leave partial output.
-[Scripted example](reader-workflow.md#run-a-workflow-task)
+Resolve staged inputs independently of the working directory. Never prompt,
+download or change inputs. Report failures on stderr with a nonzero exit
+status. A failed write can leave a partial store, so [publish only after
+success](reader-workflow.md#run-a-workflow-task).
+
+- Click reports syntax errors. The shared `__main__.py` handles filesystem
+  and format errors with their [source notes](implementation/contracts.md#errors-and-warnings).
+- Classify errors by type and native attributes such as `filename`. Never
+  parse messages or notes to choose a recovery action.
+- Show a translated `ReaderFormatError` once. Preserve its cause for Python
+  callers. For a raster error, show any direct cause once alongside the
+  decoder's explanation. Keep unexpected tracebacks.
+
+## Implement one path from layout to result
+
+Keep a small reader in one module if the steps are easy to follow.
+When splitting a package, start with the public call and layout. Add a
+module only for a distinct parser, calculation or resource lifetime.
+Keep format decisions local. Avoid reader base classes, registries,
+catch-all options objects and reader-local utility modules.
+
+| Owner | Responsibility |
+| --- | --- |
+| `__init__.py` | Export intentional public operations. |
+| `_reader.py` | Validate options, call `discover_layout()` once, coordinate shared reads and product builders, assemble `SpatialData` and attach provenance. |
+| `_layout.py` | Define selectable products. Normalize the root, identify the format and resolve selected artifacts with their logical names, roles, encodings and schema. |
+| `_metadata.py`, `_version.py` | Parse bounded declarations into typed values. Map versions to layout families when their meanings differ. |
+| `_schemas.py` | Declare Arrow types, field roles, required and optional columns, extra-column policy and semantic validation. |
+| `_counts.py` | Handle multiple expression encodings, projections or roles. Keep a single simple read in `_tables.py`. |
+| `_tables.py` | Align rows, expression and annotations. Finalize the owned AnnData and link once to the finished target. |
+| `_images.py`, `_labels.py` or `_rasters.py` | Interpret grids, channels and models. Delegate raster access to [shared image utilities](implementation/rasters.md). |
+| `_geometry.py` | Build shapes, reconcile owners and apply the [drop policy](implementation/rasters.md#polygonal-outputs). |
+| `_transcripts.py` | Project point fields and construct lazy transcript partitions. |
+| `_transforms.py` | Own calibration, registration and numerical coordinate maps. |
+
+### Pass validated inputs to builders
+
+1. Filter names for the selected sample, region or plane before resolving
+   candidates. Include dependencies such as calibration and identity.
+   For example, Visium HD images and segmentation need the native 2 µm
+   grid. A [reduced export](../readers/visium_hd.md#reduced-deposits) can
+   still supply bins alone. [Resolve the necessary files](implementation/contracts.md#resolve-artifacts)
+   and leave unrelated payloads unopened.
+2. Return a frozen, slotted layout with validated paths and small typed
+   facts. Use separate records for alternatives with different requirements.
+   In `readers/visium/_layout.py`, `OriginalOnly` requires a microscope
+   image. `SpatialLayout` requires Space Ranger scale factors and can
+   include spots and previews.
+   Keep open resources, frames, Dask collections and elements out of layouts.
+3. Pass each builder only its inputs. Parse a shared source once. Validate
+   a field at its parser and relationships where inputs meet. For example,
+   check barcode spelling in the schema and match barcodes to positions
+   during alignment. Keep the path and producer release at the operation
+   that [identifies the failing input](implementation/contracts.md#errors-and-warnings).
+   A barcode validator needs the identifiers and their rules.
+   [Reconcile identities before filtering](implementation/tables.md#check-identities-before-filtering).
+4. Finish filtering and [linkage](implementation/tables.md#choose-the-table-target)
+   before assembly. [Attach provenance](implementation/contracts.md#read-metadata-and-attach-provenance)
+   and return the result. Keep writes in the caller.
+
+### Bind format differences at discovery
+
+Read the declaration once from the artifact that owns it. Separate the
+producer release, dataset format and individual storage encodings. A
+filename pattern may establish a layout while leaving its release unknown.
+Preserve the producer's spelling. Compare run IDs where selected sources
+must come from the same acquisition.
+
+Bind version-dependent types and interpretations to selected sources during
+discovery. Builders consume those normalized facts. For example, Xenium
+families can map a cell to its label by integer ID, a stored mask value or
+a polygon ordinal. See [Xenium layouts](../readers/xenium.md#bundle-families).
+Require a particular release only when the format evidence warrants it.
+[Test version changes independently of structural changes](testing.md#distinguish-format-versions).
 
 ## Document the public contract
 
@@ -281,24 +300,27 @@ that import it and show a small, stable result.
 ### Write a reader guide
 
 Start with the task someone can complete with their files. See
-[ISS](../readers/iss.md) for a linked table and mask or
+[Visium](../readers/visium.md) for linked spots and previews or
 [Curio](../readers/curio.md) for a fixed result with optional analysis.
 
 1. **Input** identifies the path to pass, the files needed for the example
    and anything users must check themselves, such as units or segmentation identity.
 2. **Quick conversion** gives matching Python and CLI tabs writing a new
-   store. Name the resulting keys and say how the example differs from defaults.
+   store. The default read is fine here. Name the resulting keys and
+   explain any departure from the defaults.
    Link to [reopening the store](../user-guide/spatialdata/saving.md#reopen-the-store).
 3. **Inspect the result** prints a small, meaningful result. Explain how
    to interpret it. A known landmark or an ID lookup can reveal a wrong
    axis order or table target.
 
-Arrange the remaining material around the choices this reader offers.
-Combine sections when a single table can answer several questions.
+[Test both tabs and the inspection](testing.md#test-a-reader-guide) with the
+same fixture. Organize the rest around the choices the reader offers.
+Combine sections when one table can answer several questions.
 
 - Map defaults, explicit selections and discovery to required files,
-  output keys, types and units. Show an explicit selection in Python and
-  on the CLI. Start commands with `python -m spatialdata_io` in a `bash` block.
+  output keys, types and units. For readers with `elements`, show at least one
+  matching explicit selection in Python and on the CLI. Start commands
+  with `python -m spatialdata_io` in a `bash` block.
 - For AnnData, explain what `X` measures, row and feature order, useful
   `obs` and `var` fields, positions and links. Describe coordinate frames,
   calibration and transform direction where users need them.
@@ -335,7 +357,7 @@ For experimental guides, use the same badge in the title and directory
 link, for example `` # Pyxa {bdg}`Experimental` `` and
 `` [Pyxa {bdg}`Experimental`](pyxa.md) ``. Use the bare guide path in the
 toctree to inherit the badge. Expand abbreviations with the MyST
-`` {abbr}`ISS (In situ sequencing)` `` role.
+`` {abbr}`ROI (region of interest)` `` role.
 
 Declare any new direct imports in `pyproject.toml`.
 [Verify the reader](testing.md#verify-a-reader-change) and

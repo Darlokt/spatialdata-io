@@ -1,79 +1,86 @@
 # Implement tables and transcript points
 
-Start with the selected source. For CSV and Parquet, [declare the schema](#tabular-sources-and-execution).
-For H5AD or 10x counts, [choose the expression utility](#expression-annotation-storage-and-linkage).
-Both paths meet at [alignment](#check-identities-before-filtering) and
-[linkage](#choose-the-table-target). Module paths below start at
-`spatialdata_io.readers._utils`.
+Choose the source below, then [check identities](#check-identities-before-filtering)
+before filtering. For transcript points, keep the full source vocabulary.
+For tables, finish the rows and features before [linking to a target](#choose-the-table-target)
+or [describing positions](#write-an-anndata-position-declaration).
+Module paths below start at `spatialdata_io.readers._utils`.
 
 ## Tabular sources and execution
 
-Declare Arrow types and field roles in the reader's `_schemas.py`. Pair a
-version-specific artifact with its types in layout discovery. Derive dynamic
-features from the validated header and evidence that identifies expression
-columns. Validate missing, duplicate and additional columns, support arbitrary
-order for named fields where the format allows it, and retain any documented
-positional roles. Use unsigned Arrow integers for nonnegative domains,
-reject zero for positive IDs and keep text identifiers such as `007`
-literal. Choose widths from the supported range and use checked casts.
-Keep meaningful negatives and signed sentinels explicit.
-
-| Source | Storage and parsing |
+| Input | Read strategy |
 | --- | --- |
-| Eager CSV annotations | Read headers through `csv.header.csv_header()` with duplicate-name rejection. Use `pyarrow.csv.read_csv()` with explicit projection, types and null options. |
-| Wide CSV expression | Use `pyarrow.csv.open_csv()` with an explicit source block size and the same conversion options. Convert each typed batch to sparse storage before reading the next batch. |
-| Lazy point CSV | Use `csv.blocks.read_csv_blocks()` with the full validated header and projected schema for uncompressed sources. The physical-record decoder `csv.records.parse_csv_records()` also accepts independent decompressed partitions. |
-| Parquet | Inspect the footer and physical types with Arrow, project supported columns and use checked casts or projected batches. |
-| Native numerical inputs | Keep HDF5 numeric data, FCS buffers and expression batches in Arrow or native numerical arrays until numerical or sparse construction. |
+| CSV annotations | [Read eagerly](#parse-csv-values) with `pyarrow.csv.read_csv()`. |
+| Wide CSV expression | [Stream batches](#bound-wide-expression-batches) through `pyarrow.csv.open_csv()`. |
+| Transcript CSV | [Build lazy partitions](#keep-point-records-lazy) with a projected Arrow schema. |
+| Parquet | Inspect the footer and physical types with Arrow. Project supported fields and use checked casts or projected batches. |
+| 10x HDF5 or Matrix Market | [Decode the matrix or just the axes](#10x-matrix-orientation). |
+| H5AD | [Preserve annotations and normalize owned expression](#import-an-h5ad). |
+| Native numerical buffers such as FCS | Keep native arrays through numerical processing and [sparse construction](#expression-annotation-storage-and-linkage). |
+
+Declare CSV and Parquet field roles and Arrow types in `_schemas.py`.
+Bind each version's schema to its artifact during discovery. Specify
+required, optional and additional columns, nulls, duplicates and index
+semantics. Accept named fields in any order where possible. Identify
+positional fields explicitly. Derive dynamic features from a validated
+header and positive evidence for each expression column.
+
+Use unsigned integers for nonnegative domains, choosing widths from the
+supported range. Reject zero for positive IDs. Keep meaningful negatives
+and signed sentinels explicit. Preserve text identifiers such as `007`.
 
 ### Parse CSV values
 
-For sequential reads, pass the stream from `csv.streams.open_csv_stream()`
-to Arrow. Keep batch iteration inside the block so even a late parse failure
-identifies the artifact and closes the stream. Plain input is the default.
-When opening a gzip file by path, set `compressed=True` on the operation
-that opens it. A resolved symlink target can have any suffix.
+Use `csv.header.csv_header()` to parse a named header and reject duplicate
+names. How you open the source determines what Arrow sees next.
 
-To read a header and continue on the same stream, call `csv_header(stream)`
-on the open, decompressed stream. The optional `max_bytes`
-counts decompressed header bytes, including any UTF-8 BOM and line ending.
-The stream stays open at the first data record. Use `stream.tell()` to include
-the consumed bytes in a limit on the whole file, even for gzip.
+| Input to the parser | `pyarrow.csv.ReadOptions` |
+| --- | --- |
+| File reopened after `csv_header(path)` | Let Arrow read the header at the start of the file. |
+| Same stream after `header = csv_header(stream)` | Set `column_names=list(header)` in full source order. The stream is already at the first data record. |
+| Headerless report | Set `column_names` from the positional schema. |
 
-When parsing a borrowed archive member or an in-memory buffer, wrap the Arrow
-read or iteration in `csv.streams.csv_errors()`.
+Use `csv.streams.open_csv_stream()` for sequential reads. Keep iteration
+inside the context manager to catch late parse errors and close the stream.
+Plain input is the default. For gzip, set `compressed=True` on each operation
+that opens the path, even if a resolved link has lost its suffix. Pass
+decompressed bytes to `csv_header(stream)`. Its `max_bytes` counts the BOM
+and line ending. Use `stream.tell()` to include consumed header bytes in a
+whole-file limit. Wrap borrowed archive members or in-memory reads and
+iteration in `csv.streams.csv_errors()`.
 
-For a working example, Curio's `_schemas.py` defines each analysis report's
-types. In `_tables.py`, the reader checks the named header with `csv_header()`
-before passing the selected schema to this function. For a headerless
-report the schema supplies the column names.
+Set `column_types`, `include_columns`, `null_values` and `strings_can_be_null`
+explicitly. With `null_values=[]` and `strings_can_be_null=False`,
+strings retain literal values including `NA` and the empty string. Check
+required values independently of Arrow nullability metadata. Enable
+`newlines_in_values=True` where eager formats allow quoted multiline
+records. Curio reopens each report after validating its named header.
 
 ```{literalinclude} ../../../src/spatialdata_io/readers/curio/_tables.py
 :language: python
 :pyobject: _read_report
 ```
 
-For eager CSV reads, set `column_types`, `include_columns`, `null_values`
-and `strings_can_be_null` explicitly. With `null_values=[]` and
-`strings_can_be_null=False`, text retains its literal spelling, including
-empty strings and strings such as `NA`. Validate required values separately
-from Arrow's schema metadata. Enable `newlines_in_values` for eager formats
-that permit quoted multiline records. For wide eager batches, set
-`ReadOptions(block_size=...)` so each record fits one block. Estimate
-typed memory from block size times the declared dtype width divided by
-the shortest field width in bytes.
+### Check numeric spellings
 
-Arrow's declared CSV types define numeric conversion. Integer fields trim
-spaces and tabs and accept hexadecimal. Decimal/exponent spellings for
-integers, a leading plus sign and digit separators fail. Values outside the
-declared decimal type or unsigned hexadecimal range fail. Signed hexadecimal
-may wrap, for example int64 `0xffffffffffffffff` becomes `-1`. Where that
-could be mistaken for a meaningful sentinel, validate the source spelling as
-text and cast with overflow checks. Floating fields round directly to their
-declared width, including underflow to zero. Parsed `nan` and `inf` require
-an explicit finiteness check where the format requires finite values.
-Validate other semantics such as positive identifiers, uniqueness and target
-membership at the boundary that owns them.
+Arrow integer fields trim spaces and tabs and accept hexadecimal.
+A decimal point, exponent, leading plus sign or digit separator fails.
+Out-of-range decimal and unsigned hexadecimal values fail. Signed
+hexadecimal can wrap. For example, int64 `0xffffffffffffffff` becomes
+`-1`. Where that could mimic a sentinel, validate source spellings as text
+and cast with overflow checks.
+
+Floating fields round directly to the declared width, including underflow
+to zero. Check parsed `nan` and `inf` explicitly for fields that must be finite.
+
+### Bound wide expression batches
+
+Set `ReadOptions(block_size=...)` so every record fits in one block.
+Estimate typed payload size from the block size times the declared dtype
+width divided by the shortest field width in bytes. Budget separately
+for conversion buffers. For projected, non-null uint64 counts in feature
+order, `table.counts.count_batch_to_csr(batch)` converts one bounded dense
+batch to exact floating CSR. Finish each batch before reading the next.
 
 ### Preserve annotation types
 
@@ -87,109 +94,142 @@ range permits it. [Storage details](../../user-guide/spatialdata/tables.md)
 
 ### Keep point records lazy
 
-For plain CSV, pass the path, validated header and projected Arrow schema
-in output order to `read_csv_blocks()`. Identify the source inside the
-[task that reads each partition](contracts.md#identify-the-source-once). Validate
-rows inside partitions and supply explicit Dask metadata. Physical lines
-delimit records, so quoted multiline values fail on computation. A long
-record can exceed a block target. Use source IDs for stable identity
-because generated row labels depend on partitioning.
+For uncompressed files, call
+`csv.blocks.read_csv_blocks(path, header=header, schema=schema, identity=identity)`.
+Supply the complete header in source order and a projected `pyarrow.Schema`
+in output order. For independent decompressed members, pass headerless
+record bytes to `csv.records.parse_csv_records()` with the same header and
+schema. Both paths use physical lines. Quoted multiline records fail at
+computation. A long record can exceed the block target.
 
-Convert coordinates to NumPy numbers within each partition. For feature
-names drawn from a count matrix, call
-`points.categorize_features()`
-with the named feature column and the complete count vocabulary. It keeps
-unused categories in source order. Missing or unknown features raise a
-`ReaderFormatError` when the partition runs, with up to five distinct examples.
-Preserve distinct records even at coincident coordinates.
-
-Pass the normalized Dask frame to `points.parse_transcript_points()` with
-`axes="xy"` or `axes="xyz"`, the feature key, any instance key and the
-reader's transformations. Attribute an invalid vocabulary to the file that
-declares it and an unknown event feature to the transcript source.
-The helper checks Dask's categorical metadata before
-`PointsModel.parse()` can scan the events. It passes `sort=False` for
-independent partitions and suppresses only the corresponding index warning.
-Use `sort=True` when the source guarantees ordered divisions.
+1. Validate records and [identify the source](contracts.md#identify-the-source-once) inside each task.
+   Supply explicit Dask metadata and NumPy coordinate dtypes. Use source
+   IDs for stable identity because generated row labels depend on partitioning.
+   Preserve coincident events.
+2. Use `map_partitions` with the normalized empty frame as `meta`, as in
+   `build_transcripts()` in `readers/merscope/_transcripts.py`. Inside each
+   partition call `points.categorize_features(values, vocabulary)` with a
+   named pandas Series and a unique `pd.Index` of all features. Keep unused
+   categories in source order. Attribute invalid vocabularies to the declaring file.
+   Missing or unknown event features fail in their partition with a
+   `ReaderFormatError` and up to five distinct examples.
+3. Pass the normalized Dask frame, `axes="xy"` or `axes="xyz"`, feature
+   key, optional instance key and transformations to
+   `points.parse_transcript_points()`. It checks categorical metadata
+   before `PointsModel.parse()` can scan events. Dask reserves
+   `__UNKNOWN_CATEGORIES__` for unknown categories.
+   The helper uses `sort=False` for
+   independent partitions and suppresses only the corresponding index
+   warning. Use `sort=True` only for guaranteed ordered divisions.
 
 ## Expression, annotation storage and linkage
 
 Keep expression eager and sparse in observation-by-feature order.
-Use SciPy sparse arrays for arithmetic and return canonical finite
-`scipy.sparse.csr_array` in `X`. Preserve exact identifiers and feature
-order. Never densify sparse inputs.
+Use SciPy sparse arrays for arithmetic. `table.sparse.as_csr_array()`
+produces finite canonical CSR and can share input buffers. Reject
+forbidden duplicate coordinates before conversion. Where duplicates are
+allowed, sum deterministically and test overflow. Never densify sparse
+expression.
 
-| Source | Operation |
+### Aggregate nonnegative counts
+
+Pass a proven bound on partial sums to
+`table.counts.count_accumulation_dtype()`. It returns float32 through
+2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail
+before aggregation if the bound is too high.
+
+After aggregation and filtering, pass related owned canonical CSR arrays
+together to `table.counts.finalize_count_arrays()`. It checks for finite
+nonnegative integers and chooses a shared floating dtype. A family already
+in one floating dtype is never widened. Precision lost earlier cannot
+be recovered.
+
+### Import an H5AD
+
+1. Read an owned, in-memory table with `anndata.read_h5ad()`. Remove
+   unwanted source columns and reject exact conflicts with generated
+   linkage columns before repairing names. Import
+   `CategoricalPalettes` from `table.h5ad`. Before [repairing names](contracts.md#element-and-annotation-names),
+   call `palettes = CategoricalPalettes.capture(table)`.
+2. Preserve retained column order and top-level `uns` key order. Rename
+   a categorical column and its palette together. Append generated fields, including
+   any linkage columns, then call `palettes.validate(table)`. A new column
+   cannot claim a previously unused palette.
+3. After the last reader changes, call
+   `table.owned.normalize_owned_anndata(table, expression_layers=...)`.
+   This changes `X` and the named expression layers in place, preserving
+   other layers and `raw`. Discard the table on failure. Collect duplicate
+   sums with `duplicate_sums` and warn once after successful assembly.
+
+## 10x matrix orientation
+
+A standalone 10x HDF5 matrix stores features by barcodes in CSC. The shared counts
+reader returns barcodes by features in CSR. Native Atera AnnData ZIPs already have
+cells on the first axis, including the optional CSC file optimized for feature
+selection. For three cells and four features both Atera stores describe a 3 × 4
+matrix. Validate both annotated axes before reading a projected CSC column and
+keep the authoritative CSR annotations. [Atera reader](../../readers/atera.md)
+
+| Need | Decoder and result |
 | --- | --- |
-| 10x HDF5 or Matrix Market | `counts.h5.read_10x_h5()` and `counts.mtx.read_10x_mtx()` return CSR, observation frame and feature frame. HDF5 rejects duplicate coordinates. Matrix Market sums them exactly. Keep feature names, library metadata and scaling in the reader. |
-| Other expression encodings | Use `table.sparse.as_csr_array()` for canonical storage. Where duplicates are allowed, sum deterministically and test overflow. |
-| Nonnegative integer aggregation | Pass a proven upper bound on partial sums to `table.counts.count_accumulation_dtype()`. It returns float32 through 2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail. Call `finalize_count_arrays()` on related arrays together after aggregation and filtering. |
-| Imported H5AD | Read an owned, in-memory table with `anndata.read_h5ad()`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
+| Expression and annotations | `counts.h5.read_10x_h5(path)` and `counts.mtx.read_10x_mtx(files)` return CSR, observation frame and feature frame. HDF5 rejects duplicate coordinates. Matrix Market sums them exactly. |
+| HDF5 axes alone | `counts.h5.read_10x_h5_axes(path)` returns feature names first, then barcodes. |
+| Matrix Market companion fields | `counts.mtx.read_10x_mtx_fields(member, {"barcode": 0})` names the first headerless field `barcode`. |
 
-For 10x HDF5, the full and axes-only decoders remove trailing fixed-width
-padding and reject embedded NULs in the strings they read. Readers still
-check required values, uniqueness and scientific meaning under the original
-field names. MEX fields retain literal text, so check for embedded NULs
-separately where required.
+Apply the same identifier checks with or without expression. Both HDF5
+paths remove trailing fixed-width padding and reject embedded NULs in
+strings they read. MEX fields retain literal text. Check those for
+embedded NULs separately where required. Keep feature naming, library
+metadata and scaling in the reader.
 
-Pass `counts.h5.FEATURE_ID_COLUMNS` and any role-specific names as
-`reserved` to `names.sanitize_column_names()` when repairing extra tags.
-The decoder rejects exact conflicts with the three matrix columns. The
-reader protects them from case variants and names that would become
-identical after repair, even when the matrix lacks a probe ID column.
+Pass `counts.h5.FEATURE_ID_COLUMNS` and role-specific names as `reserved`
+to `names.sanitize_column_names()` when repairing extra tags. The decoder
+rejects exact conflicts with the three matrix names. Check any additional
+reader-owned names yourself. Reserve all three matrix names even without
+a probe ID column to prevent collisions after repair or case changes.
 
 ## Check identities before filtering
 
-Identify which selected sources enumerate the complete population, which
-can omit observations and which can repeat an owner. Check complete sources
-for compatible identifiers and, before positional operations, matching order.
-Check subset membership against a complete source when available. Do this
-even when the caller requests an unlinked table or only spatial elements.
+Check all selected sources even if the caller requests an unlinked table
+or only spatial elements. Verify acquisition identity before joining local
+IDs. [Xenium](../../readers/xenium.md) illustrates three relationships.
 
-In Xenium, barcodes, the cells file and native cell IDs share an order.
-Simplified cell polygons can omit cells. Multiple nucleus polygons can share
-one owner. Validate these relationships before dropping invalid polygons,
-then require exact membership for the final table target. An unknown owner
-is a source error even if the polygon would be dropped.
+| Population | Check before dropping invalid geometry |
+| --- | --- |
+| Complete | Barcodes, the cells file and native cell IDs agree in identity and order for positional operations. |
+| Subset | Simplified cell polygons can omit cells. Each owner must belong to the complete population. |
+| Repeated owner | Several nucleus polygons can share a cell. Check every owner, including those whose polygons would be dropped. |
 
-Keep the original axes available to products that use the full population.
-For example, transcript categories follow all source features even if the
-table contains only gene expression. For points alone, the shared
-`counts.h5.read_10x_h5_axes()` and `counts.mtx.read_10x_mtx_fields()`
-avoid decoding expression. Apply the same identifier checks to either read
-path. Align secondary analysis by barcode before applying the same row
-selection to expression, observations and projections.
+Align secondary analysis by barcode before applying a common selection
+to expression, observations and projections. Retain the original axes for
+products that need them. Transcript categories can include all source
+features even when the table contains only gene expression.
 
 ## Choose the table target
 
-Choose a target with a unique instance per observation. Check acquisition
-identity before joining local IDs. A cell can have several slice polygons,
-so [Pyxa](../../readers/pyxa.md) links counts to one centroid per cell.
+Choose one instance per observation. A [Xenium](../../readers/xenium.md#selecting-elements)
+cell can own several nucleus polygons. By default the table links each
+cell to one instance in `cell_labels` through `label_id`.
 
-1. Complete row and feature selection, scaling, geometry drops and target
-   construction. Reserve the linkage columns and check for stale imported
-   `uns["spatialdata_attrs"]`. For H5AD inputs, import `CategoricalPalettes`
-   from `table.h5ad`. After removing unwanted source columns and before
-   repairing names, call `palettes = CategoricalPalettes.capture(table)`.
-   Preserve the order of retained columns and top-level `uns` keys.
-2. Add categorical regions with the exact emitted keys and the final
-   instance IDs. Each declared region must occur. Region and instance
-   pairs must be unique and non-null. For a single target, use
-   `table.annotations.constant_categorical(target, len(obs))`.
-   Append generated fields, then call
-   `palettes.validate()` on imported H5ADs.
-   A column and its palette can be renamed together. A generated column
-   cannot claim a previously unused palette.
-3. Call `table.annotations.prepare_anndata_dataframe()` once per owned
-   `obs` and `var` after the last mutation. Allow floating nulls to become
-   NaN only when the schema equates them. Normalize imported expression.
-4. Import `TableLinkage` from `table.membership` and `parse_linked_table`
-   from `table.linkage`. Link each finished table once. Supply independent
-   materialized target indexes for exact membership checks.
+1. Finish row and feature selection, scaling, geometry drops and target
+   construction. Check for stale `uns["spatialdata_attrs"]` before linkage.
+2. Use `table.membership.TableLinkage` with the exact emitted region keys
+   and distinct region and instance column names. Every region must occur.
+   Add categorical regions with `table.annotations.constant_categorical(target, len(obs))`
+   for a single target. Each region and instance pair must be unique and
+   non-null. Use homogeneous strings or parser-compatible signed or
+   unsigned 16-, 32- or 64-bit integers for instance IDs.
+3. Finish [imported table checks](#import-an-h5ad). Call
+   `table.annotations.prepare_anndata_dataframe()` once per owned `obs`
+   and `var` after the last mutation. Enable `allow_float_nulls=True`
+   only when the schema equates floating nulls with NaN.
+4. Call `table.linkage.parse_linked_table()` once on the owned table.
+   Supply independent materialized target indexes as `expected_instance_ids`.
+   Each supplied region must match exactly in membership. Check positional
+   order separately wherever it matters.
 
-For example, Curio builds circles with bead IDs as the index. Its
-`_tables.py` finishes the table as follows. Here `CIRCLES` is
-`"spot_circles"` and `LINK_COLUMNS` is `("region", "bead_id")`.
+Curio uses the bead IDs on its circles as the independent index.
+`CIRCLES` is `"spot_circles"` and `LINK_COLUMNS` is `("region", "bead_id")`.
 
 ```{literalinclude} ../../../src/spatialdata_io/readers/curio/_tables.py
 :language: python
@@ -201,25 +241,23 @@ For example, Curio builds circles with bead IDs as the index. Its
 For lazy labels without an independent ID index, validate against available
 metadata such as the mask dtype. Keep the pixels lazy. An ID in range does
 not prove a pixel exists. Check known source pixels in the fixture.
-[ISS table and mask](../../readers/iss.md#anndata-tables)
+[Check a Steinbock mask against measurements](../../readers/steinbock.md#check-a-mask-against-the-measurements)
 
 ## Write an AnnData position declaration
 
-Use `spatialdata_io._positions.set_position_metadata()` to attach the complete
-set of coordinate descriptions to an owned table. The helper owns the
-`uns["spatialdata_io_positions"]` key and schema version. It replaces the
-previous declaration and removes it if the mapping is empty. The reader owns
-the meaning of each array. Align coordinate rows to the **final**
-`obs` order. Canonical `obsm["spatial"]` requires finite float64 XY micrometres,
-the source definition of the position, and an established frame for every row.
-For example, Xenium records the vendor cell centroid in a single frame.
-Here `table` is the reader's AnnData with the XY coordinates already stored
-in `table.obsm["spatial"]`. The declaration describes that array and does
-not transform its values.
+Align coordinate rows to the final `obs` order. Canonical `obsm["spatial"]`
+requires finite float64 XY micrometres, a source definition of the
+position and a verified frame for every row. Here a synthetic row
+illustrates a Xenium cell centroid in one frame.
 
 ```python
+import numpy as np
+from anndata import AnnData
+
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 
+table = AnnData(shape=(1, 0))
+table.obsm["spatial"] = np.array([[12.0, 7.5]], dtype=np.float64)
 description: FixedFrame = {
     "axes": ["x", "y"],
     "units": "micrometer",
@@ -228,7 +266,12 @@ description: FixedFrame = {
     "calibration": {"global": "Xenium cells x_centroid/y_centroid in micrometres"},
 }
 set_position_metadata(table, {"spatial": description})
+assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == "global"
 ```
+
+The helper takes ownership of the complete mapping and replaces the
+previous declaration. An empty mapping clears it. The coordinate arrays
+stay unchanged, as does linkage in `uns["spatialdata_attrs"]`.
 
 For row-specific frames, use `RowFrames` with `frame_key` in place of `frame`. It names a
 categorical string observation column. Key physical calibration evidence by
@@ -238,19 +281,9 @@ exactly as `spatial_source` without inventing a declaration for it. Check for
 occupied destinations before writing. If any contributing sample lacks
 calibration, retain all rows and their native data and omit canonical `spatial`.
 
-Choose the conversion that matches the source definition. For zero-based
-regionprops centroid indices, `centroids.scale_regionprops_centroids()` shifts
-to pixel centres and applies validated XY spacing on an owned float64 array.
-Vendor-reported cell centres can have a different origin. Test native and
-physical values, XY order, frame membership and preservation after a Zarr round
-trip. Table linkage is recorded separately in `uns["spatialdata_attrs"]`.
+For zero-based regionprops centroid indices,
+`centroids.scale_regionprops_centroids()` adds half a pixel and applies
+validated XY spacing in place on an owned float64 array. Vendor-reported
+centres can have a different origin. Test XY order, native and physical
+values and frame membership after a Zarr round trip.
 [AnnData fields in reader output](../../user-guide/spatialdata/tables.md#where-to-find-annotations-and-positions)
-
-## 10x matrix orientation
-
-A standalone 10x HDF5 matrix stores features by barcodes in CSC. The shared counts
-reader returns barcodes by features in CSR. Native Atera AnnData ZIPs already have
-cells on the first axis, including the optional CSC file optimized for feature
-selection. For three cells and four features both Atera stores describe a 3 × 4
-matrix. Validate both annotated axes before reading a projected CSC column and
-keep the authoritative CSR annotations. [Atera reader](../../readers/atera.md)

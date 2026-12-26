@@ -3,9 +3,26 @@
 ```{index} !test a reader, !reader tests, !reader coverage, !test a new reader
 ```
 
-For a first run, [try one offline conversion](add-reader.md#run-an-existing-reader-test).
-For your own reader, [check registration](#check-reader-registration) and
-[run its tests and coverage](#verify-a-reader-change) before the full suite.
+After [setting up the checkout](contributing.md#installing-dev-dependencies),
+run these commands from the repository root. Replace `curio` in both
+commands with the reader's Python name, such as `visium_hd`.
+
+```bash
+uv run --no-sync pytest -m "curio and not data"
+uv run --no-sync python -m tests.check_reader_coverage curio
+```
+
+Run the coverage check immediately after pytest, before another run
+replaces the data. Each reader needs **at least 90% branch-aware coverage**
+including its command. Use missed branches to identify untested behavior.
+
+| What changed? | Next check |
+| --- | --- |
+| New reader or option | [Check registration, CLI help and test collection](#check-reader-registration) |
+| Parser, selection or layout | [Choose a case that exposes the difference](#choose-cases-that-distinguish-behavior) |
+| Example | [Run a docstring](#test-public-api-examples) or [compare the two guide tabs](#test-a-reader-guide) |
+| Command or writer | [Reopen a CLI conversion](#verify-a-cli-conversion) |
+| Ready for review | [Check the changed files](#verify-a-reader-change) and [run the broader checks](#run-the-broader-checks) |
 
 ## Organize reader tests
 
@@ -25,14 +42,17 @@ readers replace `readers/` with `experimental/` in both paths.
 | Integration `test_reader.py` | Exercise public reads, interacting selections, warnings, examples, real CLI writes and reopened stores. Split substantial CLI workflows into `test_cli.py`. |
 | Integration `test_data.py` | Compare independently read values from a [registered dataset](datasets.md#use-the-fixture-in-a-test). Keep downloads optional. |
 
-For a concrete fixture, see `tests/integration/experimental/iss/_fixtures.py`.
-Here is the integration test for the dependency between a table and its mask.
-It removes one file at a time from the same fixture.
+::::{dropdown} Test discovery within selected MACSima cycles
 
-```{literalinclude} ../../tests/integration/experimental/iss/test_reader.py
+Cycle 2 of this [MACSima](../readers/macsima.md) export has no DAPI stain.
+Discovery returns only the full-resolution image. Asking for DAPI explicitly
+must fail, even though it exists in another cycle.
+
+```{literalinclude} ../../tests/integration/readers/macsima/test_reader.py
 :language: python
-:pyobject: test_all_requires_the_table_target
+:pyobject: test_all_only_selects_available_nuclear_stains
 ```
+::::
 
 ### Make tests discoverable
 
@@ -76,29 +96,27 @@ the test. Check each part of the diagnostic where it originates.
 | Lazy task | Compute a valid selection, then trigger a deferred failure. Check the source and selection after worker transport without requiring a live traceback or cause to cross processes. |
 | CLI | Check exit status, stderr and actionable details. A handled failure appears once. Unexpected errors remain visible. |
 
-Use native fields such as `error.filename` for filesystem failures. When
-checking a source note, search all notes for the relevant fact. A decoder
-can add its own notes before the reader sees the exception. Check separate
-facts independently unless their order is part of the contract, such as a
-preview of invalid IDs in source order.
-
-Avoid matching entire sentences, translated OS text or third-party parser
-wording. Remove tests that only check argument forwarding or private
-formatting. Retain distinct parsing, cleanup and attribution paths even
-when they produce similar messages.
+Search all source notes for the relevant fact. A decoder can add its own
+notes first. Only test order when it matters, for example a preview of
+invalid IDs in source order. Avoid matching entire sentences, translated OS
+text or parser wording. Keep distinct parsing, cleanup and attribution cases
+when removing tests that only check private formatting or forwarding.
 
 Use `pytest.warns(UserWarning, match=...)` for a [documented fallback](implementation/contracts.md#errors-and-warnings).
-Assert the resulting data or transform too. This ISS test also proves that
-a broken unselected H5AD leaves a raster-only read usable.
+Check the resulting data or transform too. For a summary of multiple events,
+use `recwarn` to check that it appears once on success and never on failure.
 
-```{literalinclude} ../../tests/integration/experimental/iss/test_reader.py
+::::{dropdown} Check the warning and the padded MACSima pixels
+
+With no stage positions, the two planes share a top-left corner. Check
+that the 8 × 15 and 12 × 10 planes retain their original pixels and that
+zeros fill the gaps in the 12 × 15 image.
+
+```{literalinclude} ../../tests/unit/readers/macsima/test_images.py
 :language: python
-:pyobject: test_selected_products_and_calibration
+:pyobject: test_different_sizes_without_positions_keep_top_left
 ```
-
-Use `recwarn` to check one summary for multiple events and no success
-message on a failed read. See `test_duplicate_report_only_after_both_slots_succeed`
-in the same module.
+::::
 
 ### Distinguish format versions
 
@@ -128,11 +146,77 @@ uv run --no-sync pytest --no-cov -m "curio and integration" -k test_docstring_
 Import `RunDocstring` from `tests.integration._docstrings` under
 `TYPE_CHECKING`. For a converter that takes an in-memory object, describe
 the input in the docstring and pass it by name, for example
-`run_docstring(from_legacy_anndata, adata=adata)`. Keep imports in the
-public example itself. Check each operation's result and avoid skips.
+`run_docstring(from_legacy_anndata, adata=adata)`. In the docstring, import
+the function and call it by its public name, for example
+`from spatialdata_io import visium` followed by `visium("outs")`.
+The runner looks for that name. Check the result and avoid skips.
 Failures report the source line and the difference between expected and
 actual output. The runner compares text exactly, including the distinction
 between `True` and `1`.
+
+## Test a reader guide
+
+Check the [published example](readers.md#write-a-reader-guide) against
+one synthetic export. A successful docs build can still leave users with
+a broken command or a table linked to the wrong mask.
+
+1. **Prepare the input.** Create the files under `tmp_path` with the names
+   shown in the guide. Use `monkeypatch.chdir(tmp_path)` so relative paths
+   work as printed.
+2. **Run the Python tab.** Keep its store under a different name before
+   running the CLI tab with the same destination. Run the inspection
+   snippet and check the values it prints.
+3. **Run the command.** Run the CLI tab as written or pass its arguments
+   to the real Click command. Check the exit status and include the output
+   on failure.
+4. **Reopen both stores.** Move the source directory first. Check each
+   store against the fixture, including the selected keys and a known
+   link or landmark. Both tabs could agree on the same wrong answer.
+
+For the [Visium quick conversion](../readers/visium.md#quick-conversion),
+create `tmp_path / "outs"` and pass that directory to
+[`write_spots()`](add-reader.md#write-the-first-test). Both stores should
+contain `table`, `spot_circles`, `hires_image` and `lowres_image`. The
+inspection should print `barcode-a 20.0 10.0`.
+
+### Run selected examples from Markdown
+
+`tests.integration._guides.run_guide` runs every fenced Python block on a
+page in order, including alternative workflows. To run just the inspection
+on a reopened store, pass its exact `###` heading and the variables it needs.
+
+```python
+from tests.integration._guides import run_guide
+
+run_guide("readers/visium.md", {"sdata": stored}, heading="Inspect the result in Python")
+```
+
+The helper cannot select a `##` section or run shell commands. Add a test
+for each workflow you want to cover. Update it when moving a page or
+renaming a heading.
+
+Run two examples offline. The Visium test runs the Python guide and checks
+calibration. The Xenium test compares the Python and CLI stores from the
+[home page](../index.md).
+
+```bash
+uv run --no-sync pytest -q --no-cov \
+    tests/integration/readers/visium/test_reader.py::test_guide_calibration \
+    tests/integration/test_tutorials.py::test_homepage_conversion
+```
+
+::::{dropdown} Compare both tabs on the home page
+
+In `tests/integration/test_tutorials.py`, `_convert_both_tabs` runs the
+Python blocks, renames the store and calls `_run_cli_example`. That helper
+runs only the first Bash block starting with `python -m spatialdata_io `.
+Test additional commands separately.
+
+```{literalinclude} ../../tests/integration/test_tutorials.py
+:language: python
+:pyobject: test_homepage_conversion
+```
+::::
 
 ## Check reader registration
 
@@ -145,6 +229,8 @@ uv run --no-sync pytest -q --no-cov tests/unit/test_init.py tests/unit/experimen
 uv run --no-sync pytest --collect-only -q --no-cov -m "not data" --check-reader-collection
 ```
 
+:::{dropdown} Troubleshoot a missing reader, command or test
+
 | Symptom | What to check |
 | --- | --- |
 | No tests selected for a reader | Put the Python name in `STABLE` or `EXPERIMENTAL` in `tests/_readers.py`. Declare it under `[tool.pytest].markers` in `pyproject.toml`. Check the test directory names above. |
@@ -153,43 +239,47 @@ uv run --no-sync pytest --collect-only -q --no-cov -m "not data" --check-reader-
 | CLI options differ from Python | Check option order, defaults and writer-only flags in `tests/unit/cli/test_cli_alignment.py`. The cases come from `tests/_readers.py`. Add shape-producing commands to `_SHAPES_COMMANDS`. For fixed outputs, no rasters or volume chunks, review the expectations for Curio, Atera and Pyxa. For file inputs, update the scan cases in `tests/unit/cli/test_package.py`. |
 | Missing offline CLI command, alignment or workflow tests | Check the reader marker on each case. Add translation tests in `tests/unit/cli/commands/` and a real conversion in integration tests. Mark it `@pytest.mark.cli` in a mixed module. A test using `require_test_dataset` only runs in the data suite. |
 | Missing offline docstring test | Use the exact public function name after `test_docstring_` and request the `run_docstring` fixture as shown above. |
+:::
 
 ## Verify a reader change
 
-Run from the repository root. Replace `curio` with the Python name of your
-reader. For an experimental reader, set `group=experimental`. Include only
-the test directories you created.
+[Run the reader tests with coverage](#test-reader-changes), then check the
+reader, command and tests together. Replace `curio` with the Python name.
+For experimental readers set `group=experimental`. These commands use a
+Bash array so the three tools check the same paths.
 
 ```bash
 reader=curio
 group=readers
-set -- "src/spatialdata_io/$group/$reader" "src/spatialdata_io/_cli/commands/$reader.py" \
-    "tests/unit/$group/$reader" "tests/integration/$group/$reader" "tests/unit/cli/commands/test_$reader.py"
-uv run --no-sync ruff check --no-fix "$@"
-uv run --no-sync ruff format --check "$@"
-uv run --no-sync pyrefly check "$@"
-uv run --no-sync pytest -m "$reader and not data"
-uv run --no-sync python -m tests.check_reader_coverage "$reader"
+files=(
+    "src/spatialdata_io/$group/$reader"
+    "src/spatialdata_io/_cli/commands/$reader.py"
+    "tests/unit/$group/$reader"
+    "tests/integration/$group/$reader"
+    "tests/unit/cli/commands/test_$reader.py"
+)
+uv run --no-sync ruff check --no-fix "${files[@]}"
+uv run --no-sync ruff format --check "${files[@]}"
+uv run --no-sync pyrefly check "${files[@]}"
 ```
 
-Run the coverage check immediately after pytest. It uses the last run's
-branch data and requires **at least 90%** across the reader package and
-command. It also includes the Generic converter and Atera writers for
-those formats. Use missed branches to identify untested behavior.
-For API changes also [check registration](#check-reader-registration).
+For `generic`, also check the Generic converter. For `atera`, include
+the export command, writers and shared output module. These files count
+towards coverage. For API changes [check registration](#check-reader-registration).
 
 ### Verify a CLI conversion
 
-Use the same fixture for Python and a real command. Compare defaults and
-an explicit selection. Stage the input in a different working directory,
+Use the same fixture for Python and a real command. Check defaults and,
+for selectable products, an explicit selection. Stage the input in a different working directory,
 including a conflicting filename to expose incorrect relative resolution.
 Check that a missing required file fails with a nonzero exit status.
 Move the input after writing, reopen the store and check values and links.
-[ISS example](add-reader.md#run-an-existing-reader-test)
+[Visium example](add-reader.md#run-an-existing-reader-test)
 
-For `--elements all`, pass an independent explicit Python selection to
+For `--elements all`, pass the result of an explicit Python selection to
 `tests.integration._elements.check_all_products(command, root, output, expected)`.
-Add format-specific checks for native pixels, coordinates and identifiers.
+Supply `format_version=` when the fixture declares a dataset format version.
+Check native pixels, coordinates and identifiers on the returned store.
 
 ## Measure performance changes
 
@@ -203,9 +293,9 @@ and reuse. [Benchmark commands](contributing.md#run-benchmarks)
 
 ## Test against a public dataset
 
-Use the [test dataset guide](datasets.md) to find a registered fixture, install
-it locally, and run a data-backed test. The guide also covers registering a new
-source and verifying the layout from a clean download.
+[Install one registered fixture](datasets.md#download-a-dataset-and-run-its-tests)
+and use `pytest -rs` to see why a test skipped. To cover a new export,
+[register the source](datasets.md#register-a-dataset).
 
 ## Run tests offline
 
@@ -219,7 +309,7 @@ uv run --no-sync python -m tests.check_reader_coverage
 ```
 
 Use `--check-reader-collection` for the whole offline suite. It checks for
-an offline docstring test per public function and for command translation,
+an offline docstring test per registered public operation and for command translation,
 shared CLI alignment and CLI integration coverage per reader. Omit the flag
 for focused runs.
 
@@ -236,9 +326,12 @@ local Hatch matrix, use `uvx hatch test --all`. Pytest retains temporary
 directories for failed tests. To inspect a passing test's files, pass
 `-o tmp_path_retention_policy=all`.
 
+:::{dropdown} What runs in CI?
+
 The [test workflow](https://github.com/scverse/spatialdata-io/blob/main/.github/workflows/test.yaml)
 runs the offline suite and per-reader coverage check on Python 3.12 and
 3.14. A separate Python 3.14 job runs the default downloaded-data tests.
 Scheduled runs also test the data on Python 3.12 and run an advisory
 offline job with pre-release dependencies on Python 3.14. Codecov receives
 the two stable Python 3.14 reports under the `offline` and `data` flags.
+:::

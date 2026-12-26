@@ -1,10 +1,14 @@
 # Shared utilities, errors and warnings
 
-The reader decides what the export means. Shared utilities validate and
-decode the storage they receive. Import each operation from its module
-under `spatialdata_io.readers._utils`, including for experimental readers.
+Start with the [requested products](../readers.md#choose-how-callers-select-outputs).
+The reader decides which files establish each product's identity, values
+and calibration. Shared utilities validate paths, decode storage and check
+relationships that have the same meaning across formats.
 
 ## Choose a shared utility
+
+Import operations from their defining modules under
+`spatialdata_io.readers._utils` in stable and experimental readers alike.
 
 | Task | Module and entry point | Decision left to the reader |
 | --- | --- | --- |
@@ -21,89 +25,95 @@ under `spatialdata_io.readers._utils`, including for experimental readers.
 
 ## Resolve artifacts
 
-In `discover_layout()`, call `DatasetRoot.open()` once with the input path
-and the selected path policy.
-If the input can also be a direct scan or table, use `DatasetRoot.open_input()`.
-It returns the root and an optional filename for `root.caller_file()`.
-Pass its validated `ArtifactFile` and `ArtifactDirectory` results directly
-to builders. [See a working layout](rasters.md#resolve-the-input).
+Open the dataset once in `discover_layout()`. For a directory, use
+`DatasetRoot.open(path, path_policy=path_policy)`. For readers that also
+accept a direct file, use `root, override = DatasetRoot.open_input(path, path_policy=path_policy)`.
+A directory gives `override=None`. A direct file makes its parent the root.
+Assign the file's role and validate it with `root.caller_file(override)`.
 
-| Where the path came from | Method on the root |
-| --- | --- |
-| A required filename, discovered entry or manifest reference | `file()` or `directory()` |
-| A genuinely optional companion | `optional_file()` or `optional_directory()` |
-| An explicit file override, including with `elements="all"` | `caller_file()` |
-| A caller-selected project folder | `owner, folder = root.caller_directory(...)` |
-| A caller-selected independent analysis or store | `caller_root()` |
-| An independent store discovered in the dataset | `subroot()` |
+### Choose the owner of a path
 
-List a project folder with `list_directory()`. Validate each selected
-entry with the owning root's `file()` or `directory()` method. A relative
-override keeps the project as owner. An absolute override makes the selected
-directory the owner. An independent store always owns its children.
+| Origin | Operation | What to check next |
+| --- | --- | --- |
+| Reader filename, discovered entry or manifest reference | `root.file()` or `root.directory()` | Keep the logical name if it carries identity or encoding. |
+| Optional companion | `root.optional_file()` or `root.optional_directory()` | Only a missing final entry yields `None`. Check an optional parent first. |
+| Explicit file override | `root.caller_file()` | Require the file even with `elements="all"`. |
+| Project folder override, such as a mask directory | `owner, folder = root.caller_directory(...)` | List `folder` and validate each selected entry with `owner`. Relative overrides keep the project as owner. Absolute folders establish their own root. |
+| Independent analysis or store | `root.caller_root()` for overrides, `root.subroot()` for dataset entries | Validate every member against the returned root. Both inherit the path policy. |
 
-Only a missing final component is optional. Check an optional parent
-directory first. A dangling link, wrong kind or broken required reference
-must fail. Relative overrides start at the dataset root. Only absolute
-caller overrides can name external paths directly. Both policies reject
-lexical escapes. `"relaxed"` permits external symlink targets.
-[Path rules](../../user-guide/spatialdata/paths.md)
+Relative paths start at the dataset root. Only absolute caller overrides
+may directly name external paths. Both policies reject lexical escapes
+from a required root. The default `"strict"` also confines resolved targets.
+Use `"relaxed"` for [staged symlinks to external data](../../user-guide/spatialdata/paths.md).
+Dangling links and wrong kinds fail under either policy.
 
-For patterns, call `paths.discovery.list_directory()`, filter the sorted
-names for the requested sample and role, then use `root.unique_file()` for
-a required file from a dataset-wide search. Use `require_unique_path()` or
-`optional_unique_path()` when the logical path matters or the search needs
-a different location for diagnostics. Both reject ambiguity. Validate the
-selected kind with the root. Preserve any sample, channel or encoding inferred from
-the logical name before resolution. A staged link may point to a hash
-without a suffix. See `readers/curio/_layout.py`.
+### Preserve identity through discovery
+
+A link named `sample_anndata.h5ad` might point to a hash with no suffix.
+Derive `sample` from the staged name so the reader can find matching
+reports. Two staged names can still be ambiguous even if they resolve to
+the same file.
+
+1. Call `paths.discovery.list_directory()`. It sorts entries and omits
+   AppleDouble files (`._*`). Filter by the selected sample and role
+   before checking uniqueness.
+2. Use `root.unique_file(candidates)` for a required file when the dataset
+   root is the search location. To retain the logical name or specify a
+   narrower search location, use `require_unique_path()` or
+   `optional_unique_path()` and then validate the selected kind with the
+   root. All three reject multiple matches.
+3. Store the resulting `ArtifactFile` or `ArtifactDirectory` and the
+   relevant identity in the [immutable layout](../readers.md#pass-validated-inputs-to-builders).
+   Pass the validated paths directly to builders.
+
+Curio uses the primary H5AD's staged name before resolving the file.
+
+```{literalinclude} ../../../src/spatialdata_io/readers/curio/_layout.py
+:language: python
+:start-at: with reading(SourceIdentity("curio", f"primary H5AD
+:end-at: h5ad = root.file(primary)
+:dedent: 4
+```
 
 ## Errors and warnings
 
+[Visium](../../readers/visium.md) illustrates three outcomes. Passing
+`counts_source` for a preview alone raises `ValueError` before any files
+are opened. An explicitly requested but missing `hires_image` raises
+`FileNotFoundError`. A full-resolution OME-TIFF without usable isotropic
+XY spacing still gives a result in pixels with a warning.
+
 ### Explain the failure where it is detected
 
-A validator knows the requirement and the offending value. A reader knows
-which artifact supplied that value. Keep those responsibilities separate.
-For example, a scale validator needs the field name and the number. The
-operation reading the scale file knows its path and the producer release.
-Keep versions that determine a schema or appear in provenance on the
-source metadata. Never recover them from an error.
+Import `ReaderFormatError`, `RasterFormatError` and `warn_user` from
+`errors`. Both format exceptions take a message and inherit independently
+from `ValueError`. Handle failures by type and documented attributes.
+Never parse messages or exception notes to decide what to do.
 
 | Situation | Action |
 | --- | --- |
 | Wrong argument type or invalid option | Raise `TypeError` or `ValueError` naming the parameter. Check before I/O where possible. |
-| Missing, inaccessible or wrong-kind path | Preserve the filesystem exception and its `errno`, `filename` and any `filename2`. For a required file missing from a search, supply `errno.ENOENT` and the search location. |
-| Ambiguous layout, containment violation, malformed field or conflicting identities | Raise `ReaderFormatError`. State the requirement and give a bounded example of the problem. |
-| Known parser failure | Translate at the failing call with `raise ... from error` when the reader can give a more useful explanation. Keep essential details in the new error even if the cause is unavailable on another worker. |
-| A decoder reports a precise failure | Preserve the exception, including `RasterFormatError` for malformed raster storage. Keep caller-supplied axis or index errors distinct from malformed file metadata. |
-| A documented fallback still produces a valid result | Use `warn_user()` when callers need to know the consequence or remedy. |
+| Missing, inaccessible or wrong-kind path | Preserve the filesystem exception, `errno`, `filename` and `filename2`. For an empty required search use `FileNotFoundError(errno.ENOENT, reason, str(search_path))`. |
+| Ambiguous layout, containment violation, malformed field or conflicting identities | Raise `ReaderFormatError`. Name the violated requirement and give bounded examples. |
+| Known parser failure | Catch the specific error at the failing call and use `raise ... from error` when translating it. Include the essential details even if workers lose the cause. |
+| Precise decoder failure | Preserve the exception, including `RasterFormatError` for malformed raster storage. Keep caller axis and index errors distinct from file errors. |
+| Documented fallback with a valid result | Use `warn_user()` to explain the consequence or remedy. |
 | Unrequested product or absent optional companion | Leave unrelated payloads unopened and skip quietly. |
-
-Import the format exceptions and `warn_user()` from
-`spatialdata_io.readers._utils.errors`. Handle failures by type and
-documented attributes. The two format exceptions are independent
-`ValueError` subclasses that take an ordinary message. Wording and note
-order can change.
 
 ### Identify the source once
 
-At the operation that knows which input failed, add any missing reader,
-artifact, path and known version details with `error.add_note(...)` and
-use a bare `raise`. Keep the scope tight enough to identify the source
-unambiguously. Preserve existing notes. A native filesystem exception
-already reports its filename. Do not copy it into its reason.
-
-In classic Visium the JSON decoder already checks finiteness. The scale
-validator needs only the mapping and the key.
+A field validator needs the requirement and offending value. In classic
+Visium, the JSON parser already checks finiteness. The scale validator
+receives only the mapping and key.
 
 ```{literalinclude} ../../../src/spatialdata_io/readers/visium/_metadata.py
 :language: python
 :pyobject: _positive_number
 ```
 
-The reader knows the selected path and any Space Ranger release learned
-from the count matrix. It can identify the source even when the JSON
-decoder fails before the scale validator runs.
+The operation reading the file knows the path and any Space Ranger
+release learned from the matrix. Enclose parsing and validation of that
+source in `reading(SourceIdentity(...), path)`.
 
 ```{literalinclude} ../../../src/spatialdata_io/readers/visium/_reader.py
 :language: python
@@ -112,123 +122,111 @@ decoder fails before the scale validator runs.
 :dedent: 8
 ```
 
-`reading()` adds a note on failure and re-raises the same exception.
-Keep `SourceIdentity` at the source or in a deferred task. If an existing
-handler already owns the failure, use `add_source_note()` directly.
-When a parser identifies its own source, end the discovery handler after
-resolving the file. Wrapping both operations in the same handler can
-report a malformed file twice. Keep the scope of `reading()` separate from
-the lifetime of an open resource when other inputs are read inside the
-same block.
+`reading()` adds a source note and re-raises the same exception. It avoids
+repeating filenames supplied by the OS. Keep the scope narrow enough to
+identify one operation.
 
-A broader handler can annotate other exceptions from the same operation
-if it re-raises each one unchanged. To change the exception type, catch
-the specific parser failure at the operation that produced it. If the
-version is learned during a read, use the value known at failure time.
+- **Existing handler.** Use `add_source_note(error, identity, path)` and
+  a bare `raise`. Use `error.add_note()` for additional context and preserve
+  earlier notes. A broad catch may only annotate
+  and re-raise unchanged. Supply the version already known at failure time.
+- **Several inputs.** End the discovery handler before calling a parser
+  that identifies its own source. In a 10x MEX triplet name the failing
+  member. For a mismatch, identify both roles and explain the relationship.
+  An open resource may outlive its diagnostic scope.
+- **Batches and deferred tasks.** Cover iteration as well as opening.
+  Carry immutable source and selection details into the task so a deferred
+  failure identifies its input. For Zarr include the store, array and
+  selection while the failing lookup identifies the member.
 
-A 10x MEX matrix has separate barcode, feature and matrix
-files. Identify the affected member where it is read. If two files
-disagree, name both roles and explain the relationship that failed.
-Avoid passing both paths down to every field validator.
+### Warn about a usable result
 
-Include batch iteration in the scope that owns the read. A lazy partition
-or raster task must identify its input when it runs, even after the reader
-has returned. Carry the minimum immutable source and selection details
-needed by the task. For a Zarr failure the task can identify the store,
-array and slice while the failing lookup identifies the member.
+[MACSima](../../readers/macsima.md) warns when it pads planes to a common
+grid. The zeros outside each acquired plane are padding.
 
-[ISS](../../readers/iss.md) illustrates the distinction between an invalid
-option and incomplete data. Reject an explicit table request without its
-mask before discovery. With `elements="all"`, discovery may instead find
-a table whose mask is missing. Report that input failure against the table.
-
-Missing physical spacing still permits a valid pixel result. In
-`_rasters.py`, ISS reports exactly which frame the caller receives.
-
-```{literalinclude} ../../../src/spatialdata_io/experimental/iss/_rasters.py
+```{literalinclude} ../../../src/spatialdata_io/readers/macsima/_images.py
 :language: python
-:start-at: if frame == "image_pixels"
-:end-before: segmentation = None
+:start-at: if padding:
+:end-before: return Alignment(scale, positions, padding)
 :dedent: 4
 ```
 
-`warn_user()` emits a `UserWarning` at the first caller outside the package.
-Summarize repeated issues once. If a message reports completed work, such
-as combining duplicate counts, emit it after successful assembly. Avoid
-blanket error conversion, global warning filters and runtime assertions
-for external inputs. Document `Raises` and `Warns` and
-[test both the diagnostic and the result](../testing.md#test-errors-and-warnings).
+`warn_user()` sends a `UserWarning` to the first caller outside the package.
+Summarize repeated issues once. Report completed work, such as combining
+duplicate counts, only after successful assembly. Avoid global warning
+filters and runtime assertions for external inputs. Document `Raises`
+and `Warns` and [test the diagnostic and result](../testing.md#test-errors-and-warnings).
 
 ## Read metadata and attach provenance
 
-Pass `max_bytes` to `metadata.json.read_json_object()` when the reader
-sets a file size limit. Omit `max_bytes` to read the whole
-file. For embedded text or UTF-8 bytes, enforce any size limit in the
-container before reading and pass the result to `metadata.json.parse_json_object()`.
-Both functions parse eagerly and require a top-level object with unique keys
-and finite numbers. Use
-`metadata.hdf5.decode_hdf5_text()` for scalar UTF-8 attributes and a safe
-loader for YAML. Validate vendor keys and units in the reader.
+### Read bounded declarations
 
-Own each open resource with a context manager. Materialize small declarations
-while the store is open. Lazy tasks retain paths and immutable selections,
-open their own handles and close them on failure as well as success.
+| Source | Operation |
+| --- | --- |
+| JSON file | `metadata.json.read_json_object(path, max_bytes=limit)` bounds the read. Omitting `max_bytes` loads the whole file. |
+| Embedded JSON | Bound the member read in its container, then pass text or UTF-8 bytes to `metadata.json.parse_json_object()`. |
+| Scalar HDF5 text attribute | `metadata.hdf5.decode_hdf5_text(value, attribute=name)` requires nonempty UTF-8 text. Interpret arrays of IDs in the reader. |
+| YAML | Use a safe loader inside the reader's file context manager. |
 
-Call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_version=version)`
-once after assembly. It replaces `result.attrs["spatialdata_io"]` with a fresh
-record containing `reader` and the installed spatialdata-io `package_version`.
-Pass a known dataset format as `format_version`. Omit it or pass `None`
-when the version is unknown.
-The helper returns the new record. Add `dataset`, `acquisitions` or `elements`
-directly to it when the selection has additional metadata. See the
-[Visium HD example](../../readers/visium_hd.md#import-metadata).
-The helper preserves unrelated attributes. Generic append leaves the host
-record untouched. Select publishable fields explicitly.
-Exclude commands, paths, credentials and checksums requiring full reads.
-Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#import-metadata).
+Both JSON operations require a top-level object with unique keys at every
+level and finite numbers. Validate vendor keys, units and versions once.
+Use a context manager for each open resource.
+Materialize small declarations while the store is open. Lazy tasks keep
+paths and immutable selections, then open and close their own handles on
+success and failure.
 
-Build [reader metadata](../readers.md#choose-where-metadata-belongs) from
-the validated inputs and calculations already used for the selected products.
-Keep each producer and release with the source that declares them. A file
-schema version alone cannot establish the dataset format. Reserve `source`
-for a nonempty object of declarations on a dataset, acquisition, element or
-channel. Put reader choices and fit diagnostics on the record they describe.
-For example, Visium HD records the origin of its microscope mapping in
-`dataset["registration"]["transform_source"]`. Reuse the typed inputs for
-calibration and linkage without reading back published JSON.
+### Publish the import record
 
-- Use string keys, lists and finite JSON values. Omit absent sections.
-  Preserve zero, false and valid empty strings. Use `null` where a missing
-  measurement must retain its place in a sequence.
-- Preserve text identifiers exactly. For numeric identifier domains wider
-  than the exact integer range of binary64, validate and sort numerically,
-  then publish the whole field as decimal strings in JSON.
-- Reference only emitted element keys. Identify a calibration-only source
-  by its role. Associate a whole product with an acquisition only when the
-  relationship is established and the acquisition record exists.
-- Keep sampling evidence with its source grid. Name a single frame and its
-  units only for an unambiguous mapping. Pooled tables can identify frames
-  per row. Align channel annotations with the final C coordinates and
-  distinguish original measurements from display names.
+After assembly, call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_version=version)`
+once. The helper replaces only `result.attrs["spatialdata_io"]` and returns
+the fresh record with `reader`, `package_version` and a known dataset
+`format_version`. Omit the version or pass `None` when unknown. Generic
+append preserves the existing record.
+
+Add `dataset`, `acquisitions` and `elements` directly to the returned record
+when applicable. Build [reader metadata](../readers.md#choose-where-metadata-belongs)
+from the same validated facts that drove the import.
+Keep calibration, linkage and version decisions independent of published
+JSON and diagnostic notes.
+
+| Fact | Where it belongs |
+| --- | --- |
+| Selected declarations, producer release or file schema | A nonempty `source` on the dataset, acquisition, element or channel that supplied them. A file version alone cannot establish the dataset format. |
+| Reader choices and fit diagnostics | The owning record. For example, [Visium HD](../../readers/visium_hd.md#import-metadata) records `dataset["registration"]["transform_source"]`. |
+| Sampling, frame and units | The source grid. Name a single frame only for an unambiguous mapping. Pooled tables may need [per-row frames](tables.md#write-an-anndata-position-declaration). |
+| Element and channel identity | Use emitted keys. Associate an acquisition only when established and recorded. Identify calibration-only sources by role. Align channel annotations to final C order and keep original measurements distinct from display labels. |
+
+Publish selected fields only. Exclude commands, private paths, credentials,
+secrets and checksums requiring full reads. Document how unfamiliar
+summary fields are handled, as in [Xenium](../../readers/xenium.md#import-metadata).
+
+Use string keys, lists and finite JSON values. Omit absent sections.
+Preserve zero, false and valid empty strings. Use `null` to keep a missing
+measurement's place. Preserve text IDs exactly. For numeric IDs whose
+domain exceeds binary64's exact integer range, validate and sort numerically,
+then publish the entire field as decimal strings.
 
 Compare the [reopened CLI store](../../user-guide/spatialdata/saving.md#reopen-the-store)
-with an equivalent Python selection. Check generated attributes, channel
-order, target frames per element and each declared position array and frame
-column. AnnData can reopen a list of axis names as an array with the same
-values. Check scientific expectations independently against the fixture.
+and Python selection against the fixture. Verify attributes, channel order,
+element frames, position arrays and frame columns. AnnData can reopen a
+list of axis names as an array with the same values.
 
 ## Element and annotation names
 
-Choose [stable keys](../readers.md#name-the-returned-elements) first.
-Use `names.validate_element_name()` for caller names. For file-derived
-display names that may change, `names.sanitize_element_name()` reports
-the original and replacement. Reserve reader-owned names and check
-`names.colliding_element_names()` before constructing elements.
+Choose [stable keys](../readers.md#name-the-returned-elements) and reserve
+reader-owned names before building elements. Use `names.validate_element_name()`
+for caller names. For repairable file-derived names, `names.sanitize_element_name()`
+reports the original and replacement. Check `names.colliding_element_names()`
+after repair and before construction.
 
-For imported annotations use `names.sanitize_column_names()` and
-`names.sanitize_uns_keys()` where allowed. Preserve palette associations
-and exact scientific identifiers. Never use a repaired display name to
-match source populations.
+Where the format permits annotation repair, use `names.sanitize_column_names()`
+and `names.sanitize_uns_keys()`. Preserve [palette associations](tables.md#choose-the-table-target)
+and exact identifiers. Never match populations by a repaired display name.
+
+An exact match in `reserved` keeps its name. Before adding a field such
+as `region`, reject existing keys that would be overwritten. See
+`validate_destinations()` in `readers/curio/_schemas.py` for checks on
+`obs` and `uns`.
 
 ## Decide when to share code
 
