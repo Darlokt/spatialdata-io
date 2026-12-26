@@ -210,7 +210,11 @@ class TestXeniumData:
         expected = pq.read_table(root / "transcripts.parquet", columns=columns).to_pandas().set_index("transcript_id")
         assert frame.index.is_unique
         assert expected.index.is_unique
-        assert len(frame) == len(expected) == json_object(events.attrs, "xenium", "transcripts")["number_rnas"]
+        assert (
+            len(frame)
+            == len(expected)
+            == json_object(events.attrs, "spatialdata_io", "elements", "transcripts", "source")["number_rnas"]
+        )
         aligned = expected.loc[frame.index]
         for column in aligned:
             np.testing.assert_array_equal(
@@ -394,7 +398,7 @@ class TestXeniumData:
         table = result.tables["table"]
         assert _same(expression(table), raw.matrix)
         assert table.var_names.tolist() == ["PD-1", "VISTA", "PD-L1", "LAG-3"]
-        assert json_object(result.attrs, "xenium")["protein"] == {
+        assert json_object(result.attrs, "spatialdata_io", "elements", "table", "source")["protein"] == {
             "scaling_factor": factor,
             "metric": "MEAN_PER_CELL_STAIN",
         }

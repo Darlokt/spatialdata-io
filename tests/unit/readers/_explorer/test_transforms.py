@@ -33,13 +33,13 @@ class TestPitch:
         with pytest.warns(UserWarning, match="mask.*homogeneous_transform"):
             assert recover_pitch([], spacing, context=context, path=tmp_path) == {
                 "pixel_size_um": 1 / gain,
-                "source": "mask_transform",
+                "calibration_source": "mask_transform",
             }
 
         with pytest.warns(UserWarning, match="native morphology"):
             assert recover_pitch([0.2125], spacing, context=context, path=tmp_path) == {
                 "pixel_size_um": 0.2125,
-                "source": "morphology_ome",
+                "calibration_source": "morphology_ome",
             }
 
         assert recover_pitch([], None, context=context, path=tmp_path) is None

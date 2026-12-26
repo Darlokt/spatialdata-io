@@ -34,15 +34,17 @@ class TestMissingPitch:
 
         with pytest.warns(UserWarning, match="xenium.*native morphology OME"):
             both = xenium(bundle.root, elements=("morphology_focus", "cell_labels", "he_image"))
-        attrs = json_object(both.attrs, "xenium")
-        assert "pixel_size" not in json_object(attrs, "experiment")
-        assert attrs["pixel_calibration"] == {"source": "morphology_ome", "pixel_size_um": fx.PIXEL_SIZE}
+        attrs = json_object(both.attrs, "spatialdata_io", "dataset")
+        assert "pixel_size" not in json_object(attrs, "source", "experiment")
+        assert attrs["pixel_calibration"] == {"calibration_source": "morphology_ome", "pixel_size_um": fx.PIXEL_SIZE}
         assert both.coordinate_systems == ["global"]
 
         target = tmp_path / "recovered.zarr"
         both.write(target)
         reopened = read_zarr(target)
-        assert json_object(reopened.attrs, "xenium")["pixel_calibration"] == attrs["pixel_calibration"]
+        assert (
+            json_object(reopened.attrs, "spatialdata_io", "dataset")["pixel_calibration"] == attrs["pixel_calibration"]
+        )
 
         # H&E columns run along +Y and rows along -X in the focus image.
         for data in (both, reopened):
@@ -65,11 +67,15 @@ class TestMissingPitch:
 
         with pytest.warns(UserWarning, match="xenium.*masks/homogeneous_transform"):
             mask = xenium(bundle.root, elements=("cell_labels",))
-        assert json_object(mask.attrs, "xenium", "pixel_calibration")["source"] == "mask_transform"
+        assert (
+            json_object(mask.attrs, "spatialdata_io", "dataset", "pixel_calibration")["calibration_source"]
+            == "mask_transform"
+        )
         assert global_transform(mask.labels["cell_labels"]) == global_transform(both.labels["cell_labels"])
 
         transcripts = xenium(bundle.root, elements=("transcripts",))
         assert transcripts.coordinate_systems == ["global"]
+        assert "pixel_calibration" not in json_object(transcripts.attrs, "spatialdata_io", "dataset")
 
         with pytest.raises(ReaderFormatError, match="pixel_size"):
             xenium(bundle.root, elements=("he_image",))
@@ -98,19 +104,19 @@ class TestAlignedImages:
 
         result = xenium(bundle.root)
 
-        records = json_object(result.attrs, "xenium", "image_registration")
+        records = json_object(result.attrs, "spatialdata_io", "elements")
         assert set(records) == {"he_image", "if_image"}
-        assert records["he_image"] == {
-            "source": "matrix",
-            "coordinate_system": "global",
-            "units": "micrometres",
+        assert json_object(records, "he_image", "registration") == {
+            "transform_source": "matrix",
+            "frame": "global",
+            "units": "micrometer",
             "landmark_check": "not_supplied",
         }
         if not with_if_matrix:
-            assert records["if_image"] == {
-                "source": "unregistered",
-                "coordinate_system": "if_image_pixels",
-                "units": "pixels",
+            assert json_object(records, "if_image", "registration") == {
+                "transform_source": "unregistered",
+                "frame": "if_image_pixels",
+                "units": "pixel",
                 "landmark_check": "not_applicable",
             }
         assert sorted(result.images) == ["he_image", "if_image", "morphology_focus"]
@@ -119,6 +125,7 @@ class TestAlignedImages:
         if with_if_matrix:
             # Twice the focus pitch, offset by (-4, 3) focus pixels.
             for data in before_and_after(result, tmp_path / "registered.zarr"):
+                assert json_object(data.attrs, "spatialdata_io", "elements") == records
                 check_grid(data.images["if_image"], "global", first=(-0.6375, 0.85), spacing=(0.425, 0.425))
         else:
             assert get_transformation(immunofluorescence, get_all=True) == {"if_image_pixels": Identity()}
@@ -152,6 +159,10 @@ class TestAlignedImages:
         he, immunofluorescence = (single_scale(result.images[name]) for name in ("he_image", "if_image"))
         for data in before_and_after(result, tmp_path / "independent.zarr"):
             for name in ("he_image", "if_image"):
+                assert (
+                    json_object(data.attrs, "spatialdata_io", "elements", name, "registration")["frame"]
+                    == name + "_pixels"
+                )
                 check_grid(data.images[name], name + "_pixels", first=(0.5, 0.5), spacing=(1, 1))
         assert get_transformation(he, get_all=True) == {"he_image_pixels": Identity()}
         assert get_transformation(immunofluorescence, get_all=True) == {"if_image_pixels": Identity()}
@@ -190,7 +201,7 @@ class TestAlignedImages:
 
         transform = global_transform(result.images["he_image"])
         assert isinstance(transform, Affine)
-        record = json_object(result.attrs, "xenium", "image_registration", "he_image")
+        record = json_object(result.attrs, "spatialdata_io", "elements", "he_image", "registration")
         if uses_matrix:
             assert record["landmark_check"] == "high_residual"
             assert record["landmark_count"] == 4
@@ -257,7 +268,7 @@ class TestAlignedImages:
 
         for policy in ("strict", "relaxed"):
             result = xenium(bundle.root, elements=("he_image",), he_alignment="affine", path_policy=policy)
-            metrics = json_object(result.attrs, "xenium", "metrics_summary")
+            metrics = json_object(result.attrs, "spatialdata_io", "dataset", "source", "metrics_summary")
             assert metrics["num_cells_detected"] == 4
             np.testing.assert_allclose(
                 global_transform(result.images["he_image"]).to_affine_matrix(("x", "y"), ("x", "y")),

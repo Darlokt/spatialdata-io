@@ -20,7 +20,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 import numpy as np
 import pyarrow.csv as pacsv
@@ -36,9 +36,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import Affine, BaseTransformation
 
-    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import SourceIdentity
-    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _MATRIX_SHAPE = (3, 3)
@@ -169,9 +167,9 @@ def read_keypoint_alignment(path: ArtifactFile, *, model: Literal["similarity", 
 class ImageRegistration(TypedDict):
     """Effective registration and optional independent landmark check in morphology pixels."""
 
-    coordinate_system: str
-    units: Literal["micrometres", "pixels"]
-    source: Literal["matrix", "keypoints", "unregistered"]
+    frame: str
+    units: Literal["micrometer", "pixel"]
+    transform_source: Literal["matrix", "keypoints", "unregistered"]
     landmark_check: Literal["not_applicable", "not_supplied", "unavailable", "passed", "high_residual"]
     fit_model: NotRequired[Literal["similarity", "affine"]]
     landmark_count: NotRequired[int]
@@ -179,19 +177,12 @@ class ImageRegistration(TypedDict):
     max_residual_px: NotRequired[float]
 
 
-def image_metadata(value: dict[str, ImageRegistration] | RecoveredPitch) -> dict[str, JsonValue]:
-    """Publish completed Explorer registration or calibration records as JSON."""
-    # Both TypedDicts contain only JSON scalars. Mutable dictionaries are
-    # invariant, so widen the records only at publication without copying.
-    return cast("dict[str, JsonValue]", value)
-
-
 def _check_alignment(
     pair: AlignmentPair, matrix: NDArray[np.float64], *, pixel_size: float, context: SourceIdentity
 ) -> ImageRegistration:
     """Check the supplied matrix in morphology pixels without refitting it."""
     facts = ImageRegistration(
-        source="matrix", coordinate_system="global", units="micrometres", landmark_check="unavailable"
+        transform_source="matrix", frame="global", units="micrometer", landmark_check="unavailable"
     )
     try:
         with reading(context):
@@ -239,9 +230,9 @@ def read_global_transformation(
         with reading(context, path):
             matrix = read_keypoint_alignment(path, model=alignment.model)
         facts = ImageRegistration(
-            coordinate_system="global",
-            units="micrometres",
-            source="keypoints",
+            frame="global",
+            units="micrometer",
+            transform_source="keypoints",
             landmark_check="not_applicable",
             fit_model=alignment.model,
         )
@@ -256,7 +247,7 @@ def read_global_transformation(
             )
         else:
             facts = ImageRegistration(
-                coordinate_system="global", units="micrometres", source="matrix", landmark_check="not_supplied"
+                frame="global", units="micrometer", transform_source="matrix", landmark_check="not_supplied"
             )
     try:
         return physical_transform(matrix, pixel_size=pixel_size), facts
@@ -277,7 +268,7 @@ def image_registration(
             f"Keeping it unregistered in {pixel_frame}, outside the global micrometre frame."
         )
         return {pixel_frame: Identity()}, ImageRegistration(
-            source="unregistered", landmark_check="not_applicable", coordinate_system=pixel_frame, units="pixels"
+            transform_source="unregistered", landmark_check="not_applicable", frame=pixel_frame, units="pixel"
         )
 
     if pixel_size is None:

@@ -53,12 +53,13 @@ class TestReadExperiment:
             "run_name": r"C:\private\experiment",
             "instrument_sn": "/private/instrument",
             "credential": "secret",
+            "xenium_ranger": {"command_line": "private"},
             "region_name": {"source": "/private/input"},
             "protein_subpanel_ids": ["one", "two"],
         }
         attrs = read_experiment(_json(tmp_path / "experiment.xenium", payload)).attrs
         assert attrs["protein_subpanel_ids"] == ["one", "two"]
-        assert {"run_name", "credential", "region_name", "instrument_sn"}.isdisjoint(attrs)
+        assert {"run_name", "credential", "region_name", "instrument_sn", "xenium_ranger"}.isdisjoint(attrs)
         json.dumps(dict(attrs), allow_nan=False)
 
     def test_version_family_calibration_and_attrs(self, tmp_path: Path) -> None:

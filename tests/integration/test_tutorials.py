@@ -16,6 +16,7 @@ from spatialdata.models import get_table_keys
 from spatialdata_io import __version__
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration._guides import run_guide
 from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bundle
 
@@ -91,9 +92,14 @@ def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ru
     bundle.root.rename("offline")
     namespace: dict[str, object] = {}
     run_guide("user-guide/spatialdata/saving.md", namespace)
-    assert namespace["provenance"] == {"reader": "xenium", "package_version": __version__, "format_version": "5.0.0"}
     for path in ("python.zarr", "sample.zarr"):
         stored = read_zarr(path)
+        metadata = json_object(stored.attrs, "spatialdata_io")
+        assert metadata == namespace["provenance"]
+        assert metadata["reader"] == "xenium"
+        assert metadata["package_version"] == __version__
+        assert metadata["format_version"] == "5.0.0"
+        assert json_object(metadata, "dataset", "source", "experiment")["analysis_sw_version"] == "xenium-3.0.0.15"
         assert {(kind, name) for kind, name, _ in stored.gen_elements()} == {
             ("tables", "table"),
             ("labels", "cell_labels"),

@@ -49,6 +49,7 @@ _TARGET_BYTES = 16 * 1024**2
 @dataclass(frozen=True, slots=True)
 class _Archive:
     path: ArtifactFile
+    version: str
     context: SourceIdentity
     genes: pd.Index
     fovs: pa.Array
@@ -110,7 +111,7 @@ def _declarations(
     facts: dict[str, JsonValue] = {
         name: cast("JsonValue", root[name]) for name in ("spatial_units", "coordinate_space", "number_rnas")
     }
-    facts.update(source="explorer", archive_version=version)
+    facts.update(encoding="explorer", archive_version=version)
 
     if "dataset_uuid" in root:
         identifier = root["dataset_uuid"]
@@ -121,7 +122,9 @@ def _declarations(
             raise ReaderFormatError(message)
         facts["dataset_uuid"] = identifier
 
-    return _Archive(path, context, genes, pa.array(fovs, type=pa.string()), pa.array(mapping, type=pa.uint32())), facts
+    return _Archive(
+        path, version, context, genes, pa.array(fovs, type=pa.string()), pa.array(mapping, type=pa.uint32())
+    ), facts
 
 
 def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ...]:
@@ -178,7 +181,7 @@ def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays
 
 
 def _inspect(
-    spec: _Archive, archive: ZipFile, tiles: tuple[tuple[str, int], ...], grids: dict[str, object], version: str
+    spec: _Archive, archive: ZipFile, tiles: tuple[tuple[str, int], ...], grids: dict[str, object]
 ) -> list[tuple[_Slice, ...]]:
     """Check archive declarations and plan chunk-aligned batches in declared tile order."""
     members = Counter(archive.namelist())
@@ -192,7 +195,7 @@ def _inspect(
         message = "level-zero grid_keys disagree with stored tiles"
         raise ReaderFormatError(message)
 
-    arrays = explorer_arrays(version)
+    arrays = explorer_arrays(spec.version)
     target = _TARGET_BYTES // sum(width * np.dtype(dtype).itemsize for width, dtype in arrays.values())
     batches: list[tuple[_Slice, ...]] = []
     batch: list[_Slice] = []
@@ -300,7 +303,7 @@ def read_explorer_transcripts(
                 grids = parse_json_object(archive.read("grids/.zattrs"))
                 spec, facts = _declarations(path, context, root, features)
                 tiles = _tiles(grids, root["number_rnas"])
-                batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))
+                batches = _inspect(spec, archive, tiles, grids)
         except (BadZipFile, KeyError, JSONDecodeError, GroupNotFoundError, MetadataValidationError) as error:
             message = f"Expected valid level-zero Explorer transcript archive. Found {error!s}."
             raise ReaderFormatError(message) from error

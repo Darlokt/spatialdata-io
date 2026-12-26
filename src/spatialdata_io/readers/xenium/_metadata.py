@@ -235,7 +235,8 @@ def read_experiment(path: ArtifactFile) -> Experiment:
             attrs["protein_subpanel_ids"] = subpanels
         if "xenium_ranger" in experiment:
             ranger = _object(experiment["xenium_ranger"], "xenium_ranger")
-            attrs["xenium_ranger"] = _public_fields(ranger, _RANGER_KEYS)
+            if selected := _public_fields(ranger, _RANGER_KEYS):
+                attrs["xenium_ranger"] = selected
 
     return Experiment(version, family, pixel_size, {key: str(value) for key, value in images.items()}, attrs)
 
@@ -418,4 +419,5 @@ def read_metadata(
         with reading(context("protein_panel.json"), layout.protein_panel):
             protein_panel = read_protein_panel(layout.protein_panel, include_targets=selected("Protein Expression"))
         attrs["protein_panel"] = dict(protein_panel.identity)
-    return attrs, gene_panel, protein_panel
+
+    return {key: value for key, value in attrs.items() if value}, gene_panel, protein_panel

@@ -67,8 +67,8 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         ``already_registered=True``.
     pixel_size
         Full-resolution DAPI pixel size in micrometres from ``pixel_size`` in
-        ``experiment.xenium`` or ``experiment.spatial``. For Xenium this is
-        also available as ``sdata.attrs["xenium"]["experiment"]["pixel_size"]``.
+        ``experiment.xenium`` or ``experiment.spatial``. For Xenium, see
+        ``sdata.attrs["spatialdata_io"]["dataset"]["source"]["experiment"]["pixel_size"]``.
     already_registered
         Set ``True`` to confirm that image pixels already coincide with the
         full-resolution DAPI grid, including its origin, scale and axis orientation.

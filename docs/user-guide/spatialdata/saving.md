@@ -49,8 +49,20 @@ print(provenance.get("format_version"))
 
 `package_version` identifies the spatialdata-io package used for the import.
 The last line prints `None` when the reader could not establish a format
-version for the selection. See [a Xenium example](../troubleshooting.md#check-a-saved-result)
-for how the format and vendor software versions can differ.
+version for the selection.
+
+For the [homepage Xenium conversion](../../index.md#convert-a-dataset),
+compare the file format with the software that produced it.
+
+```python
+experiment = provenance["dataset"]["source"]["experiment"]
+print(experiment["analysis_sw_version"])
+```
+
+The [tutorial experiment](../../getting-started/first-conversion.md#get-the-experiment)
+uses file format `5.0.0` and analysis software `xenium-3.0.0.15`. See
+[Xenium import metadata](../../readers/xenium.md#import-metadata) for the other
+selected experiment fields.
 
 Other fields depend on the reader and your selection. For example,
 [MACSima](../../readers/macsima.md#import-metadata) records the measurements

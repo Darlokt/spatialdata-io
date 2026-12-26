@@ -1,8 +1,7 @@
-"""Register Xenium morphology and post-run images without reading pixels.
+"""Build Xenium morphology images and check their native grid without reading pixels.
 
 Resolve the morphology pitch once for images and boundary vertices.
-Return the effective pitch and any recovered calibration or post-run
-registration metadata alongside the lazy images.
+Return any recovered native calibration alongside the lazy images.
 
 Notes
 -----
@@ -39,8 +38,6 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 from xarray import DataTree
 
-from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
-from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
@@ -51,10 +48,9 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 if TYPE_CHECKING:
     from xarray import DataArray
 
-    from spatialdata_io.readers._explorer.alignment import ImageRegistration
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.xenium._layout import MorphologyImage, XeniumLayout
 
 # Pixel sizes are decimal text in both experiment.xenium and the OME metadata.
@@ -155,15 +151,14 @@ def read_morphology(
     return model, pixel_size
 
 
-def build_images(
+def build_morphology(
     layout: XeniumLayout,
     raster: RasterOptions,
     labels: dict[str, DataArray | DataTree],
     mask_spacing: tuple[float, float] | None,
-) -> tuple[dict[str, DataArray | DataTree], float | None, dict[str, JsonValue]]:
-    """Return images, the effective pitch for boundaries and the registration and calibration metadata."""
+) -> tuple[dict[str, DataArray | DataTree], RecoveredPitch | None]:
+    """Reconcile the selected morphology and mask grids before post-run registration."""
     pixel_size = layout.experiment.pixel_size
-    records: dict[str, ImageRegistration] = {}
     images: dict[str, DataArray | DataTree] = {}
 
     pitches = []
@@ -182,7 +177,7 @@ def build_images(
 
     # A cell index may have been opened only to check transcript assignments.
     # Those coordinates are already physical and need no mask calibration.
-    attrs: dict[str, JsonValue] = {}
+    recovered = None
     needs_pitch = (
         labels
         or pitches
@@ -194,22 +189,7 @@ def build_images(
         recovered = recover_pitch(
             pitches, mask_spacing, context=layout.experiment.context("pixel grid"), path=layout.root.path
         )
-        if recovered:
-            pixel_size = recovered["pixel_size_um"]
-            attrs["pixel_calibration"] = image_metadata(recovered)
-
-    # Post-run images may have an independent pixel frame when no registration was supplied.
-    for image in layout.aligned:
-        context = layout.experiment.context(f"post-Xenium {image.kind.upper()} image")
-        transformations, records[image.name] = image_registration(
-            image.alignment, pixel_frame=f"{image.name}_pixels", pixel_size=pixel_size, context=context
-        )
-        images[image.name] = read_post_run_image(
-            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
-        )
-    if records:
-        attrs["image_registration"] = image_metadata(records)
-    return images, pixel_size, attrs
+    return images, recovered
 
 
 def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:

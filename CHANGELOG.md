@@ -99,6 +99,16 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
+- [Atera](docs/readers/atera.md#import-metadata) and
+  [Xenium](docs/readers/xenium.md#import-metadata) replace the `atera`,
+  `atera_analysis_sw_version` and `xenium` root attributes with records under
+  `sdata.attrs["spatialdata_io"]`. Use `dataset["source"]` for declarations,
+  `dataset["pixel_calibration"]` for recovered pitch and its `calibration_source`,
+  and `elements[image_key]["registration"]` for each former `image_registration`
+  entry. Registration now uses `transform_source`, `frame` and singular units.
+  Xenium stores protein scaling and Explorer archive details on their respective
+  table and transcript records.
+
 - [Visium HD](docs/readers/visium_hd.md#import-metadata) moves the former
   `visium_hd` attributes and per-image diagnostics into `sdata.attrs["spatialdata_io"]`.
   Use `dataset` for library identity and bin choices, `dataset["source"]`

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._explorer.images import add_post_run_images, publish_metadata
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
@@ -31,7 +32,7 @@ from spatialdata_io.readers.xenium._cells import Segmentation, read_cells_store
 from spatialdata_io.readers.xenium._counts import read_counts, read_feature_index
 from spatialdata_io.readers.xenium._explorer_transcripts import read_explorer_transcripts
 from spatialdata_io.readers.xenium._geometry import read_shapes
-from spatialdata_io.readers.xenium._images import build_images
+from spatialdata_io.readers.xenium._images import build_morphology
 from spatialdata_io.readers.xenium._labels import build_labels
 from spatialdata_io.readers.xenium._layout import DEFAULT_ELEMENTS, Element, PointsSource, TableSource, discover_layout
 from spatialdata_io.readers.xenium._metadata import read_metadata
@@ -41,8 +42,10 @@ from spatialdata_io.readers.xenium._transcripts import read_transcripts
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers.xenium._counts import FeatureSelection
+    from spatialdata_io.readers.xenium._counts import FeatureIndex, FeatureSelection
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
+    from spatialdata_io.readers.xenium._metadata import GenePanel, ProteinPanel
+    from spatialdata_io.readers.xenium._tables import Cells
 
 
 def _feature_types(value: object) -> FeatureSelection:
@@ -161,6 +164,35 @@ def _resolve_elements(layout: XeniumLayout, native: Segmentation, target: TableT
     return requested
 
 
+def _read_expression(
+    layout: XeniumLayout,
+    features: FeatureSelection,
+    genes: GenePanel | None,
+    proteins: ProteinPanel | None,
+) -> tuple[TableData | None, Cells | None, FeatureIndex | None]:
+    """Read cells and feature axes once, loading expression only for a selected table."""
+    context = layout.experiment.context
+    source = layout.expression
+    if isinstance(source, TableSource):
+        with reading(context("cells table"), source.cells.file):
+            cells = read_cells(source.cells)
+        counts = read_counts(
+            source.matrix, features, proteins, context=context("cell-feature matrix"), gene_panel=genes
+        )
+        return TableData(cells, counts, source.analysis), cells, counts.axes
+
+    cells = axes = None
+    if isinstance(source, PointsSource):
+        with reading(
+            context("cell-feature matrix"), None if isinstance(source.matrix, MtxFiles) else source.matrix.file
+        ):
+            axes = read_feature_index(source.matrix)
+    if layout.circle_cells is not None:
+        with reading(context("cells table"), layout.circle_cells.file):
+            cells = read_cells(layout.circle_cells, circles_only=True)
+    return None, cells, axes
+
+
 def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format options form the public contract.
     path: str | Path,
     *,
@@ -206,7 +238,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         needed for these events. They have XYZ, qv, transcript_id, fov_name,
         codeword_index and feature_name in archive order, without cell
         assignments or nucleus overlap. Archive provenance is stored under
-        ``attrs["xenium"]["transcripts"]``.
+        ``attrs["spatialdata_io"]["elements"]["transcripts"]["source"]``,
+        including ``encoding="explorer"`` and ``archive_version``.
     feature_types
         Matrix column types in ``X``, for example ``("Gene Expression",)``.
         To select individual genes, subset the returned table by
@@ -306,10 +339,11 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           ``gene_panel.json`` adds ``gene_coverage_base`` and
           ``gene_coverage_current`` for gene features, matched by ID and name.
 
-        ``attrs["xenium"]`` contains selected experiment fields, optional
-        metrics and panel identities, and the applied protein scaling.
-        For selected post-run images, ``image_registration`` records the
-        source, frame, units, fit model and landmark checks as applicable.
+        Under ``attrs["spatialdata_io"]``, ``dataset["source"]`` contains selected
+        experiment fields, optional metrics and panel identities. Inspect
+        ``elements["table"]["source"]["protein"]`` for applied protein scaling.
+        For each post-run image, ``elements[image_key]["registration"]`` records
+        ``transform_source``, frame, units and any fit model or landmark checks.
         Unknown metrics retain their text, with empty fields stored as
         ``None`` and absolute paths excluded. Provenance records the format
         version when known. Tables and shapes are eager. Pixel reads and
@@ -332,8 +366,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     -----
     UserWarning
         If native OME spacing or the mask transform supplies a missing
-        manifest pixel size. The reader records the source and value in
-        ``attrs["xenium"]["pixel_calibration"]``.
+        manifest pixel size. The reader records ``calibration_source`` and
+        ``pixel_size_um`` in ``attrs["spatialdata_io"]["dataset"]["pixel_calibration"]``.
         If a post-run image stays in its own pixel frame or the reader
         automatically fits keypoints in the absence of an alignment matrix.
         If cells-table columns, HDF5 feature annotations or analysis
@@ -398,47 +432,30 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         _require_table(layout.requested, table_target, features, analysis=analysis)
     native = _segmentation(layout)
     requested = _resolve_elements(layout, native, table_target)
-    attrs, genes, proteins = read_metadata(layout, features)
+    declarations, genes, proteins = read_metadata(layout, features)
     labels = build_labels(layout, native.masks, requested, raster)
 
-    images, pixel_size, image_attrs = build_images(
-        layout, raster, labels, native.masks.spacing_xy if native.masks else None
+    images, recovered = build_morphology(layout, raster, labels, native.masks.spacing_xy if native.masks else None)
+    pixel_size = recovered["pixel_size_um"] if recovered else experiment.pixel_size
+    records = add_post_run_images(
+        images, layout.aligned, pixel_size=pixel_size, raster=raster, context=context("post-run images")
     )
-    attrs.update(image_attrs)
 
-    source = layout.expression
-    table_data = cells = axes = None
-    if isinstance(source, TableSource):
-        with reading(context("cells table"), source.cells.file):
-            cells = read_cells(source.cells)
-        counts = read_counts(
-            source.matrix, features, proteins, context=context("cell-feature matrix"), gene_panel=genes
-        )
-        table_data = TableData(cells, counts, source.analysis)
-        axes = counts.axes
-        if counts.protein is not None:
-            attrs["protein"] = counts.protein
-    elif isinstance(source, PointsSource):
-        with reading(
-            context("cell-feature matrix"), None if isinstance(source.matrix, MtxFiles) else source.matrix.file
-        ):
-            axes = read_feature_index(source.matrix)
-    if layout.circle_cells is not None:
-        with reading(context("cells table"), layout.circle_cells.file):
-            cells = read_cells(layout.circle_cells, circles_only=True)
-
+    table_data, cells, axes = _read_expression(layout, features, genes, proteins)
     with reading(context("cell population")):
         population = reconcile_cells(cells, axes, native.cells, family=experiment.family)
     shapes, keep = read_shapes(layout, native.cells, population, cells, pixel_size=pixel_size, policy=policy)
 
     # Transcripts keep their original assignments, including cells removed by the geometry policy.
+    source = layout.expression
     points = {}
     if layout.explorer_transcripts is not None:
-        points["transcripts"], attrs["transcripts"] = read_explorer_transcripts(
+        points["transcripts"], archive = read_explorer_transcripts(
             layout.explorer_transcripts,
             features=axes.features if axes is not None else None,
             context=context("Explorer transcripts"),
         )
+        records["transcripts"] = {"source": archive}
     elif source is not None and source.transcripts is not None and axes is not None and population is not None:
         points["transcripts"] = read_transcripts(
             source.transcripts,
@@ -450,6 +467,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     tables = {}
     if table_data is not None:
+        if table_data.counts.protein is not None:
+            records["table"] = {"source": {"protein": table_data.counts.protein}}
+
         extra = (
             read_analysis(
                 table_data.analysis,
@@ -464,6 +484,6 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
             tables["table"] = table_data.assemble(extra, native.cells, keep, target=table_target, shapes=shapes)
 
     result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
-    result.attrs["xenium"] = attrs
-    set_reader_provenance(result.attrs, reader="xenium", format_version=experiment.version)
+    metadata = set_reader_provenance(result.attrs, reader="xenium", format_version=experiment.version)
+    publish_metadata(metadata, source=declarations, recovered=recovered, elements=records)
     return result

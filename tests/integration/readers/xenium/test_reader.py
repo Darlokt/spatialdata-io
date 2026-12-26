@@ -146,11 +146,11 @@ class TestXenium:
         provenance = {"reader": "xenium", "package_version": __version__}
         if profile.version is not None:
             provenance["format_version"] = ".".join(str(part) for part in profile.version if part is not None)
-        assert result.attrs["spatialdata_io"] == provenance
-        experiment = json_object(result.attrs, "xenium", "experiment")
+        metadata = json_object(result.attrs, "spatialdata_io")
+        assert {k: v for k, v in metadata.items() if k not in ("dataset", "elements")} == provenance
+        experiment = json_object(metadata, "dataset", "source", "experiment")
         assert experiment["pixel_size"] == fx.PIXEL_SIZE
-        assert "images" not in experiment
-        assert "xenium_explorer_files" not in experiment
+        assert {"images", "xenium_explorer_files"}.isdisjoint(experiment)
 
     def test_mask_edges_survive_point_conversion_and_storage(self, tmp_path: Path) -> None:
         root = tmp_path / "input"
@@ -403,7 +403,7 @@ class TestXenium:
 
         assert profile.version is not None
         assert json_object(result.attrs, "spatialdata_io")["format_version"] == ".".join(map(str, profile.version))
-        ranger_attrs = json_object(result.attrs, "xenium", "experiment", "xenium_ranger")
+        ranger_attrs = json_object(result.attrs, "spatialdata_io", "dataset", "source", "experiment", "xenium_ranger")
         assert "command_line" not in ranger_attrs
         assert ranger_attrs["version"] == "xenium-3.1.0.5"
 

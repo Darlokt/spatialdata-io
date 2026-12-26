@@ -43,7 +43,7 @@ def test_declared_order_and_native_precision(tmp_path: Path, version: str) -> No
     assert not tasks
     assert facts == {
         "archive_version": version,
-        "source": "explorer",
+        "encoding": "explorer",
         "dataset_uuid": "00000000-0000-0000-0000-000000000001",
         "coordinate_space": "refined-final_global_micron",
         "spatial_units": "micron",

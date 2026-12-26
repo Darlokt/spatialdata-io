@@ -97,7 +97,7 @@ class RecoveredPitch(TypedDict):
     """The finest selected morphology pitch in µm and its evidence."""
 
     pixel_size_um: float
-    source: Literal["morphology_ome", "mask_transform"]
+    calibration_source: Literal["morphology_ome", "mask_transform"]
 
 
 def recover_pitch(
@@ -116,10 +116,10 @@ def recover_pitch(
             add_source_note(failure, context, path)
             raise failure
 
-        result = RecoveredPitch(pixel_size_um=value, source="morphology_ome")
+        result = RecoveredPitch(pixel_size_um=value, calibration_source="morphology_ome")
         origin = "the native morphology OME spacing"
     elif mask is not None:
-        result = RecoveredPitch(pixel_size_um=mask[0], source="mask_transform")
+        result = RecoveredPitch(pixel_size_um=mask[0], calibration_source="mask_transform")
         origin = "masks/homogeneous_transform"
     else:
         return None

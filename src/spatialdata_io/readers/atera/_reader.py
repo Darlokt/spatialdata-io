@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._explorer.images import add_post_run_images, publish_metadata
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
@@ -33,7 +34,7 @@ from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_ind
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.atera._cells import read_cells
 from spatialdata_io.readers.atera._counts import open_counts
-from spatialdata_io.readers.atera._images import build_images
+from spatialdata_io.readers.atera._images import build_morphology
 from spatialdata_io.readers.atera._layout import (
     BOUNDARIES,
     DEFAULT_ELEMENTS,
@@ -49,6 +50,8 @@ from spatialdata_io.readers.atera._transcripts import read_transcripts
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 
 _BBOX_SIZE = 4
@@ -319,8 +322,8 @@ def atera(  # noqa: PLR0913
         with stable source row ordinals. ``morphology_3d`` uses the separately
         calibrated ``morphology_3d_um`` frame. Post-run ``he_image`` and ``if_image``
         use global µm when registered and independent pixel frames otherwise.
-        For these images, ``attrs["atera"]["image_registration"]`` records
-        source, frame, units and any fit model or landmark checks.
+        Under ``attrs["spatialdata_io"]["elements"][image_key]["registration"]``,
+        inspect ``transform_source``, frame, units and any fit model or landmark checks.
 
     Raises
     ------
@@ -337,8 +340,8 @@ def atera(  # noqa: PLR0913
     -----
     UserWarning
         If native OME spacing or the mask transform supplies a missing
-        manifest pixel size. The reader records the source and value in
-        ``attrs["atera"]["pixel_calibration"]``.
+        manifest pixel size. The reader records ``calibration_source`` and
+        ``pixel_size_um`` in ``attrs["spatialdata_io"]["dataset"]["pixel_calibration"]``.
         If a post-run image stays in its own pixel frame or the reader
         automatically fits keypoints in the absence of an alignment matrix.
         Paired H&E keypoints are unreadable or malformed, or their median
@@ -355,8 +358,8 @@ def atera(  # noqa: PLR0913
 
     The manifest identifies the selected artifacts. The result records its
     format in ``attrs["spatialdata_io"]["format_version"]`` and its producer
-    label, when present, in ``attrs["atera_analysis_sw_version"]``. Counts and shapes are
-    materialized during the call. Keep source files available until lazy
+    label, when present, in ``attrs["spatialdata_io"]["dataset"]["source"]["analysis_sw_version"]``.
+    Counts and shapes are materialized during the call. Keep source files available until lazy
     images, masks and transcripts have been computed or written.
 
     References
@@ -471,7 +474,14 @@ def atera(  # noqa: PLR0913
         population = counts.cells if counts is not None else cells.cell_ids
         tables = {"table": read_table(counts, cells)} if counts is not None else {}
 
-    images, image_attrs = build_images(layout, cells, raster)
+    images, recovered = build_morphology(layout, cells, raster)
+    records = add_post_run_images(
+        images,
+        layout.aligned,
+        pixel_size=recovered["pixel_size_um"] if recovered else layout.pixel_size,
+        raster=raster,
+        context=SourceIdentity("atera", "post-run images", layout.version),
+    )
 
     points = {}
     if layout.transcripts is not None:
@@ -479,10 +489,9 @@ def atera(  # noqa: PLR0913
 
     result = SpatialData(images=images, labels=cells.labels, shapes=cells.shapes, points=points, tables=tables)
 
-    if image_attrs:
-        result.attrs["atera"] = image_attrs
+    metadata = set_reader_provenance(result.attrs, reader="atera", format_version=layout.version)
+    declarations: dict[str, JsonValue] = {}
     if layout.analysis_version is not None:
-        result.attrs["atera_analysis_sw_version"] = layout.analysis_version
-
-    set_reader_provenance(result.attrs, reader="atera", format_version=layout.version)
+        declarations["analysis_sw_version"] = layout.analysis_version
+    publish_metadata(metadata, source=declarations, recovered=recovered, elements=records)
     return result

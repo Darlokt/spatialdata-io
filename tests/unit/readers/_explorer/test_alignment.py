@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import warnings
 from typing import TYPE_CHECKING
 
@@ -26,8 +25,6 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
-
 
 pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 
@@ -36,22 +33,6 @@ pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 MATRIX = [[0.00184638, 0.64417243, 1433.27392], [-0.6441724, 0.00184638, 12184.7121], [0.0, 0.0, 1.0]]
 CONTEXT = SourceIdentity("xenium", "image alignment", "6.0.0")
 KEYPOINT_HEADER = "fixedX,fixedY,alignmentX,alignmentY\n"
-
-
-def test_image_metadata_survives_json_round_trip() -> None:
-    pitch: RecoveredPitch = {"source": "mask_transform", "pixel_size_um": 0.25}
-    records: dict[str, alignment.ImageRegistration] = {
-        "he_image": {
-            "coordinate_system": "global",
-            "units": "micrometres",
-            "source": "matrix",
-            "landmark_check": "passed",
-            "landmark_count": 4,
-            "median_residual_px": 0.125,
-        }
-    }
-    assert json.loads(json.dumps(alignment.image_metadata(pitch))) == pitch
-    assert json.loads(json.dumps(alignment.image_metadata(records))) == records
 
 
 def _csv(path: Path, rows: list[list[float]] | str) -> ArtifactFile:
@@ -133,9 +114,9 @@ class TestReadKeypointAlignment:
         points = _csv(tmp_path / "points.csv", KEYPOINT_HEADER + "10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n")
         transform, facts = read_global_transformation(AlignmentKeypoints(points), pixel_size=1, context=CONTEXT)
         assert facts == {
-            "coordinate_system": "global",
-            "units": "micrometres",
-            "source": "keypoints",
+            "frame": "global",
+            "units": "micrometer",
+            "transform_source": "keypoints",
             "fit_model": "similarity",
             "landmark_check": "not_applicable",
         }
@@ -209,9 +190,9 @@ class TestReadGlobalTransformation:
             )
 
         assert facts == {
-            "coordinate_system": "global",
-            "units": "micrometres",
-            "source": "matrix",
+            "frame": "global",
+            "units": "micrometer",
+            "transform_source": "matrix",
             "landmark_check": "passed",
             "landmark_count": 3,
             "median_residual_px": float(offset),
@@ -236,9 +217,9 @@ class TestReadGlobalTransformation:
         np.testing.assert_array_equal(transform.matrix, [[0, -0.5, 10], [0.5, 0, 5], [0, 0, 1]])
 
         assert facts == {
-            "coordinate_system": "global",
-            "units": "micrometres",
-            "source": "matrix",
+            "frame": "global",
+            "units": "micrometer",
+            "transform_source": "matrix",
             "landmark_check": "high_residual",
             "landmark_count": 4,
             "median_residual_px": 12.0,
@@ -246,16 +227,16 @@ class TestReadGlobalTransformation:
         }
 
     @pytest.mark.parametrize(
-        ("contents", "message"),
+        ("contents", "message", "count"),
         [
-            (None, None),
-            ("fixedX,alignmentX\n1,2\n", "missing columns"),
-            (KEYPOINT_HEADER + "0,0,0,0\n0,1,1e308,1\n1,0,1,0\n", "unrepresentable landmark residuals"),
+            (None, None, None),
+            ("fixedX,alignmentX\n1,2\n", "missing columns", None),
+            (KEYPOINT_HEADER + "0,0,0,0\n0,1,1e308,1\n1,0,1,0\n", "unrepresentable landmark residuals", 3),
         ],
         ids=["missing", "malformed", "overflow"],
     )
     def test_warns_when_optional_check_cannot_run(
-        self, tmp_path: Path, contents: str | None, message: str | None
+        self, tmp_path: Path, contents: str | None, message: str | None, count: int | None
     ) -> None:
         matrix = _csv(tmp_path / "alignment.csv", "2,0,0\n0,2,0\n0,0,1\n")
         points_path = tmp_path / "keypoints.csv"
@@ -269,7 +250,11 @@ class TestReadGlobalTransformation:
         if message is not None:
             assert any(message in str(warning.message) for warning in caught)
         assert facts["landmark_check"] == "unavailable"
-        assert "median_residual_px" not in facts
+        if count is None:
+            assert "landmark_count" not in facts
+        else:
+            assert facts["landmark_count"] == count
+        assert {"fit_model", "median_residual_px", "max_residual_px"}.isdisjoint(facts)
         np.testing.assert_array_equal(transform.matrix, np.diag([0.5, 0.5, 1.0]))
 
     def test_invalid_matrix_still_raises(self, tmp_path: Path) -> None:

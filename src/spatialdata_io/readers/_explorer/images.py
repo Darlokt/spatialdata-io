@@ -1,9 +1,10 @@
-"""Build lazy post-run images for Atera and Xenium.
+"""Build lazy post-run images and publish import metadata for Atera and Xenium.
 
 Explorer registrations use the full-resolution pixel grid, so read level
 zero of the first TIFF series. Preserve the native samples and attach the
 supplied transformations. Shared TIFF handling interprets the channel
-metadata and reads pixels on demand.
+metadata and reads pixels on demand. Publish registration with each
+image and any recovered native pitch once on the dataset.
 
 References
 ----------
@@ -13,10 +14,12 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, cast
 
 from spatialdata.models import Image2DModel
 
+from spatialdata_io.readers._explorer.alignment import image_registration
 from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -27,8 +30,11 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._explorer.alignment import AlignedImage, ImageRegistration
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _AXES = ("c", "y", "x")
@@ -65,3 +71,56 @@ def read_post_run_image(
         chunks=raster.image_chunks(),
         transformations=transformations,
     )
+
+
+def _image_metadata(value: ImageRegistration | RecoveredPitch) -> dict[str, JsonValue]:
+    """Publish a completed registration or recovered pitch as JSON."""
+    # Both TypedDicts contain only JSON scalars. Mutable dictionaries are
+    # invariant, so widen the records only at publication without copying.
+    return cast("dict[str, JsonValue]", value)
+
+
+def add_post_run_images(
+    images: dict[str, DataArray | DataTree],
+    sources: tuple[AlignedImage, ...],
+    *,
+    pixel_size: float | None,
+    raster: RasterOptions,
+    context: SourceIdentity,
+) -> dict[str, JsonValue]:
+    """Add selected stains to the reader's images and return their registration records.
+
+    Both the transform and the record use the native morphology grid,
+    independent of the selected output level.
+    """
+    elements: dict[str, JsonValue] = {}
+    for image in sources:
+        name = image.name
+        identity = replace(context, artifact=f"post-{context.reader.capitalize()} {image.kind.upper()} image")
+        transformations, facts = image_registration(
+            image.alignment, pixel_frame=f"{name}_pixels", pixel_size=pixel_size, context=identity
+        )
+        images[name] = read_post_run_image(
+            image.file, transformations=transformations, data_axes=None, raster=raster, context=identity
+        )
+        elements[name] = {"registration": _image_metadata(facts)}
+    return elements
+
+
+def publish_metadata(
+    metadata: dict[str, JsonValue],
+    *,
+    source: dict[str, JsonValue],
+    recovered: RecoveredPitch | None,
+    elements: dict[str, JsonValue],
+) -> None:
+    """Attach selected declarations, recovered calibration and element records to the import record."""
+    dataset: dict[str, JsonValue] = {}
+    if source:
+        dataset["source"] = source
+    if recovered is not None:
+        dataset["pixel_calibration"] = _image_metadata(recovered)
+    if dataset:
+        metadata["dataset"] = dataset
+    if elements:
+        metadata["elements"] = elements

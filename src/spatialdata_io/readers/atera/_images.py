@@ -40,8 +40,6 @@ import numpy as np
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
-from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
@@ -54,9 +52,8 @@ from spatialdata_io.readers.atera._layout import Volume
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._explorer.alignment import ImageRegistration
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._cells import Cells
     from spatialdata_io.readers.atera._layout import AteraLayout, Morphology
@@ -202,11 +199,11 @@ def read_morphology(
     return volume, recovered
 
 
-def build_images(
+def build_morphology(
     layout: AteraLayout,
     cells: Cells,
     raster: RasterOptions,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, JsonValue]]:
+) -> tuple[dict[str, DataArray | DataTree], RecoveredPitch | None]:
     """Resolve the native ROI pitch before registering any post-run stains."""
     images: dict[str, DataArray | DataTree] = {}
     pitches = []
@@ -225,28 +222,9 @@ def build_images(
 
     # Post-run alignment is expressed on the native grid even when the user
     # requests a coarser morphology level.
-    recovered = recover_pitch(
+    return images, recover_pitch(
         pitches,
         cells.recovered_spacing,
         context=SourceIdentity("atera", "pixel grid", layout.version),
         path=layout.root.path,
     )
-
-    pixel_size = recovered["pixel_size_um"] if recovered else layout.pixel_size
-    records: dict[str, ImageRegistration] = {}
-    for image in layout.aligned:
-        context = SourceIdentity("atera", f"post-Atera {image.kind.upper()} image", layout.version)
-        transformations, records[image.name] = image_registration(
-            image.alignment, pixel_frame=f"{image.name}_pixels", pixel_size=pixel_size, context=context
-        )
-        images[image.name] = read_post_run_image(
-            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
-        )
-
-    attrs: dict[str, JsonValue] = {}
-    if records:
-        attrs["image_registration"] = image_metadata(records)
-    if recovered:
-        attrs["pixel_calibration"] = image_metadata(recovered)
-
-    return images, attrs

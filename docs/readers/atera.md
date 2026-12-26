@@ -81,10 +81,15 @@ and `cell_id` to match transcripts or outlines. To restrict a region,
 | `table` | tables | Eager cell-by-feature expression and annotations |
 | `transcripts` | points | Lazy float32 XYZ molecules in ROI µm, including controls and unassigned molecules |
 
-`sdata.attrs["spatialdata_io"]` records the reader and package version.
-Its `format_version` comes from the manifest.
-A supplied single-token producer release becomes `atera_analysis_sw_version`.
 The source files must remain accessible while lazy data are in use.
+
+### Import metadata
+
+`sdata.attrs["spatialdata_io"]` records the reader, package version and manifest
+`format_version`. If the manifest supplies a single-token producer release,
+look under `dataset["source"]["analysis_sw_version"]`. A recovered XY pitch
+belongs to `dataset["pixel_calibration"]`. Each selected post-run image has
+its own `elements[image_key]["registration"]` record.
 
 ### AnnData tables
 
@@ -229,8 +234,9 @@ spacing or from the inverse XY gains of a validated mask transform.
 When both are available, they must agree within float32 rounding.
 Morphology and post-run alignment use the native OME pitch in preference
 to rounded mask gains. Masks retain their exact inverse gains. The reader
-warns and records `source` (`morphology_ome` or `mask_transform`) and
-`pixel_size_um` in `attrs["atera"]["pixel_calibration"]`. An invalid declared
+warns and records `calibration_source` (`morphology_ome` or `mask_transform`)
+and `pixel_size_um` in `sdata.attrs["spatialdata_io"]["dataset"]["pixel_calibration"]`.
+An invalid declared
 pitch or conflicting evidence still fails validation. A post-run matrix
 or keypoint fit needs the native pitch from the manifest or another
 selected product. Transcript coordinates already in µm need no pitch.
@@ -295,10 +301,13 @@ pixel frame. It also warns when automatic registration fits a similarity
 transform from landmarks because the matrix is absent. An explicit
 `he_alignment="similarity"` or `"affine"` requests a fit directly.
 
+Inspect each selected post-run image at
+`sdata.attrs["spatialdata_io"]["elements"][image_key]["registration"]`.
+The `transform_source` is `matrix`, `keypoints` or `unregistered`.
+Registered images use `frame="global"` and `units="micrometer"`. An unregistered
+image uses its own frame (`he_image_pixels` or `if_image_pixels`) and
+`units="pixel"`. Only a keypoint fit records `fit_model`.
 
-For each selected post-run image, `sdata.attrs["atera"]["image_registration"][image_key]`
-records the effective `source` (`matrix`, `keypoints` or `unregistered`),
-`coordinate_system`, `units` and, for fitted transforms, `fit_model`.
 The `landmark_check` field distinguishes `passed` and `high_residual` from
 `unavailable` (the check failed), `not_supplied` (matrix alone) and
 `not_applicable` (fitted or unregistered). A completed matrix check also stores

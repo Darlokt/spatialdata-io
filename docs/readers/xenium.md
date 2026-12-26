@@ -284,8 +284,9 @@ spacing or from the inverse XY gains of a validated mask transform.
 When both are available, they must agree within float32 rounding.
 Morphology and post-run alignment use the native OME pitch in preference
 to rounded mask gains. Masks retain their exact inverse gains. The reader
-warns and records `source` (`morphology_ome` or `mask_transform`) and
-`pixel_size_um` in `attrs["xenium"]["pixel_calibration"]`. An invalid declared
+warns and records `calibration_source` (`morphology_ome` or `mask_transform`)
+and `pixel_size_um` in `sdata.attrs["spatialdata_io"]["dataset"]["pixel_calibration"]`.
+An invalid declared
 pitch or conflicting evidence still fails validation. A post-run matrix
 or keypoint fit needs the native pitch from the manifest or another
 selected product. Transcript coordinates already in µm need no pitch.
@@ -356,7 +357,7 @@ Market files lack the required `protein_scaling_factor`. The reader divides
 once by this positive integer (10 in the public protein bundle), widening to
 float64 if needed. The divisor must be exactly representable in float64 and
 `protein_metric` must be `MEAN_PER_CELL_STAIN`. Inspect `scaling_factor` and
-`metric` in `attrs["xenium"]["protein"]`.
+`metric` in `sdata.attrs["spatialdata_io"]["elements"]["table"]["source"]["protein"]`.
 
 **Secondary analysis** requires `analysis=True`, a table and `analysis/` or
 `analysis.tar.gz`. See [AnnData tables](#anndata-tables) for the output keys.
@@ -470,7 +471,7 @@ choose the Explorer source explicitly. This ignores Parquet and CSV files.
 from spatialdata_io import xenium
 
 events = xenium("outs", elements=("transcripts",), transcripts_source="explorer")
-archive = events.attrs["xenium"]["transcripts"]
+archive = events.attrs["spatialdata_io"]["elements"]["transcripts"]["source"]
 ```
 
 ```bash
@@ -486,7 +487,7 @@ key and cannot be used for the assigned-event recount above. If you also
 request a table, the archive names must occur in the full matrix vocabulary.
 Table filters leave the events unchanged.
 
-The archive record contains `source`, `archive_version`, `dataset_uuid` when
+The archive record contains `encoding="explorer"`, `archive_version`, `dataset_uuid` when
 present, `coordinate_space`, `spatial_units` and `number_rnas`. The top-level
 format version still describes the experiment. Other archive fields are omitted.
 
@@ -511,7 +512,7 @@ sdata = xenium("outs")
 sdata["he_image"] = xenium_aligned_image(
     "Xenium_V1_he_image.ome.tif",
     "Xenium_V1_he_imagealignment.csv",
-    pixel_size=sdata.attrs["xenium"]["experiment"]["pixel_size"],
+    pixel_size=sdata.attrs["spatialdata_io"]["dataset"]["source"]["experiment"]["pixel_size"],
 )
 ```
 
@@ -536,10 +537,13 @@ pixel frame. It also warns when automatic registration fits a similarity
 transform from landmarks because the matrix is absent. An explicit
 `he_alignment="similarity"` or `"affine"` requests a fit directly.
 
+Inspect each selected post-run image at
+`sdata.attrs["spatialdata_io"]["elements"][image_key]["registration"]`.
+The `transform_source` is `matrix`, `keypoints` or `unregistered`.
+Registered images use `frame="global"` and `units="micrometer"`. An unregistered
+image uses its own frame (`he_image_pixels` or `if_image_pixels`) and
+`units="pixel"`. Only a keypoint fit records `fit_model`.
 
-For each selected post-run image, `sdata.attrs["xenium"]["image_registration"][image_key]`
-records the effective `source` (`matrix`, `keypoints` or `unregistered`),
-`coordinate_system`, `units` and, for fitted transforms, `fit_model`.
 The `landmark_check` field distinguishes `passed` and `high_residual` from
 `unavailable` (the check failed), `not_supplied` (matrix alone) and
 `not_applicable` (fitted or unregistered). A completed matrix check also stores
@@ -568,7 +572,7 @@ sdata["he_image"] = xenium_aligned_image(
     "Xenium_V1_he_image.ome.tif",
     keypoints_file="Xenium_V1_keypoints.csv",
     keypoint_model="affine",
-    pixel_size=sdata.attrs["xenium"]["experiment"]["pixel_size"],
+    pixel_size=sdata.attrs["spatialdata_io"]["dataset"]["source"]["experiment"]["pixel_size"],
 )
 ```
 
@@ -650,16 +654,25 @@ column, row, _ = np.linalg.solve(matrix, [x_um, y_um, 1.0])
 
 The result is a fractional pixel position. Check the image bounds before indexing the array as `[row, column]`.
 
-## Metadata
+## Import metadata
 
-`attrs["xenium"]` contains JSON-serializable metadata. The `experiment`
-entry retains selected run identifiers, software and format versions,
-calibration, panel information and summary measurements. Ranger contributes
-its version, run ID and original analysis UUID. Image paths, command lines,
-arbitrary producer fields and absolute path values are excluded. When
-available, `gene_panel` and `protein_panel` describe the panels,
-`metrics_summary` holds the run metrics, and `protein` records the scaling
-applied to the selected protein features.
+`sdata.attrs["spatialdata_io"]` records the reader, package version and,
+when known, the experiment `format_version`. Inspect the selected declarations
+under `dataset["source"]`.
+
+- `experiment` retains selected run identifiers, software and format versions,
+  calibration, panel information and summary measurements. Ranger contributes
+  its version, run ID and original analysis UUID. The reader excludes image
+  paths, command lines, arbitrary experiment fields and absolute path values.
+- `gene_panel` and `protein_panel` identify the panels when available.
+- `metrics_summary` holds the run metrics. Unrecognized metrics retain their
+  text and empty fields become `None`.
+
+A recovered XY pitch goes in `dataset["pixel_calibration"]`. Each selected
+post-run image has its own `elements[image_key]["registration"]` record.
+For protein scaling, inspect `elements["table"]["source"]["protein"]`.
+For Explorer events, inspect `elements["transcripts"]["source"]`.
+The reader omits empty sections.
 
 ## Performance and memory
 

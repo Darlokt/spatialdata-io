@@ -185,7 +185,7 @@ directly to it when the selection has additional metadata. See the
 The helper preserves unrelated attributes. Generic append leaves the host
 record untouched. Select publishable fields explicitly.
 Exclude commands, paths, credentials and checksums requiring full reads.
-Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#metadata).
+Document how unknown summary fields are handled. See [Xenium metadata](../../readers/xenium.md#import-metadata).
 
 Build [reader metadata](../readers.md#choose-where-metadata-belongs) from
 the validated inputs and calculations already used for the selected products.
