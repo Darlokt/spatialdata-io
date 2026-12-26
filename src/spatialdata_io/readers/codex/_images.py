@@ -51,6 +51,7 @@ References
 from __future__ import annotations
 
 import codecs
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -101,14 +102,22 @@ def read_montage_names(path: ArtifactFile) -> tuple[str, ...]:
     return names
 
 
-def _pixel_sizes(selection: TiffLevelSelection, override: str | None) -> tuple[float | None, ...]:
+def _pixel_sizes(selection: TiffLevelSelection, override: str | None, grid: dict[str, int]) -> tuple[float | None, ...]:
     """Read physical XY sizes only when the original spatial axes retain their meaning."""
     source = selection.storage.axes
     # An override moving Y or X changes the association of metadata to axes.
     if override is not None and any(source[override.lower().index(axis)].lower() != axis for axis in ("x", "y")):
         return None, None
     with reading(_IMAGE_CONTEXT, selection.metadata.path):
-        return ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
+        sizes = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
+        for axis, size in zip("xy", sizes, strict=True):
+            if size is not None and (not math.isfinite(1.0 / size) or not math.isfinite(size * grid[axis])):
+                message = (
+                    f"Expected a finite inverse and extent for OME PhysicalSize{axis.upper()}. "
+                    f"Found {size} µm over {grid[axis]} pixels."
+                )
+                raise ReaderFormatError(message)
+        return sizes
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,7 +259,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
         if not levels:
             first_shape = shape
 
-        declared = _pixel_sizes(level, data_axes)
+        declared = _pixel_sizes(level, data_axes, grid)
         if markers:
             with reading(_IMAGE_CONTEXT, path):
                 require_matching_pixel_sizes(

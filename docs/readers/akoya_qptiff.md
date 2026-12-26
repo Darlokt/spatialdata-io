@@ -273,8 +273,10 @@ retaining its numerical placement and inventory key.
 Use one top-left integer plane per mask. Equal extents without an affine
 assert that the two grids coincide. For a crop, rotation or resampling,
 supply a finite invertible XY affine from mask pixels to reference pixels.
-The reader composes it with the reference placement. On a calibrated grid,
-declared OME mask spacing must agree with the resulting XY scale.
+The reader composes it with the reference placement. The resulting
+transform must have a finite inverse and map the full mask to finite
+coordinates. On a calibrated grid, declared OME mask spacing must agree
+with the resulting XY scale.
 Ratios of image dimensions cannot establish an origin or orientation.
 In the example above, mask centre (5.5, 9.5) lands at reference coordinates
 (37, 13). With spacing 0.5 µm and stage origin (10000, 20000) µm this is

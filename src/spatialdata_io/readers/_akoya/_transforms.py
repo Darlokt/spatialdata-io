@@ -9,7 +9,8 @@ Otherwise each region keeps its own physical or pixel frame. A single
 uncalibrated scan uses ``image_pixels``.
 
 Explicit mask-to-image and CODEX image-to-table registrations require
-invertible XY affines with a finite float64 inverse.
+invertible XY affines with a finite float64 inverse and finite mapped
+grid boundaries.
 
 TIFF ResolutionUnit 3 uses centimetres for the corner and pixels per
 centimetre for resolution. The reader rejects conflicting measured grids.
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -58,6 +60,12 @@ class Placement:
 
 def has_finite_inverse(matrix: NDArray[np.floating]) -> bool:
     """Check the inverse used to map XY back into this image, including its translation."""
+    # A numerical inverse can be finite even for exactly proportional rows.
+    # Compare the products exactly, including at extreme axis scales.
+    a, b, c, d = (Fraction(float(value)) for value in matrix[:2, :2].flat)
+    if a * d == b * c:
+        return False
+
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         try:
             inverse = np.linalg.inv(matrix)
@@ -90,13 +98,25 @@ def validate_xy_affine(affine: Affine, *, option: str) -> None:
         raise ValueError(msg)
 
 
+def validate_grid_extent(matrix: NDArray[np.floating], shape: tuple[int, int], *, option: str) -> None:
+    """Check that the affine maps the full YX raster into finite XY coordinates."""
+    # Affine extrema occur at corners. The origin is the validated translation.
+    height, width = shape
+    corners = np.array([[width, 0], [0, height], [width, height]], dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        mapped = corners @ matrix[:2, :2].T + matrix[:2, 2]
+    if not np.isfinite(mapped).all():
+        message = f"{option} must produce a finite extent for raster shape YX {shape}."
+        raise ValueError(message)
+
+
 def scan_placements(
-    scans: Mapping[str, QpiScan], *, reader: str, independent_frame: str | None = None
+    scans: Mapping[str, QpiScan], *, reader: str, independent_frames: Mapping[str, str] | None = None
 ) -> dict[str, Placement]:
     """Resolve local or common-slide coordinates for selected primary scans.
 
-    A lone reference alongside unrelated products needs its own frame.
-    The caller supplies its base name and the grid determines the unit suffix.
+    The caller can supply independent frame names to separate scans from
+    other products. The grid determines the unit suffix.
     """
     slides = {scan.slide_id for scan in scans.values()}
     together = (
@@ -107,7 +127,9 @@ def scan_placements(
     )
     result: dict[str, Placement] = {}
     for region, scan in scans.items():
-        local = region if len(scans) > 1 else independent_frame
+        local = region if len(scans) > 1 else None
+        if independent_frames:
+            local = independent_frames[region]
         if scan.pixel_size_um is None:
             result[region] = Placement(scan.shape, f"{local or 'image'}_pixels", "pixel", Identity())
         else:

@@ -41,7 +41,7 @@ if TYPE_CHECKING:
         cell_table_file: str | None
         fullres_image_file: str | None
         experiment_file: str | None
-        pixel_size_um: float | None
+        table_pixel_size_um: float | None
         image_to_table: tuple[float, float, float, float, float, float] | None
         data_axes: str | None
         tiff_series: int | None
@@ -98,10 +98,10 @@ if TYPE_CHECKING:
     help="Require this signal. Default: either unambiguous variant.",
 )
 @click.option(
-    "--pixel-size-um",
+    "--table-pixel-size-um",
     default=None,
     type=float,
-    help="Micrometres per cell pixel. Default: uncalibrated unless experiment supplied.",
+    help="Micrometres per native table pixel. Default: experiment calibration when supplied, otherwise pixels.",
 )
 @click.option(
     "--image-to-table",
@@ -150,7 +150,7 @@ def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexO
         label_files=region_files(options["label_files"]),
         experiment_file=options["experiment_file"],
         compensation=options["compensation"],
-        pixel_size_um=options["pixel_size_um"],
+        table_pixel_size_um=options["table_pixel_size_um"],
         image_to_table=None if transform is None else xy_affine(transform),
         labels_to_image=region_affines(options["labels_to_image"]),
         table_target=options["table_target"],

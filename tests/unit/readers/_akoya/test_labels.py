@@ -50,6 +50,16 @@ class TestReadMask:
                 context=_CONTEXT,
             )
 
+    def test_composed_extent_uses_mask_dimensions(self, tmp_path: Path) -> None:
+        image = Placement((3, 4), "global", "micrometer", Scale([2.0, 1.0], axes=_XY))
+        path = tmp_path / "mask.tif"
+        tifffile.imwrite(path, np.zeros((4, 12), dtype=np.uint16))
+        mapping = Affine(np.diag([1e307, 1, 1]), _XY, _XY)
+        source = MaskSource.from_affine(require_file(path), mapping)
+        with pytest.raises(ValueError, match=r"labels_to_image.*extent") as caught:
+            read_mask(source, image, options=make_raster_options(), context=_CONTEXT)
+        assert any(str(path) in note for note in caught.value.__notes__)
+
     def test_measured_crop_and_ome_spacing(self, tmp_path: Path) -> None:
         image = Placement((10, 8), "global", "micrometer", Scale([0.5, 0.25], axes=_XY))
         path = tmp_path / "crop.ome.tif"

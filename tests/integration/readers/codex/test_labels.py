@@ -47,7 +47,7 @@ class TestLabelLinkage:
                 label_files={"flat": "instances.tif"},
                 labels_to_image={"flat": Affine(np.diag([2, 2, 1]), xy, xy)},
                 image_to_table=Affine(np.array([[1, 0, 10], [0, 1, 20], [0, 0, 1]]), xy, xy),
-                pixel_size_um=0.5,
+                table_pixel_size_um=0.5,
                 scale_factors=(2,),
             )
         assert not tasks
@@ -90,7 +90,7 @@ class TestLabelLinkage:
                 tmp_path,
                 elements=("fullres_image", "table", "cell_circles", "cell_labels"),
                 label_files={"flat": "mask.tif"},
-                pixel_size_um=0.5,
+                table_pixel_size_um=0.5,
             )
         assert not tasks
         output = tmp_path / "result.zarr"
@@ -200,7 +200,7 @@ def test_registered_target_switch(tmp_path: Path) -> None:
             regions=("reg001",),
             label_files={"flat": "mask.tif"},
             image_to_table=registration,
-            pixel_size_um=0.5,
+            table_pixel_size_um=0.5,
             table_target=target,
         )
         assert not result.images
@@ -215,6 +215,10 @@ def test_registered_target_switch(tmp_path: Path) -> None:
         assert products["table"] == {"key": "reg001_table", "source_region": "reg001"}
         table = stored.tables["reg001_table"]
         assert get_table_keys(table) == (link, "region", "cell_id")
+        if key == "cell_circles":
+            assert table.uns["spatialdata_io_mask_region"] == "cell_labels"
+        else:
+            assert "spatialdata_io_mask_region" not in table.uns
         assert table.uns["spatialdata_io_source_region"] == "001"
         assert table.obs["cell_id"].tolist() == [7, 2, 11]
         assert table.var_names.tolist() == ["cyc002_ch001", "cyc001_ch002"]

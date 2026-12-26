@@ -254,12 +254,12 @@ class TestCellTables:
         assert result.tables["table"].obs["cell_id"].tolist() == [9007199254740993, 2]
         assert result.shapes["cell_circles"].index.tolist() == [9007199254740993, 2]
 
-    @pytest.mark.parametrize("scale", [None, 0.5])
+    @pytest.mark.parametrize("scale", [None, 2.0])
     def test_real_akoya_qualified_header(self, tmp_path: Path, scale: float | None) -> None:
         # Original public Akoya sample, pinned to phenomenalist c35f531d0035ac6ea879bfe1b0340c6b5cc6b09e.
         # https://github.com/igordot/phenomenalist/blob/c35f531d0035ac6ea879bfe1b0340c6b5cc6b09e/inst/extdata/tonsil-akoya-2018-500.csv
         source = Path(__file__).parent / "data" / "akoya-tonsil-three-rows.csv"
-        result = codex(tmp_path, cell_table_file=source, pixel_size_um=scale)
+        result = codex(tmp_path, cell_table_file=source, table_pixel_size_um=scale)
         table = result.tables["table"]
         assert table.obs["cell_id"].tolist() == [72993, 19306, 77026]
         assert table.var_names.tolist()[:5] == [
@@ -292,7 +292,7 @@ class TestCellTables:
         if scale is None:
             assert "spatial" not in table.obsm
         else:
-            np.testing.assert_array_equal(table.obsm["spatial"], [[3223.5, 778], [1023.5, 377], [2698, 1958.5]])
+            np.testing.assert_array_equal(table.obsm["spatial"], [[12894, 3112], [4094, 1508], [10792, 7834]])
 
     def test_qualified_duplicate_short_names(self, tmp_path: Path) -> None:
         (tmp_path / "cells.csv").write_text(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -21,7 +22,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
 from tests._assertions import json_object, numeric_array
-from tests.integration._coordinates import before_and_after, check_grid, check_mapping
+from tests.integration._coordinates import before_and_after, check_grid, check_mapping, check_pixels
 from tests.integration._elements import check_all_products
 from tests.integration.readers.akoya_qptiff._fixtures import write_qptiff
 from tests.integration.readers.codex._fixtures import (
@@ -264,7 +265,7 @@ class TestCodexNativeLayouts:
         _, pixels = write_uploader_montage(tmp_path, "reg001", labels=names)
         write_processor_table(tmp_path, 1)
 
-        result = codex(tmp_path, pixel_size_um=0.4, scale_factors=())
+        result = codex(tmp_path, table_pixel_size_um=0.4, scale_factors=())
 
         image = result.images["reg001_fullres_image"]
         assert isinstance(image, DataArray)
@@ -278,7 +279,7 @@ class TestCodexNativeLayouts:
         assert list(cell_frames) == ["global"]
 
         registration = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
-        explicit = codex(tmp_path, pixel_size_um=0.4, image_to_table=registration, scale_factors=())
+        explicit = codex(tmp_path, table_pixel_size_um=0.4, image_to_table=registration, scale_factors=())
         for data in before_and_after(result, tmp_path / "montage.zarr"):
             check_grid(data.images["reg001_fullres_image"], "image_pixels", first=(0.5, 0.5), spacing=(1, 1))
         for data in before_and_after(explicit, tmp_path / "aligned.zarr"):
@@ -520,26 +521,68 @@ class TestCodexNativeLayouts:
         with pytest.raises(ValueError, match="one selected region with both a table and an image"):
             codex(image, image_to_table=affine)
         with pytest.raises(ValueError, match="experiment_file require a CODEX cell table"):
-            codex(image, pixel_size_um=0.5)
+            codex(image, table_pixel_size_um=0.5)
 
-    def test_cim_and_native_cell_table_require_explicit_registration(self, tmp_path: Path) -> None:
-        path = tmp_path / "reg001.qptiff"
-        write_cim(path)
+    @pytest.mark.parametrize(
+        ("frame", "image_xy", "mask_xy"),
+        [
+            ("image_um", (12501.25, 25000.75), (12502.75, 25002.25)),
+            ("global", (3.75, 2.625), (5.25, 4.875)),
+        ],
+    )
+    def test_cim_and_native_cell_table_require_explicit_registration(
+        self, tmp_path: Path, frame: str, image_xy: tuple[float, float], mask_xy: tuple[float, float]
+    ) -> None:
+        """Map mask centre (2.5, 1.5) via image (5.5, 4.5) to stage or calibrated table XY."""
+        write_cim(tmp_path / "reg001.qptiff", stage_position=(1.25, 2.5))
         write_processor_table(tmp_path, 1)
-        version = "2031.4.0-beta.2"
         experiment = tmp_path / "experiment.json"
-        experiment.write_text(json.dumps(experiment_metadata(version, 250)))
-        separate = codex(tmp_path, experiment_file=experiment)
-        for data in before_and_after(separate, tmp_path / "separate.zarr"):
-            assert json_object(data.attrs, "akoya")["experiment_version"] == version
-            assert json_object(data.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
-            assert "format_version" not in json_object(data.attrs, "spatialdata_io")
-            check_grid(data.images["reg001_fullres_image"], "image_um", first=(0.25, 0.25), spacing=(0.5, 0.5))
+        experiment.write_text(json.dumps(experiment_metadata("1.7.0.6", 250)))
+        tifffile.imwrite(tmp_path / "mask.tif", np.zeros((6, 8), dtype=np.uint16))
+        xy = ("x", "y")
+        image_to_table = Affine(np.array([[2, 0, 10], [0, 3, 6], [0, 0, 1]]), xy, xy)
+        labels_to_image = Affine(np.array([[0, -1, 7], [1, 0, 2], [0, 0, 1]]), xy, xy)
 
-        affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
-        aligned = codex(tmp_path, pixel_size_um=0.25, image_to_table=affine)
-        for data in before_and_after(aligned, tmp_path / "registered.zarr"):
-            check_grid(data.images["reg001_fullres_image"], "global", first=(0.25, 0.25), spacing=(0.5, 0.5))
+        result = codex(
+            tmp_path,
+            elements="all",
+            label_files={"reg001": "mask.tif"},
+            labels_to_image={"reg001": labels_to_image},
+            image_to_table=image_to_table if frame == "global" else None,
+            experiment_file=experiment,
+            scale_factors=(),
+        )
+        # Both grids must be independent of subsequent caller edits.
+        image_to_table.matrix[0, 2] = 100
+        labels_to_image.matrix[1, 2] = 200
+
+        for data in before_and_after(result, tmp_path / "cells.zarr"):
+            assert json_object(data.attrs, "akoya")["experiment_version"] == "1.7.0.6"
+            region = json_object(data.attrs, "akoya", "regions", "reg001")
+            assert region["description_version"] == "5"
+            assert region["stage_position_um"] == [12500, 25000]
+            assert region["pixel_size_um"] == [0.5, 0.5]
+            assert "format_version" not in json_object(data.attrs, "spatialdata_io")
+
+            image = data.images["reg001_fullres_image"]
+            mask = data.labels["reg001_cell_labels"]
+            assert isinstance(image, DataArray)
+            assert isinstance(mask, DataArray)
+            check_pixels(image, frame, [[2, 1]], [image_xy])
+            check_pixels(mask, frame, [[2, 1]], [mask_xy])
+
+    def test_only_independent_scans_warn_about_missing_spacing(self, tmp_path: Path) -> None:
+        write_cim(tmp_path / "reg001.qptiff", resolution_unit="INCH")
+        write_processor_table(tmp_path, 1)
+        with pytest.warns(UserWarning, match="missing measured QPTIFF spacing"):
+            separate = codex(tmp_path, table_pixel_size_um=0.25)
+        assert set(separate.coordinate_systems) == {"image_pixels", "global"}
+
+        xy = ("x", "y")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*missing measured QPTIFF spacing")
+            aligned = codex(tmp_path, table_pixel_size_um=0.25, image_to_table=Affine(np.eye(3), xy, xy))
+        check_grid(aligned.images["reg001_fullres_image"], "global", first=(0.125, 0.125), spacing=(0.25, 0.25))
 
     def test_selected_native_table_verifies_declared_region(self, tmp_path: Path) -> None:
         write_processor_markers(tmp_path, "reg001")
@@ -551,7 +594,7 @@ class TestCodexNativeLayouts:
     def test_native_table_only_calibration_keeps_regional_origins(self, tmp_path: Path) -> None:
         for region in (2, 1):
             write_processor_table(tmp_path, region)
-        result = codex(tmp_path, pixel_size_um=0.4, regions=("reg002", "reg001"))
+        result = codex(tmp_path, table_pixel_size_um=0.4, regions=("reg002", "reg001"))
         assert list(result.tables) == ["reg002_table", "reg001_table"]
         assert list(result.shapes) == ["reg002_cell_circles", "reg001_cell_circles"]
         assert not result.images
@@ -565,6 +608,29 @@ class TestCodexNativeLayouts:
                 table = data.tables[f"{region}_table"]
                 assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == frame
                 np.testing.assert_allclose(numeric_array(table.obsm["spatial"]), expected)
+
+
+@pytest.mark.parametrize("unit", ["um", "pixels"])
+def test_independent_scan_and_table_frames_cannot_collide(tmp_path: Path, unit: str) -> None:
+    for number, stem in enumerate(("Slide", "Slide_table"), 1):
+        folder = tmp_path / "stitched" / f"reg{number:03}"
+        folder.mkdir(parents=True)
+        write_cim(folder / f"{stem}.qptiff", slide_id=stem, resolution_unit="CENTIMETER" if unit == "um" else "INCH")
+        write_processor_table(tmp_path, number)
+
+    if unit == "um":
+        result = codex(tmp_path, table_pixel_size_um=0.5)
+    else:
+        with pytest.warns(UserWarning, match="missing measured QPTIFF spacing"):
+            result = codex(tmp_path)
+
+    for data in before_and_after(result, tmp_path / "separate.zarr"):
+        assert len(data.coordinate_systems) == 4
+        for number, stem in enumerate(("Slide", "Slide_table"), 1):
+            image = data.images[f"scan_{number:03}_fullres_image"]
+            circles = data.shapes[f"reg{number:03}_cell_circles"]
+            assert set(get_transformation(image, get_all=True)) == {f"{stem}_image_{unit}"}
+            assert set(get_transformation(circles, get_all=True)) == {f"{stem}_table_{unit}"}
 
 
 def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:

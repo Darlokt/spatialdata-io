@@ -29,8 +29,8 @@ import numpy as np
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._akoya._transforms import Placement, validate_xy_affine
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._akoya._transforms import Placement, validate_grid_extent, validate_xy_affine
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -78,42 +78,34 @@ def read_mask(
     with reading(context, raster.path):
         pixels = normalize_yx_plane(raster)
 
-    orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
-    if pixels.dtype.kind not in "iu" or orientations - {1}:
-        message = (
-            f"Expected a top-left oriented integer instance mask. "
-            f"Found dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, source.path)
-        raise failure
-
-    if source.to_image is None and pixels.shape != grid.shape:
-        message = (
-            f"Expected equal extents on a caller-associated grid, or an explicit labels_to_image registration. "
-            f"Found mask shape {pixels.shape} for image YX {grid.shape}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, source.path)
-        raise failure
-
-    composed = grid.transform
-    if source.to_image is not None:
-        with np.errstate(over="ignore", invalid="ignore"):
-            matrix = grid.transform.to_affine_matrix(_XY, _XY) @ np.array(source.to_image)
-        composed = Affine(matrix, input_axes=_XY, output_axes=_XY)
-        validate_xy_affine(composed, option="composed mask registration")
-
-    with reading(context, metadata.path):
-        declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY)
-    if grid.unit == "micrometer":
-        linear = composed.to_affine_matrix(_XY, _XY)[:2, :2]
-        with reading(context, source.path):
-            require_matching_pixel_sizes(
-                declared,
-                np.hypot(linear[0], linear[1]).tolist(),
-                axes="xy",
+        orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
+        if pixels.dtype.kind not in "iu" or orientations - {1}:
+            message = (
+                f"Expected a top-left oriented integer instance mask. "
+                f"Found dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}."
             )
+            raise ReaderFormatError(message)
+
+        if source.to_image is None:
+            if pixels.shape != grid.shape:
+                message = (
+                    f"Expected equal extents on a caller-associated grid, or an explicit labels_to_image registration. "
+                    f"Found mask shape {pixels.shape} for image YX {grid.shape}."
+                )
+                raise ReaderFormatError(message)
+            composed = grid.transform
+        else:
+            with np.errstate(over="ignore", invalid="ignore"):
+                matrix = grid.transform.to_affine_matrix(_XY, _XY) @ np.array(source.to_image)
+            composed = Affine(matrix, input_axes=_XY, output_axes=_XY)
+            validate_xy_affine(composed, option="composed mask registration")
+            height, width = pixels.shape
+            validate_grid_extent(matrix, (int(height), int(width)), option="labels_to_image")
+
+        declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY)
+        if grid.unit == "micrometer" and any(declared):
+            linear = composed.to_affine_matrix(_XY, _XY)[:2, :2]
+            require_matching_pixel_sizes(declared, np.hypot(linear[0], linear[1]).tolist(), axes="xy")
 
     scale_factors = options.label_scale_factors(pixels, element=f"mask {source.path.name!r}")
     labels = Labels2DModel.parse(

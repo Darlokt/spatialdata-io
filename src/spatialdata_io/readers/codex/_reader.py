@@ -36,7 +36,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._akoya._labels import read_mask
-from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
+from spatialdata_io.readers._akoya._transforms import validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
@@ -48,7 +48,8 @@ from spatialdata_io.readers.codex._inventory import is_region_selector
 from spatialdata_io.readers.codex._layout import CellRegion, Element, ScanReference, discover_layout
 from spatialdata_io.readers.codex._tables import read_population
 from spatialdata_io.readers.codex._transforms import (
-    image_placement,
+    independent_placements,
+    registered_placement,
     resolve_calibration,
     table_frame,
     validate_calibration,
@@ -76,7 +77,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     label_files: Mapping[str, str | Path] | None = None,
     experiment_file: str | Path | None = None,
     compensation: Literal["compensated", "uncompensated"] | None = None,
-    pixel_size_um: float | None = None,
+    table_pixel_size_um: float | None = None,
     image_to_table: Affine | None = None,
     labels_to_image: Mapping[str, Affine] | None = None,
     table_target: Literal["cell_circles", "cell_labels"] = "cell_circles",
@@ -127,8 +128,10 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         Require this signal suffix in each selected table region. Both are
         eligible by default. Omit when using ``cell_table_file``. An equivalent
         CSV takes precedence over FCS in the same directory.
-    pixel_size_um
-        Positive micrometres per table pixel. Must agree with any experiment.
+    table_pixel_size_um
+        Micrometres per native table pixel. Must be positive, have a finite
+        inverse and agree exactly with any selected experiment. Without
+        either source, cell positions remain in region pixels.
     image_to_table
         XY affine from reference pixels to native cell pixels for one region.
         Registration leaves the selected table target unchanged.
@@ -172,7 +175,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Warns
     -----
     UserWarning
-        If QPTIFF scans lack measured spacing or shared slide placement.
+        If unregistered QPTIFF scans lack measured spacing or shared slide placement.
         Unsupported annotation names are sanitized.
 
     Notes
@@ -211,7 +214,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     selection = select_elements(elements, get_args(Element))
     # Default discovery already resolves images and cells independently per region.
     products = None if selection == "all" else selection
-    validate_calibration(pixel_size_um, image_to_table)
+    validate_calibration(table_pixel_size_um, image_to_table)
     axes = validate_data_axes(data_axes)
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     raster = make_raster_options(scale_factors, chunks)
@@ -220,7 +223,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
 
     need_cells = (
         compensation is not None
-        or pixel_size_um is not None
+        or table_pixel_size_um is not None
         or cell_table_file is not None
         or experiment_file is not None
     )
@@ -287,7 +290,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         msg = "image_to_table requires one selected region."
         raise ValueError(msg)
 
-    calibration = resolve_calibration(pixel_size_um, layout.experiment)
+    calibration = resolve_calibration(table_pixel_size_um, layout.experiment)
     return _assemble(
         layout,
         calibration=calibration,
@@ -389,7 +392,7 @@ def _check_dependencies(
         msg = "image_to_table requires one selected region with both a table and an image reference."
         raise ValueError(msg)
     if need_cells and not cells:
-        msg = "Cell options including pixel_size_um and experiment_file require a CODEX cell table."
+        msg = "Cell options including table_pixel_size_um and experiment_file require a CODEX cell table."
         raise ValueError(msg)
     if need_raster and not images:
         msg = "TIFF and nondefault raster options require an image or labels."
@@ -409,16 +412,8 @@ def _assemble(
     frame. Masks inherit their reference placement, even when the image is
     omitted. Only the native mask dtype is needed to validate table IDs.
     """
-    scans = {
-        entry.name: entry.raster.reference.image
-        for entry in layout.regions
-        if entry.raster and isinstance(entry.raster.reference, ScanReference)
-    }
     multiple = len(layout.regions) > 1
-    independent_frame = None
-    if len(scans) == 1 and (multiple or isinstance(layout.regions[0], CellRegion)):
-        independent_frame = f"{next(iter(scans))}_image" if multiple else "image"
-    placements = scan_placements(scans, reader="codex", independent_frame=independent_frame)
+    placements = independent_placements(layout.regions) if registration is None else {}
 
     tables: dict[str, AnnData] = {}
     shapes: dict[str, GeoDataFrame] = {}
@@ -428,7 +423,6 @@ def _assemble(
 
     for entry in layout.regions:
         name = entry.name
-        prefix = f"{name}_" if multiple else ""
         frame = table_frame(name, multiple=multiple, calibrated=calibration is not None)
         products: dict[str, JsonValue] = {}
         info: dict[str, JsonValue] = {"products": products}
@@ -437,16 +431,11 @@ def _assemble(
         mask_dtype = None
         ref = entry.raster
         if ref:
-            placement = image_placement(
-                ref.image,
-                placements.get(name),
-                prefix=prefix,
-                has_cells=isinstance(entry, CellRegion),
-                frame=frame,
-                registration=registration,
-                calibration=calibration,
+            placement = (
+                placements[name]
+                if registration is None
+                else registered_placement(ref.image.shape, frame, registration, calibration)
             )
-
             info.update(_image_metadata(ref))
             if ref.image_key:
                 images[ref.image_key] = read_image(ref.image, placement, options)

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 class TestValidateCalibration:
     """Reject invalid public assumptions before I/O."""
 
-    @pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf"), 10**309, -(10**309)])
+    @pytest.mark.parametrize("value", [0.0, 5e-324, -1.0, float("nan"), float("inf"), 10**309, -(10**309)])
     def test_invalid_scale(self, value: float) -> None:
         with pytest.raises(ValueError, match="positive finite"):
             validate_calibration(value, None)
@@ -31,9 +31,10 @@ class TestValidateCalibration:
         with pytest.raises(TypeError, match="positive finite"):
             validate_calibration(cast("float", value), None)
 
-    def test_valid(self) -> None:
-        validate_calibration(None, None)
-        validate_calibration(0.5, Affine(np.eye(3), input_axes=("x", "y"), output_axes=("x", "y")))
+    def test_singular_registration(self) -> None:
+        mapping = Affine(np.diag([0, 1, 1]), input_axes=("x", "y"), output_axes=("x", "y"))
+        with pytest.raises(ValueError, match="image_to_table must be invertible"):
+            validate_calibration(None, mapping)
 
     def test_wrong_transform_type(self) -> None:
         with pytest.raises(TypeError, match="Affine"):
@@ -117,9 +118,10 @@ class TestReadExperiment:
         with pytest.raises(ReaderFormatError):
             read_experiment(ArtifactFile(path))
 
-    def test_resolution_must_stay_positive_in_micrometres(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("resolution", [5e-324, 5e-321])
+    def test_micrometre_scale_and_inverse_must_be_finite(self, tmp_path: Path, resolution: float) -> None:
         path = tmp_path / "experiment.json"
-        path.write_text(json.dumps(experiment_metadata(resolution_nm=5e-324)))
+        path.write_text(json.dumps(experiment_metadata(resolution_nm=resolution)))
 
         with pytest.raises(ReaderFormatError, match="representable positive micrometre scale") as caught:
             read_experiment(ArtifactFile(path))

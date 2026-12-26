@@ -297,7 +297,7 @@ sdata = codex(
     regions=("reg001",),
     label_files={"reg001": "reg001_mask.tif"},
     compensation="compensated",
-    pixel_size_um=0.5,
+    table_pixel_size_um=0.5,
     image_to_table=Affine(np.eye(3), input_axes=xy, output_axes=xy),
     table_target="cell_labels",
     scale_factors=(),
@@ -329,19 +329,30 @@ to check membership.
 
 ### Calibration and registration
 
-Native cell coordinates use XY order in `table_pixels`. Set `pixel_size_um`
-or supply an `experiment_file` with `xyResolution` in nm per pixel,
-`zPitch`, `tileWidth` and `tileHeight`. Both calibrations must agree
-exactly after division by 1000. Calibrated positions are float64 micrometres
-with their frame and calibration recorded in the table position metadata.
+Cell centres use the region-wide `x` and `y` fields in XY order. The
+reader keeps these values in `obs` and uses them directly for circles.
+Tile coordinates `x_tile` and `y_tile` remain separate annotations.
+Without calibration, the cell frame is `table_pixels`.
 
-The reader warns when a QPTIFF scan lacks measured spacing or when incomplete
-slide identity or stage positions prevent shared placement of related scans.
+Set `table_pixel_size_um` to the number of micrometres per native table
+pixel or select an Akoya `experiment_file` declaring `xyResolution` in
+nm per pixel, `zPitch`, `tileWidth` and `tileHeight`. If you supply both,
+the scale must equal `xyResolution / 1000` exactly. The scale must be
+positive and both it and its inverse must be finite. Calibrated tables
+store float64 XY micrometres in `obsm["spatial"]` and record the frame
+and calibration in the position metadata.
+
+For unregistered QPTIFF scans, the reader warns if measured spacing is
+missing or incomplete slide identity or stage positions prevent shared
+placement. With `image_to_table`, the registration determines placement
+and the scan keeps its original sampling and stage metadata.
 
 A single calibrated cell population uses `global`. Unregistered images use
 `image_pixels`, or `image_um` with verified spacing. A lone calibrated image
-uses `global`. Independent acquisitions have region-qualified frames.
-QPTIFF scans share a slide frame only with matching slide identity, physical
+uses `global`. With multiple regions, independent image and cell frames
+include the region and product, for example `Slide_image_um` and
+`Slide_table_um` or `reg001_image_pixels` and `reg001_table_pixels`.
+QPTIFF scans share `global` only with matching slide identity, physical
 spacing information and stage positions.
 
 For homogeneous XY column vectors, let S scale native cell pixels to
@@ -351,6 +362,9 @@ Registered placements are S × A for the image and S × A × B for labels.
 Without A, labels inherit the independent image placement composed with B.
 Omitting B asserts an identical grid with equal extents. Montage reduction
 and matching dimensions alone cannot establish cell registration.
+Each registration must be invertible with a finite inverse. The final
+transform must map the entire raster to finite coordinates. The same
+limits apply to OME pixel sizes on the native grid.
 
 ## Format-specific behavior
 
@@ -418,7 +432,7 @@ rows in XY order. Repeat `--label-files REGION FILE` and
 python -m spatialdata_io codex -i run -o cells.zarr \
     --elements table --elements cell_labels --regions reg001 \
     --label-files reg001 reg001_mask.tif --compensation compensated \
-    --pixel-size-um 0.5 --image-to-table 1 0 0 0 1 0 \
+    --table-pixel-size-um 0.5 --image-to-table 1 0 0 0 1 0 \
     --table-target cell_labels --scale-factors none
 ```
 

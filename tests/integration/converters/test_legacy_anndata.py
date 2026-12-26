@@ -605,7 +605,7 @@ class TestDirectReaderTableUse:
             source = curio(tmp_path)
         else:
             write_csv(tmp_path / "cells.csv")
-            source = codex(tmp_path, pixel_size_um=0.5 if reader == "calibrated_codex" else None)
+            source = codex(tmp_path, table_pixel_size_um=0.5 if reader == "calibrated_codex" else None)
         borrowed = source.tables["table"]
         original = borrowed.copy()
         assert borrowed is source.tables["table"]

@@ -23,6 +23,17 @@ def test_invalid_xy_registration() -> None:
         validate_xy_affine(Affine(np.diag([1e-310, 1.0, 1.0]), xy, xy), option="registration")
 
 
+def test_invertibility_of_xy_linear_part() -> None:
+    xy = ("x", "y")
+    # Proportional rows can still yield a finite numerical inverse.
+    singular = Affine(np.array([[5, 7, 0], [45, 63, 0], [0, 0, 1]]), xy, xy)
+    with pytest.raises(ValueError, match="invertible"):
+        validate_xy_affine(singular, option="registration")
+
+    # The determinant underflows in float64, but both axes have finite inverses.
+    validate_xy_affine(Affine(np.diag([1e-200, 1e-180, 1]), xy, xy), option="registration")
+
+
 def test_rational_rounding_tolerances() -> None:
     assert matching_stage_positions((0.0, 2.0), (0.001, 2.0))
     assert not matching_stage_positions((0.0, 2.0), (0.0011, 2.0))

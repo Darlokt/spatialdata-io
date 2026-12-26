@@ -111,7 +111,17 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   or `akoya-qptiff`. CODEX requires a Processor association and accepts
   explicitly selected Fusion references alongside cells. Pair a scan with
   a table using `fullres_image_file` and `cell_table_file`. Registration
-  remains explicit. [QPTIFF references](docs/readers/codex.md#qptiff-references)
+  remains explicit. The table calibration option is now `table_pixel_size_um`
+  in Python and `--table-pixel-size-um` in the CLI, replacing `pixel_size_um`
+  and `--pixel-size-um`. Registered scans no longer warn about missing native
+  spacing. Independent scans in multi-region imports use `<region>_image_um`
+  or `<region>_image_pixels` to keep their frames distinct from cell tables.
+  Cell positions, OME grid extents and inverse scales must be finite.
+  [Calibration and registration](docs/readers/codex.md#calibration-and-registration) ·
+  [QPTIFF references](docs/readers/codex.md#qptiff-references)
+
+- CODEX and Akoya QPTIFF reject singular registrations and transformations
+  that overflow at the edges of an image or mask.
 
 - **Akoya QPTIFF (breaking).** The scan reader is now `akoya_qptiff()`
   and the command is `akoya-qptiff`. These replace `phenocycler()` and
