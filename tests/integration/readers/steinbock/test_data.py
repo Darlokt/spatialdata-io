@@ -17,7 +17,7 @@ from scipy import sparse
 from scipy.ndimage import center_of_mass
 
 from spatialdata_io import steinbock
-from tests._assertions import numeric_array
+from tests._assertions import json_object, numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -65,11 +65,17 @@ def _audit_measurements(project: Path) -> None:
         np.testing.assert_array_equal(getattr(table.X, attr), getattr(expected, attr))
     channels = [f"{c}_{n}" for c, n in zip(reference.var["channel"], reference.var["name"], strict=True)]
     np.testing.assert_allclose(table.obsm["spatial"][0], [469.0833333333333, 0.9166666666666667])
+    elements = json_object(result.attrs, "spatialdata_io", "elements")
+
     missing = extra = displaced = 0
     for name, indices in reference.obs.groupby("Image", observed=True).indices.items():
         filename = str(name)
         rows = np.asarray(indices, dtype=np.intp)
         stem = Path(filename).stem
+        assert elements[f"fullres_image_{stem}"] == elements[f"cell_labels_{stem}"] == {"acquisition_id": filename}
+        assert table.obs["region"].iloc[rows].eq(f"cell_labels_{stem}").all()
+        assert table.obs["spatial_frame"].iloc[rows].eq(f"um_{stem}").all()
+
         image = result.images[f"fullres_image_{stem}"]
         assert image.shape == (40, 600, 600)
         assert image.dtype == np.dtype("float32")

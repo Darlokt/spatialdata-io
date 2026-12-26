@@ -99,6 +99,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `format_version` together. This replaces the three flat provenance keys.
   Appending to an existing store preserves its attributes.
 
+- [Steinbock](docs/readers/steinbock.md#import-metadata) replaces
+  `attrs["steinbock"]` with `attrs["spatialdata_io"]`. Images and masks now
+  reference a shared acquisition by original TIFF basename. Calibration
+  sources are `images_csv`, `h5ad` and `image_ome`. Segmentation pairing and
+  the selected source names move to `elements["table"]`.
+
 - [Atera](docs/readers/atera.md#import-metadata) and
   [Xenium](docs/readers/xenium.md#import-metadata) replace the `atera`,
   `atera_analysis_sw_version` and `xenium` root attributes with records under

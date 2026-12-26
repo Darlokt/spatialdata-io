@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -37,7 +37,6 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.steinbock._layout import ImageLayout, ImageSource, MaskLayout
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -76,33 +75,27 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
     records = read_image_metadata(metadata, {a.name for a in layout.acquisitions}) if metadata is not None else {}
     result = {}
     for acquisition in layout.acquisitions:
-        if isinstance(acquisition, MaskSource):
-            data, tiff = _read_raster(acquisition.file, target_axes=_LABEL_AXES, context=_MASK_CONTEXT)
-        else:
-            data, tiff = _read_raster(acquisition.file, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
-
+        data, tiff = _read_raster(acquisition)
         grid = Grid(acquisition, (int(data.shape[-2]), int(data.shape[-1])), len(layout.acquisitions) > 1)
-        if metadata is not None and acquisition.name in records:
+        if row := records.get(acquisition.name):
             with reading(IMAGE_METADATA_CONTEXT, metadata):
-                grid.add_metadata(records[acquisition.name], source="images.csv")
+                grid.add_metadata(row, source="images.csv")
 
         if not isinstance(acquisition, MaskSource):
             result[acquisition.name] = Rasters(grid, _image(acquisition, data, tiff, grid), None)
             continue
 
-        if data.dtype.kind not in {"i", "u"}:
-            message = f"Expected integer mask pixels. Found dtype {data.dtype}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _MASK_CONTEXT, acquisition.file)
-            raise failure
         with reading(_MASK_CONTEXT, tiff.path):
+            if data.dtype.kind not in {"i", "u"}:
+                message = f"Expected integer mask pixels. Found dtype {data.dtype}."
+                raise ReaderFormatError(message)
             x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
             grid.add_sizes((x, y), source="mask OME")
 
         paired = acquisition.image
         image = None
         if paired is not None:
-            pixels, info = _read_raster(paired.file, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
+            pixels, info = _read_raster(paired)
             image = _image(paired, pixels, info, grid)
         result[acquisition.name] = Rasters(grid, image, data)
     return result
@@ -110,23 +103,19 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
 
 def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
     """Check the image against its acquisition grid and distinguish marker names from fallback IDs."""
-    if data.shape[-2:] != grid.shape:
-        message = f"Expected mask YX {grid.shape} of {grid.acquisition.name}. Found image YX {data.shape[-2:]}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, source.file)
-        raise failure
-
     with reading(_IMAGE_CONTEXT, tiff.path):
+        if isinstance(grid.acquisition, MaskSource) and data.shape[-2:] != grid.shape:
+            message = f"Expected mask YX {grid.shape} of {grid.acquisition.name}. Found image YX {data.shape[-2:]}."
+            raise ReaderFormatError(message)
+
         channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False)
-    if channels is None or tiff.ome is None:
-        message = "Expected a Steinbock OME-TIFF export. Found no OME metadata."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, source.file)
-        raise failure
+        if channels is None or tiff.ome is None:
+            message = "Expected a Steinbock OME-TIFF export. Found no OME metadata."
+            raise ReaderFormatError(message)
 
-    with reading(_IMAGE_CONTEXT, tiff.path):
         x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
         grid.add_sizes((x, y), source="image OME")
+
     # The shared helper falls back to unique IDs if any name is missing or repeated.
     named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
     return Image(source, data, channels, named)
@@ -174,24 +163,27 @@ def build_rasters(
     return images, labels
 
 
-def _read_raster(
-    path: ArtifactFile, *, target_axes: tuple[str, ...], context: SourceIdentity
-) -> tuple[Array, TiffMetadata]:
-    """Return the lazy full-resolution pixels of the only series in the target axes, and the metadata."""
-    with reading(context, path):
-        metadata = inspect_tiff(path)
+def _read_raster(source: ImageSource | MaskSource) -> tuple[Array, TiffMetadata]:
+    """Read the only series lazily, preserving image channels and the native YX grid."""
+    if isinstance(source, MaskSource):
+        target_axes, context = _LABEL_AXES, _MASK_CONTEXT
+    else:
+        target_axes, context = _IMAGE_AXES, _IMAGE_CONTEXT
+
+    with reading(context, source.file):
+        metadata = inspect_tiff(source.file)
     with reading(context, metadata.path):
         raster = read_tiff(select_level(metadata, None, 0), identity=context)
-    try:
-        array = normalize_raster_axes(
-            raster.data,
-            tuple(axis.lower() for axis in raster.axes),
-            target_axes=target_axes,
-            add_missing=("c",) if "c" in target_axes else (),
-        )
-    except ValueError as error:
-        message = f"Expected scientific 2D axes {target_axes}, with only singleton extra dimensions. Found {error!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure from error
+        try:
+            array = normalize_raster_axes(
+                raster.data,
+                tuple(axis.lower() for axis in raster.axes),
+                target_axes=target_axes,
+                add_missing=("c",) if "c" in target_axes else (),
+            )
+        except ValueError as error:
+            message = (
+                f"Expected scientific 2D axes {target_axes}, with only singleton extra dimensions. Found {error!s}."
+            )
+            raise ReaderFormatError(message) from error
     return array, metadata

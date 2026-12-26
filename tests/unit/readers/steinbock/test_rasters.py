@@ -14,9 +14,7 @@ from xarray import DataArray, DataTree
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 from spatialdata_io import steinbock
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.steinbock._rasters import _read_raster
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
 
 if TYPE_CHECKING:
@@ -24,37 +22,37 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-_CONTEXT = SourceIdentity("steinbock", "OME image")
-
 
 class TestReadRaster:
     """Require declared scientific axes and one full-resolution TIFF series."""
 
     def test_malformed_tiff_context(self, tmp_path: Path) -> None:
-        path = tmp_path / "broken.tiff"
+        path, _ = _pair(tmp_path)
         path.write_bytes(b"not TIFF")
 
         with pytest.raises(ValueError, match=r"TIFF") as caught:
-            _read_raster(ArtifactFile(path), target_axes=("c", "y", "x"), context=_CONTEXT)
+            steinbock(tmp_path, elements=["fullres_image"])
 
         assert any("steinbock" in note and str(path) in note for note in caught.value.__notes__)
 
     def test_multiple_series_rejected(self, tmp_path: Path) -> None:
-        path = tmp_path / "multiple.tiff"
-        with tifffile.TiffWriter(path) as writer:
+        path, _ = _pair(tmp_path)
+        with tifffile.TiffWriter(path, ome=False) as writer:
             writer.write(np.zeros((8, 10), dtype=np.uint16))
             writer.write(np.ones((6, 7), dtype=np.uint16))
 
         with pytest.raises(ReaderFormatError, match=r"2 TIFF series"):
-            _read_raster(ArtifactFile(path), target_axes=("c", "y", "x"), context=_CONTEXT)
+            steinbock(tmp_path, elements=["fullres_image"])
 
     @pytest.mark.parametrize("axes", ["QYX", "ZYX"])
     def test_nonspatial_stack_axes_rejected(self, tmp_path: Path, axes: str) -> None:
-        path = tmp_path / "stack.tiff"
-        tifffile.imwrite(path, np.zeros((2, 8, 10), dtype=np.uint16), photometric="minisblack", metadata={"axes": axes})
+        path, _ = _pair(tmp_path)
+        tifffile.imwrite(
+            path, np.zeros((2, 8, 10), dtype=np.uint16), photometric="minisblack", metadata={"axes": axes}, ome=False
+        )
 
         with pytest.raises(ReaderFormatError, match=r"length 2"):
-            _read_raster(ArtifactFile(path), target_axes=("c", "y", "x"), context=_CONTEXT)
+            steinbock(tmp_path, elements=["fullres_image"])
 
 
 def _pair(root: Path) -> tuple[Path, Path]:
@@ -152,12 +150,17 @@ def test_ome_units_and_partial_consistency(tmp_path: Path) -> None:
     tifffile.imwrite(image, data, metadata={"PhysicalSizeX": 500, "PhysicalSizeXUnit": "nm", "PhysicalSizeY": 2.5})
     tifffile.imwrite(mask, data, ome=True, metadata={"PhysicalSizeX": 0.5})
     result = steinbock(tmp_path, elements=["fullres_image", "cell_labels"])
-    entry = json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")
-    assert entry["spacing_xy_um"] == [0.5, 2.5]
-    assert entry["frame"] == "global"
+    entry = json_object(result.attrs, "spatialdata_io", "acquisitions", "a.tiff")
+    assert entry == {
+        "frame": "global",
+        "units": "micrometer",
+        "calibration_source": "image_ome",
+        "spacing_xy_um": [0.5, 2.5],
+    }
+
     tifffile.imwrite(image, data, metadata={"PhysicalSizeY": 2.5})
     result = steinbock(tmp_path, elements=["fullres_image", "cell_labels"])
-    assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["units"] == "pixel"
+    assert json_object(result.attrs, "spatialdata_io", "acquisitions", "a.tiff")["units"] == "pixel"
     tifffile.imwrite(mask, data, ome=True, metadata={"PhysicalSizeY": 2.6, "PhysicalSizeX": 0.5})
     with pytest.raises(ReaderFormatError, match=r"image OME and mask OME"):
         steinbock(tmp_path, elements=["fullres_image", "cell_labels"])

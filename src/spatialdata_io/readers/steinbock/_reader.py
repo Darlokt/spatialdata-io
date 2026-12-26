@@ -3,7 +3,8 @@
 Each acquisition has a local origin. Metadata from the optional H5AD can
 supply missing calibration, so the final transforms depend on the selected
 exports. Only after resolving these grids can the table and lazy rasters
-share a physical frame.
+share a physical frame. The original TIFF basename identifies the acquisition
+across product selections and matches the H5AD observation owner.
 
 References
 ----------
@@ -31,6 +32,9 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.steinbock._layout import Element, ImageLayout
     from spatialdata_io.readers.steinbock._rasters import Rasters
+
+
+_CALIBRATION_SOURCES = {"images.csv": "images_csv", "H5AD": "h5ad", "image OME": "image_ome"}
 
 
 def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared raster choices.
@@ -85,8 +89,10 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
         acquisitions append ``_<sanitized stem>`` to each raster key. The eager
         ``table`` keeps H5AD order, CSR expression, ``Image`` and links via
         categorical ``region`` and unsigned ``cell_id``. Each mask must have
-        at least one observation. Acquisition names,
-        frames, calibration and pairing are recorded in ``attrs["steinbock"]``.
+        at least one observation. In ``attrs["spatialdata_io"]``, each raster's
+        ``elements`` record points to its ``acquisitions`` entry by original TIFF
+        basename. A pooled table keeps its per-row links and frames. Its
+        ``elements["table"]`` record describes the segmentation pairing.
 
     Raises
     ------
@@ -128,6 +134,13 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     >>> cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
     >>> cells_per_mask.sort_index().to_dict()
     {'cell_labels_a': 2, 'cell_labels_b': 2}
+
+    Look up the mask's XY spacing in micrometres per pixel.
+
+    >>> metadata = sdata.attrs["spatialdata_io"]
+    >>> acquisition = metadata["elements"]["cell_labels_a"]["acquisition_id"]
+    >>> metadata["acquisitions"][acquisition]["spacing_xy_um"]
+    [0.5, 2.5]
     """
     selected = validate_selection(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)
@@ -143,45 +156,60 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     images, labels = build_rasters(rasters, options)
     tables = {"table": link_table(table, path_h5ad)} if path_h5ad is not None and table is not None else {}
     result = SpatialData(images=images, labels=labels, tables=tables)
-    set_reader_provenance(result.attrs, reader="steinbock")
-    result.attrs["steinbock"] = _attributes(layout, rasters, explicit=table_file is not None)
+    metadata = set_reader_provenance(result.attrs, reader="steinbock")
+    _publish_metadata(metadata, layout, rasters, explicit=table_file is not None)
     return result
 
 
-def _attributes(
-    layout: ImageLayout | MaskLayout, rasters: Mapping[str, Rasters], *, explicit: bool
-) -> dict[str, JsonValue]:
-    """Record each acquisition's frame and spacing and how the table was paired with its masks."""
+def _publish_metadata(
+    metadata: dict[str, JsonValue],
+    layout: ImageLayout | MaskLayout,
+    rasters: Mapping[str, Rasters],
+    *,
+    explicit: bool,
+) -> None:
+    """Link emitted products to final grids by the same literal filenames as H5AD rows."""
     acquisitions: dict[str, JsonValue] = {}
+    elements: dict[str, JsonValue] = {}
+    missing = []
     for name, item in rasters.items():
         grid = item.grid
-        key = grid.acquisition.key
-        entry: dict[str, JsonValue] = {"image": name, "frame": grid.frame, "units": "pixel"}
-        if item.image is not None:
-            entry["fullres_image"] = item.image.source.key
-        if item.labels is not None:
-            entry["cell_labels"] = key
-        if grid.calibration is not None:
-            entry.update(
-                units="micrometer",
-                calibration_source=grid.calibration.source,
-            )
-            entry["spacing_xy_um"] = list(grid.calibration.spacing)
-        acquisitions[key] = entry
+        frame = grid.frame
+        calibration = grid.calibration
+        if calibration is None:
+            acquisitions[name] = {"frame": frame, "units": "pixel"}
+            missing.append(frame)
+        else:
+            acquisitions[name] = {
+                "frame": frame,
+                "units": "micrometer",
+                "calibration_source": _CALIBRATION_SOURCES[calibration.source],
+                "spacing_xy_um": list(calibration.spacing),
+            }
 
-    missing = [item.grid.frame for item in rasters.values() if item.grid.calibration is None]
+        if item.image is not None:
+            elements[item.image.source.key] = {"acquisition_id": name}
+        if item.labels is not None:
+            elements[grid.acquisition.key] = {"acquisition_id": name}
+
     if missing:
         warn_user(
             f"steinbock: {len(missing)} acquisition(s) lack complete XY calibration. "
-            f"Keeping their pixel frames, starting with {missing[0]}. See attrs['steinbock']['acquisitions']."
+            f"Keeping their pixel frames, starting with {missing[0]}. See attrs['spatialdata_io']['acquisitions']."
         )
 
-    attrs: dict[str, JsonValue] = {"acquisitions": acquisitions}
     if isinstance(layout, MaskLayout) and layout.table is not None:
-        attrs["table"] = {
-            "mask_directory": layout.mask_name,
-            "table_file": layout.table.name if explicit else "cells.h5ad",
+        table: dict[str, JsonValue] = {
+            "source": {
+                "mask_directory": layout.mask_name,
+                "table_file": layout.table.name if explicit else "cells.h5ad",
+            },
             "pairing": "explicit" if explicit else "default",
             "pixel_membership_checked": False,
         }
-    return attrs
+        if len(acquisitions) == 1:
+            table["acquisition_id"] = next(iter(acquisitions))
+        elements["table"] = table
+
+    metadata["acquisitions"] = acquisitions
+    metadata["elements"] = elements

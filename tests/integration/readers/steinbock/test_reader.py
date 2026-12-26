@@ -77,8 +77,11 @@ def test_full_project(tmp_path: Path) -> None:
     assert table.obs["cell_id"].dtype == np.dtype("uint16")
     assert table.obs["region"].tolist() == ["cell_labels_b", "cell_labels_a"] * 2
     assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame_key"] == "spatial_frame"
-    assert json_object(result.attrs, "steinbock", "table")["pairing"] == "default"
-    assert json_object(result.attrs, "spatialdata_io")["reader"] == "steinbock"
+    metadata = json_object(result.attrs, "spatialdata_io")
+    assert set(metadata) == {"reader", "package_version", "acquisitions", "elements"}
+    assert metadata["reader"] == "steinbock"
+    assert "steinbock" not in result.attrs
+    assert json_object(metadata, "elements", "table")["pairing"] == "default"
     for index, name in enumerate(("a", "b")):
         image = result.images[f"fullres_image_{name}"]
         labels = result.labels[f"cell_labels_{name}"]
@@ -127,10 +130,11 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         assert table.obs["region"].tolist() == ["cell_labels_b", "cell_labels_a"] * 2
         np.testing.assert_array_equal(table.obs["cell_id"], [7, 7, 1, 1])
         np.testing.assert_array_equal(table.obsm["spatial"], [[3.5, 6], [1.75, 5], [8, 13.5], [4, 11.25]])
-        attrs = json_object(reopened.attrs, "steinbock")
-        assert attrs["table"] == {
-            "mask_directory": "masks_deepcell",
-            "table_file": "cells.h5ad",
+        metadata = json_object(reopened.attrs, "spatialdata_io")
+        elements = json_object(metadata, "elements")
+        assert set(elements) == {*reopened.labels, "table"}
+        assert elements["table"] == {
+            "source": {"mask_directory": "masks_deepcell", "table_file": "cells.h5ad"},
             "pairing": "explicit",
             "pixel_membership_checked": False,
         }
@@ -140,9 +144,13 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         for name, spacing in [("a", [0.5, 2.5]), ("b", [1.0, 3.0])]:
             key = f"cell_labels_{name}"
             np.testing.assert_array_equal(reopened.labels[key].data.compute(), expected)
-            acquisition = json_object(attrs, "acquisitions", key)
-            assert acquisition["calibration_source"] == "images.csv"
-            np.testing.assert_array_equal(acquisition["spacing_xy_um"], spacing)
+            assert elements[key] == {"acquisition_id": f"{name}.tiff"}
+            assert json_object(metadata, "acquisitions", f"{name}.tiff") == {
+                "calibration_source": "images_csv",
+                "spacing_xy_um": spacing,
+                "frame": f"um_{name}",
+                "units": "micrometer",
+            }
             transform = get_transformation(reopened.labels[key], to_coordinate_system=f"um_{name}")
             assert not isinstance(transform, dict)
             np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([*spacing, 1]))
@@ -185,6 +193,13 @@ def test_complete_conversion(tmp_path: Path, runner: CliRunner) -> None:
     result = runner.invoke(cli, ["steinbock", "-i", str(root), "-o", str(output)])
     assert result.exit_code == 0, (result.output, result.exception)
     restored = read_zarr(output)
+    example: dict[str, object] = {"sdata": restored}
+    run_guide("readers/steinbock.md", example, heading="Import metadata")
+    assert example["acquisition_id"] == "a.tiff"
+    elements = json_object(restored.attrs, "spatialdata_io", "elements")
+    assert elements["fullres_image"] == elements["cell_labels"] == {"acquisition_id": "a.tiff"}
+    assert json_object(elements, "table")["acquisition_id"] == "a.tiff"
+
     np.testing.assert_array_equal(restored.images["fullres_image"].data.compute(), np.arange(192).reshape(2, 8, 12))
     assert restored.images["fullres_image"].c.to_numpy().tolist() == ["Y89_CD_3", "Nd_CD4"]
     assert restored.labels["cell_labels"].data[1, 2].compute() == 7
@@ -210,12 +225,13 @@ def test_selected_dependencies_and_calibration(tmp_path: Path) -> None:
     image.write_bytes(b"broken")
     table = steinbock(root, elements=("table", "cell_labels"))
     assert not table.images
-    assert json_object(table.attrs, "steinbock", "acquisitions", "cell_labels")["calibration_source"] == "H5AD"
+    assert json_object(table.attrs, "spatialdata_io", "acquisitions", "a.tiff")["calibration_source"] == "h5ad"
     (root / "cells.h5ad").write_bytes(b"broken")
     with pytest.warns(UserWarning, match="steinbock.*XY calibration.*pixels_a"):
         masks = steinbock(root, elements=["cell_labels"])
     assert not masks.images
     assert not masks.tables
+    assert json_object(masks.attrs, "spatialdata_io", "elements") == {"cell_labels": {"acquisition_id": "a.tiff"}}
     frames = get_transformation(masks.labels["cell_labels"], get_all=True)
     assert isinstance(frames, dict)
     assert set(frames) == {"pixels_a"}
@@ -242,6 +258,10 @@ def test_renamed_sources_and_mixed_calibration(tmp_path: Path) -> None:
     assert "spatial_frame" not in a.obs
     assert set(a.obsm) == {"spatial_pixels"}
     for data in before_and_after(result, tmp_path / "mixed.zarr"):
+        metadata = json_object(data.attrs, "spatialdata_io")
+        assert json_object(metadata, "acquisitions", "a_pixels.tiff") == {"frame": "pixels_a_pixels", "units": "pixel"}
+        for key in ("fullres_image_a_b", "cell_labels_a_b"):
+            assert json_object(metadata, "elements", key)["acquisition_id"] == "a b.tiff"
         for raster in (data.images["fullres_image_a_b"], data.labels["cell_labels_a_b"]):
             assert set(get_transformation(raster, get_all=True)) == {"um_a_b"}
             check_grid(raster, "um_a_b", first=(0.25, 1.25), spacing=(0.5, 2.5))
@@ -509,9 +529,12 @@ def test_staged_table_path_and_logical_names(tmp_path: Path) -> None:
     with pytest.raises(ReaderFormatError):
         steinbock(root, elements=["table"], mask_directory="masks", table_file="cells.h5ad")
     result = steinbock(root, elements=["table"], mask_directory="masks", table_file="cells.h5ad", path_policy="relaxed")
-    assert json_object(result.attrs, "steinbock", "table")["table_file"] == "cells.h5ad"
+    assert json_object(result.attrs, "spatialdata_io", "elements", "table", "source")["table_file"] == "cells.h5ad"
     absolute = steinbock(root, elements=["table"], mask_directory=root / "masks", table_file=external)
-    assert json_object(absolute.attrs, "steinbock", "table")["table_file"] == "measurements.h5ad"
+    assert (
+        json_object(absolute.attrs, "spatialdata_io", "elements", "table", "source")["table_file"]
+        == "measurements.h5ad"
+    )
     assert str(tmp_path) not in str(absolute.attrs)
     assert absolute.tables["table"].obs_names.equals(result.tables["table"].obs_names)
 
@@ -532,7 +555,7 @@ def test_centroid_free_ome_validation(tmp_path: Path) -> None:
         steinbock(root)
     result = steinbock(root, elements=["table"])
     assert "spatialdata_io_positions" not in result.tables["table"].uns
-    assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["units"] == "pixel"
+    assert json_object(result.attrs, "spatialdata_io", "acquisitions", "a.tiff")["units"] == "pixel"
 
 
 def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
@@ -547,8 +570,8 @@ def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
         metadata={"axes": "CYX", "PhysicalSizeX": 0.50000000000001, "PhysicalSizeY": 2.5},
     )
     result = steinbock(root)
-    attrs = json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")
-    assert attrs["calibration_source"] == "H5AD"
+    attrs = json_object(result.attrs, "spatialdata_io", "acquisitions", "a.tiff")
+    assert attrs["calibration_source"] == "h5ad"
     assert attrs["spacing_xy_um"] == [0.5, 2.5]
     tifffile.imwrite(image, data, photometric="minisblack", metadata={"axes": "CYX", "PhysicalSizeX": 0.51})
     with pytest.raises(ReaderFormatError, match=r"H5AD and image OME"):
@@ -556,14 +579,22 @@ def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
 
 
 def test_all_available_products(tmp_path: Path) -> None:
-    root = tmp_path / "input"
-    root.mkdir()
-    write_project(root)
+    root = write_project(tmp_path / "input")
     expected = steinbock(root, elements=("table", "cell_labels", "fullres_image"))
     stored = check_all_products("steinbock", root, tmp_path / "available.zarr", expected)
+
+    images = steinbock(root, elements=["fullres_image"])
+    metadata = json_object(images.attrs, "spatialdata_io")
+    image_records = json_object(metadata, "elements")
+    assert set(image_records) == set(images.images)
+
     for result in (expected, stored):
+        assert json_object(result.attrs, "spatialdata_io", "acquisitions") == metadata["acquisitions"]
+        elements = json_object(result.attrs, "spatialdata_io", "elements")
         for name, first, pitch in (("a", (0.25, 1.25), (0.5, 2.5)), ("b", (0.5, 1.5), (1, 3))):
-            for raster in (result.images[f"fullres_image_{name}"], result.labels[f"cell_labels_{name}"]):
+            image_key = f"fullres_image_{name}"
+            assert elements[image_key] == image_records[image_key] == elements[f"cell_labels_{name}"]
+            for raster in (result.images[image_key], result.labels[f"cell_labels_{name}"]):
                 check_grid(raster, f"um_{name}", first=first, spacing=pitch)
 
 
@@ -574,10 +605,17 @@ def test_all_complete_families(tmp_path: Path) -> None:
     assert not result.images
     assert len(result.labels) == 2
     assert result.tables
-    (tmp_path / "masks").rename(tmp_path / "hidden_masks")
+
+    (tmp_path / "masks").rename(tmp_path / "alternate")
     with pytest.raises(FileNotFoundError) as caught:
         steinbock(tmp_path, elements="all")
     assert caught.value.filename == str(tmp_path / "masks")
+    with pytest.raises(ValueError, match="both mask_directory and table_file"):
+        steinbock(tmp_path, elements="all", mask_directory="alternate")
+
+    (tmp_path / "cells.h5ad").unlink()
+    masks = steinbock(tmp_path, elements="all", mask_directory="alternate")
+    assert set(json_object(masks.attrs, "spatialdata_io", "elements")) == {"cell_labels_a", "cell_labels_b"}
 
 
 def test_docstring_steinbock(tmp_path: Path, run_docstring: RunDocstring) -> None:

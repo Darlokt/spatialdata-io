@@ -60,7 +60,7 @@ def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, Ima
 class Calibration:
     """Complete XY spacing in micrometres per pixel and its origin."""
 
-    source: str
+    source: Literal["images.csv", "H5AD", "image OME"]
     spacing: tuple[float, float]
 
 

@@ -68,13 +68,35 @@ in a multi-acquisition project the labels key is `cell_labels_Patient1_001`.
 Invalid stem characters are sanitized with a warning. A collision ignoring
 case after sanitization fails. Source filenames in the table stay literal.
 
-`sdata.attrs["steinbock"]["acquisitions"]` maps the emitted labels key
-(or image key for images alone) to the original TIFF basename, emitted keys,
-frame and units. A calibrated entry includes `calibration_source` and
-`spacing_xy_um`. The optional `table` entry records the logical mask directory
-and H5AD basenames, `pairing` (`default` or `explicit`) and
-`pixel_membership_checked=False`. Reader and package version are recorded
-separately. No reliable project format version marker is available.
+### Import metadata
+
+Use the emitted raster key to find its acquisition. The acquisition ID is
+the original TIFF basename, including `.tiff`. It matches `obs["Image"]`
+even when a raster key uses a sanitized stem. Instrument acquisition numbers
+can repeat across samples.
+
+```python
+metadata = sdata.attrs["spatialdata_io"]
+mask = next(iter(sdata.labels))
+acquisition_id = metadata["elements"][mask]["acquisition_id"]
+grid = metadata["acquisitions"][acquisition_id]
+print(grid["frame"], grid["units"])
+```
+
+The import record contains `reader` and `package_version`. Steinbock exports
+have no reliable project format version marker.
+
+- Each image and its mask point to the same acquisition. Its ID stays fixed
+  when you select just one of the two products.
+- Each acquisition records its `frame` and `units` (`micrometer` or `pixel`).
+  Calibrated grids also record `spacing_xy_um` in X, Y order and
+  `calibration_source` (`images_csv`, `h5ad` or `image_ome`).
+- When present, `metadata["elements"]["table"]` records `pairing` (`default`
+  or `explicit`) and `pixel_membership_checked=False`. Its `source` holds
+  the logical basenames `mask_directory` and `table_file`. A table covering
+  one acquisition also has an `acquisition_id`. For a pooled table, follow
+  each row's `region` to its mask and use the [row frames](#coordinates-and-transformations)
+  to interpret its coordinates.
 
 ### AnnData tables
 

@@ -50,6 +50,11 @@ def test_exact_pairs_and_order(tmp_path: Path) -> None:
 
 
 def test_discovery_errors(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="both mask_directory and table_file"):
+        steinbock(tmp_path / "absent", elements="all", table_file="cells.h5ad")
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        steinbock(tmp_path, elements="all")
+
     with pytest.raises(FileNotFoundError) as caught:
         steinbock(tmp_path)
     assert caught.value.filename == str(tmp_path / "ome")
@@ -92,7 +97,7 @@ def test_staged_ancestor_and_absolute_directory(tmp_path: Path) -> None:
             steinbock(root, elements=["cell_labels"], mask_directory=directory)
         result = steinbock(root, elements=["cell_labels"], mask_directory=directory, path_policy="relaxed")
         np.testing.assert_array_equal(result.labels["cell_labels"].data.compute(), values)
-        assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["image"] == "a.tiff"
+        assert json_object(result.attrs, "spatialdata_io", "elements", "cell_labels")["acquisition_id"] == "a.tiff"
     with pytest.raises(ReaderFormatError):
         steinbock(root, elements=["cell_labels"], mask_directory="../files/masks", path_policy="relaxed")
 

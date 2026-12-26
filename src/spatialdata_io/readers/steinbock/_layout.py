@@ -36,6 +36,7 @@ Element = Literal["fullres_image", "cell_labels", "table"]
 _LAYOUT = SourceIdentity("steinbock", "project")
 _IMAGES = SourceIdentity("steinbock", "OME images")
 _MASKS = SourceIdentity("steinbock", "masks")
+_PAIRING_ERROR = "For a linked table, specify both mask_directory and table_file or omit both."
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,8 +88,9 @@ def validate_selection(
     A custom segmentation and its measurements must be supplied together.
     Matching filenames alone cannot establish that they describe the same cells.
     """
-    selection = select_elements(elements, get_args(Element))
-    selected = frozenset[Element](get_args(Element)) if selection is None else selection
+    products = get_args(Element)
+    selection = select_elements(elements, products)
+    selected = frozenset[Element](products) if selection is None else selection
     for name, value in (("mask_directory", mask_directory), ("table_file", table_file)):
         if value is not None and not isinstance(value, str | Path):
             message = f"{name} must be a string or Path."
@@ -99,13 +101,11 @@ def validate_selection(
 
     if selected == "all":
         if table_file is not None and mask_directory is None:
-            message = "For a linked table, specify both mask_directory and table_file or omit both."
-            raise ValueError(message)
+            raise ValueError(_PAIRING_ERROR)
         return selected
     if "table" in selected:
         if (mask_directory is None) != (table_file is None):
-            message = "For a linked table, specify both mask_directory and table_file or omit both."
-            raise ValueError(message)
+            raise ValueError(_PAIRING_ERROR)
         return selected.union(("cell_labels",))
     if table_file is not None or (mask_directory is not None and "cell_labels" not in selected):
         message = "table_file requires table and mask_directory requires cell_labels."
@@ -120,12 +120,12 @@ def _files(
     context, suffix, default = (
         (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
     )
-    if override is None:
-        with reading(context):
+    with reading(context):
+        if override is None:
             folder = root.directory(default)
-    else:
-        with reading(context):
+        else:
             root, folder = root.caller_directory(override)
+
     files = {
         entry.name.removesuffix(suffix) + ".tiff": root.file(entry)
         for entry in list_directory(folder)
@@ -151,8 +151,7 @@ def _available(
         products.add("cell_labels")
     if table_file is not None or "cells.h5ad" in names:
         if mask_directory is not None and table_file is None:
-            message = "For a linked table, specify both mask_directory and table_file or omit both."
-            raise ValueError(message)
+            raise ValueError(_PAIRING_ERROR)
         products.update(("table", "cell_labels"))
     if not products:
         message = "Expected images or masks. Found no available elements."
