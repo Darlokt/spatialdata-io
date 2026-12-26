@@ -103,11 +103,18 @@ class MarkerPanel:
 def canonical_markers(names: Sequence[str]) -> tuple[str, ...]:
     """Suffix every occurrence of a repeated marker exactly as MCQuant does."""
     counts = Counter(names)
+    if len(counts) == len(names):
+        return tuple(names)
+
     occurrences: Counter[str] = Counter()
     features: list[str] = []
     for name in names:
         occurrences[name] += 1
         features.append(f"{name}_{occurrences[name]}" if counts[name] > 1 else name)
+
+    if len(set(features)) != len(features):
+        message = "Expected unique MCQuant feature IDs. Found generated collisions after suffixing repeated markers."
+        raise ReaderFormatError(message)
     return tuple(features)
 
 
@@ -196,28 +203,30 @@ def normalize_markers(frame: pd.DataFrame, *, panel_format: PanelFormat = "marke
         message = "Expected nonempty marker names. Found empty or NUL-containing marker names."
         raise ReaderFormatError(message)
 
-    if panel_format != "markers":
+    # Marker names become public channel labels. Internal slashes occur in names such as Na/K ATPase.
+    if names.str.match(r"\s*(?:/|[A-Za-z]:[\\/]|\\\\|[A-Za-z][A-Za-z0-9+.-]*://)").any():
+        message = "Expected a marker_name label. Found an absolute path or URL."
+        raise ReaderFormatError(message)
+
+    if panel_format == "markers":
+        features = canonical_markers(names.tolist())
+    else:
         channels = _numbers(frame, "channel_number")
         cycles = _numbers(frame, "cycle_number")
-        if panel_format != "nf_core_backsub" and (
-            channels[0] != 1 or any(b - a not in {0, 1} for values in (channels, cycles) for a, b in pairwise(values))
+        # Removing planes can leave gaps, including at the beginning, but cannot reverse their order.
+        reduced = panel_format == "nf_core_backsub"
+        if (not reduced and channels[0] != 1) or any(
+            b < a or (not reduced and b > a + 1) for values in (channels, cycles) for a, b in pairwise(values)
         ):
             message = (
-                "Expected channels starting at one and consecutive channels and cycles. "
-                "Found out-of-order nf-core markers."
+                "Found out-of-order nf-core markers. Expected nondecreasing channels and cycles. "
+                "Original panels must start at channel one and have no gaps."
             )
             raise ReaderFormatError(message)
-        if not names.is_unique or len(set(zip(cycles, channels, strict=True))) != len(frame):
+        features = tuple(names)
+        if len(set(features)) != len(frame) or len(set(zip(cycles, channels, strict=True))) != len(frame):
             message = "Expected unique markers and plane identities. Found duplicate nf-core marker or cycle/channel."
             raise ReaderFormatError(message)
-
-    features = canonical_markers(names.tolist())
-    if len(set(features)) != len(features):
-        message = (
-            f"Expected unique IDs after suffixing repeated marker names. "
-            f"Found MCQuant feature IDs {list(features)!r} with generated collisions."
-        )
-        raise ReaderFormatError(message)
 
     # Preserve the source text of channel numbers and annotations through linkage.
     frame.index = pd.Index(features, dtype=STRING_DTYPE)

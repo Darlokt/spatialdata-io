@@ -11,6 +11,7 @@ from scipy import sparse
 from spatialdata.models import get_table_keys
 
 from spatialdata_io import mcmicro
+from tests._assertions import json_object
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -29,6 +30,13 @@ def test_nfcore_wsi(require_test_dataset: Callable[[str], Path]) -> None:
     assert get_table_keys(table) == ("mccellpose_cell_labels", "region", "CellID")
     names = ["DNA 1", "Na/K ATPase", "CD3", "CD45RO"]
     assert table.var_names.tolist() == names
+    metadata = json_object(result.attrs, "spatialdata_io")
+    assert metadata["dataset"] == {"dataset_id": "TEST1", "source": {"pipeline": "nf_core"}}
+    assert "format_version" not in metadata
+    assert json_object(metadata, "elements", "registered_image")["channels"] == [
+        {"name": name, "source_name": name, "marker": name, "source": {"cycle_number": "1", "channel_number": str(i)}}
+        for i, name in enumerate(names, start=1)
+    ]
     image = tifffile.imread(root / "registration/ashlar/TEST1.ome.tif")
     labels = tifffile.imread(root / "segmentation/mccellpose/TEST1_mask.ome.tif")
     np.testing.assert_array_equal(result.images["registered_image"].c, names)

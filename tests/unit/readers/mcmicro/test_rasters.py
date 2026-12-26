@@ -111,6 +111,15 @@ class TestReadImage:
         with pytest.raises(ReaderFormatError, match="2 channels for 3 markers"):
             _image(path, ("A", "B", "C"))
 
+    def test_backsub_cannot_add_planes_without_a_panel(self, tmp_path: Path) -> None:
+        original = _write(tmp_path / "registered.tif", np.ones((2, 4, 5), dtype=np.uint8), "CYX")
+        corrected = _write(tmp_path / "backsub.tif", np.ones((3, 4, 5), dtype=np.uint8), "CYX")
+        parent = inspect_image(original, name="image", frame="global", panel=None)
+        with pytest.raises(ReaderFormatError, match="3 corrected channels") as error:
+            inspect_image(corrected, name="image", frame="global", panel=None, parent=parent, backsub="nf_core")
+        assert str(original) in str(error.value)
+        assert any(str(corrected) in note for note in error.value.__notes__)
+
     def test_pyramid_cannot_exceed_extent(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "image.tif", np.ones((1, 4, 5), dtype=np.uint8), "CYX")
         with pytest.raises(ValueError, match="exceed the spatial extent"):

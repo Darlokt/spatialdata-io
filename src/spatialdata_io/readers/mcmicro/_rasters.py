@@ -182,6 +182,12 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
         with reading(_CALIBRATION_CONTEXT, path):
             source = Raster(source.level, _derived(source, parent, backsub=backsub))
     with reading(_IMAGE_CONTEXT, path):
+        if parent and backsub and source.channels > parent.channels:
+            message = (
+                f"Expected at most {parent.channels} channels from {parent.level.path}. "
+                f"Found {source.channels} corrected channels."
+            )
+            raise ReaderFormatError(message)
         if parent and not backsub and source.channels != parent.channels:
             message = f"Expected all {parent.channels} parent channels. Found {source.channels} core channels."
             raise ReaderFormatError(message)

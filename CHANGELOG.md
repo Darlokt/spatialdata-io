@@ -293,7 +293,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Backsub results. The registered image is now `registered_image`. Instance
   labels use method and product keys, and `table` includes measured targets.
   Sample-only segmentation directories are no longer supported.
-  [MCMICRO guide](docs/readers/mcmicro.md)
+  [Import metadata](docs/readers/mcmicro.md#import-metadata) moves from
+  `attrs["mcmicro"]` to `attrs["spatialdata_io"]`. Dataset and workflow
+  details live in `dataset`. Image channels and mask records share `elements`,
+  replacing `regions`. Grid roles replace scalar `source` and `parent` values,
+  and core IDs use decimal strings. Marker names reject absolute paths and URLs.
+  Corrected images reject extra planes and nf-core panels reject reversed
+  channel or cycle order even when the original panel is omitted.
 - **MACSima.** The default returns `fullres_image`. Select `nuclei_image`
   alone or alongside it with `elements`. Use `layout` and `regions` for
   independent regions and `cycles` for measurements. Each image now has

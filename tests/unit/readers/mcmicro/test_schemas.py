@@ -280,6 +280,28 @@ def test_original_channel_identifiers(channels: list[str], match: str) -> None:
         normalize_markers(frame, panel_format="nf_core")
 
 
+def test_reduced_panel_keeps_gaps_and_repeated_channel_numbers_across_cycles() -> None:
+    frame = _markers(marker_name=list("ABC"), channel_number=["2", "2", "5"], cycle_number=["1", "3", "3"])
+    panel = normalize_markers(frame, panel_format="nf_core_backsub")
+    assert panel.var["channel_number"].tolist() == ["2", "2", "5"]
+    assert panel.var["cycle_number"].tolist() == ["1", "3", "3"]
+
+
+@pytest.mark.parametrize(
+    ("markers", "channels", "cycles", "match"),
+    [
+        ("AA", ["2", "4"], ["1", "1"], "duplicate"),
+        ("AB", ["2", "2"], ["1", "1"], "duplicate"),
+        ("AB", ["4", "2"], ["1", "1"], "out-of-order"),
+        ("AB", ["2", "4"], ["3", "1"], "out-of-order"),
+    ],
+)
+def test_reduced_panel_without_original(markers: str, channels: list[str], cycles: list[str], match: str) -> None:
+    frame = _markers(marker_name=list(markers), channel_number=channels, cycle_number=cycles)
+    with pytest.raises(ReaderFormatError, match=match):
+        normalize_markers(frame, panel_format="nf_core_backsub")
+
+
 def test_removal_flags_and_order() -> None:
 
     original = normalize_markers(_markers(marker_name=["A", "B"]))

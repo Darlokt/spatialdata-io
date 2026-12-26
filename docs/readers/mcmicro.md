@@ -47,7 +47,9 @@ This writes just the `registered_image` element.
 Continue with `sdata` from the Python tab.
 
 ```python
-image_keys = list(sdata.images)
+products = sdata.attrs["spatialdata_io"]["elements"]
+channels = products["registered_image"]["channels"]
+marker_names = [channel["marker"] for channel in channels]
 ```
 
 To include measurements, see
@@ -74,12 +76,36 @@ workflow reports exist, select `pipeline="labsyspharm"` or
 | `table` | `tables["table"]` and measured labels | One row per measured mask instance |
 
 Images have axes `(c, y, x)` and retain their source dtype. Labels retain
-integer dtype and axes `(y, x)`. `sdata.attrs["mcmicro"]` records `pipeline`,
-`dataset_id`, a safe workflow revision when available and `regions` keyed by
-emitted instance label. The region record includes the original mask
-basename, method, normalized product, compartment and image source, plus
-the core ID and parent image role for crops. Output keys are independent of
-the sample and the other products requested.
+integer dtype and axes `(y, x)`. Output keys are independent of the sample
+and the other products requested.
+
+### Import metadata
+
+Use `metadata = sdata.attrs["spatialdata_io"]`. The `dataset` record contains
+`dataset_id` and a `source` with `pipeline` and, when available, a validated
+labsyspharm `revision`. Look up each returned image or mask by its key in
+`metadata["elements"]`.
+
+Each image has its own `channels` list in C order. The registered image keeps
+the original panel. Backsub images use the reduced panel, and cores inherit
+the panel of the image they were cropped from. For each channel,
+
+- `name` matches the image coordinate, including any duplicate suffix.
+- `source_name` and `marker` both come from `marker_name`. A marker can
+  describe a dye or background. Absolute paths and URLs are invalid labels.
+- Optional `source` fields `cycle`, `cycle_number` and `channel_number` retain
+  decimal identifiers as text, including leading zeros. Other measured
+  panel annotations stay in `table.var`.
+
+Each instance mask records `method`, `compartment` and `grid_role`. Its
+`source` contains the mask basename in `mask` and the normalized `product`.
+For example, an S3 `cell` product can measure the `nucleus` compartment.
+The grid role is `registered_image`, `background_subtracted_image` or
+`core_image`. It describes the measurement grid even if you omit the image.
+
+Core images and instance masks carry a decimal string `core_id` and a
+`parent_grid_role` identifying the original or corrected mosaic. Tissue
+masks carry only `core_id` because they have independent grids.
 
 ### AnnData tables
 
@@ -202,13 +228,14 @@ from spatialdata_io import mcmicro
 sdata = mcmicro("run", elements=("registered_image", "table"), dataset_id="TEST1")
 table = sdata.tables["table"]
 instances_per_mask = table.obs["region"].value_counts()
-regions = sdata.attrs["mcmicro"]["regions"]
+products = sdata.attrs["spatialdata_io"]["elements"]
+mask = products["mccellpose_cell_labels"]
 sdata.write("sample-python.zarr")
 ```
 
 In TEST1, `instances_per_mask` reports 2,119 measurements for
 `mccellpose_cell_labels`. Each row has four marker intensities. Look up
-`regions["mccellpose_cell_labels"]` to identify the method and compartment.
+`mask["method"]` and `mask["compartment"]` to identify the measured population.
 Use a fresh destination or run the [equivalent command](#cli-examples).
 
 | Task | `elements` | What else is read |
@@ -273,15 +300,16 @@ when calibrated, `obs["spatial_frame"]` distinguish the local coordinates.
 
 - S3segmenter 1.5.6 can write the same nuclei to `cell` and `nuclei` when
   `ignoreCytoplasm` is active. The corresponding products remain `cell`
-  and `nucleus` even when both compartments are nuclear. Check the region
-  record before interpreting intensities. Uncertain compartments are
+  and `nucleus` even when both compartments are nuclear. Check the
+  [mask record](#import-metadata) before interpreting intensities. Uncertain compartments are
   `unknown`. The `Ring` suffix on `cell`, `nuclei` or `cyto` adds `_ring` to
   the product key. The reader skips the `spots` product and previews whose
   product names end in `Outlines` before the optional `.ome` and TIFF suffixes.
-- Corrected images use their own marker CSV. Backsub 0.4.1 retains channel
-  number gaps while 0.5.1 renumbers retained channels. Declared corrected
-  TIFF names must match raw marker order before suffixing. Coreograph must
-  retain all parent planes.
+- Corrected images use their own marker CSV and cannot have more planes
+  than the registration. Backsub 0.4.1 preserves the original nf-core channel
+  and cycle order, allowing gaps after removal. Backsub 0.5.1 renumbers the
+  retained channels. Declared corrected TIFF names must match raw marker
+  order before suffixing. Coreograph must retain all parent planes.
 - MCQuant can overwrite a mean with a mask or intensity property before
   writing the CSV. The reader rejects ambiguous names, including `Area`,
   `perimeter`, `bbox-0` and `A_intensity_max` alongside `A`. The supported
@@ -313,10 +341,21 @@ Repeat `--core-ids` or `--segmentation-methods` once per desired value.
 Use `--markers-file` for staged panels. Missing requested products fail
 before the writer starts.
 
+Reopen the store to inspect the panel and the grid used for segmentation.
+
+```python
+from spatialdata import read_zarr
+
+stored = read_zarr("sample-cli.zarr")
+products = stored.attrs["spatialdata_io"]["elements"]
+markers = [channel["marker"] for channel in products["registered_image"]["channels"]]
+grid_role = products["mccellpose_cell_labels"]["grid_role"]
+```
+
 ## References
 
 - [MCMICRO input and output](https://mcmicro.org/io.html) and [workflow defaults](https://github.com/labsyspharm/mcmicro/blob/65d528e9407f6e32f8d7e7cc3252026a381edf1c/config/defaults.yml)
 - [nf-core/mcmicro 2.0.0 results](https://nf-co.re/mcmicro/2.0.0/docs/output) and [publication rules](https://github.com/nf-core/mcmicro/blob/2.0.0/conf/modules.config)
 - [S3segmenter mask products](https://github.com/HMS-IDAC/S3segmenter/blob/1.5.6/S3segmenter.py#L535-L549) and [MCQuant measurements](https://github.com/labsyspharm/quantification/blob/1.6.0/mcquant/SingleCellDataExtraction.py)
 - [Coreograph crop extraction](https://github.com/HMS-IDAC/UNetCoreograph/blob/2.2.9/UNetCoreograph.py#L743-L769)
-- [Backsub 0.4.1](https://github.com/SchapiroLabor/background_subtraction/blob/v0.4.1/background_sub.py) and [0.5.1 OME metadata](https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/ome_writer.py)
+- [Backsub 0.4.1](https://github.com/SchapiroLabor/background_subtraction/blob/v0.4.1/background_sub.py), [0.5.1 channel numbering](https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/background_sub.py) and [0.5.1 OME metadata](https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/ome_writer.py)

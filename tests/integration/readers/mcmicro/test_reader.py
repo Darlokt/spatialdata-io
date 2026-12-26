@@ -27,7 +27,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_reader
 from spatialdata_io.readers.mcmicro import mcmicro
-from tests._assertions import json_object
+from tests._assertions import json_object, json_records
 from tests.integration._coordinates import before_and_after, check_grid
 from tests.integration._elements import check_all_products
 from tests.integration.readers.mcmicro._fixtures import (
@@ -119,6 +119,13 @@ class TestMcmicro:
         assert result.images["core_2_image"].shape == (2, 21, 31)
         assert result.labels["core_1_tissue_mask"].shape == (3, 4)
         assert result.labels["core_2_tissue_mask"].shape == (2, 3)
+
+        elements = json_object(result.attrs, "spatialdata_io", "elements")
+        first = json_records(json_object(elements, "core_1_image")["channels"])
+        second = json_records(json_object(elements, "core_2_image")["channels"])
+        json_object(first[0], "source")["cycle"] = "edited"
+        assert json_object(second[0], "source") == {"cycle": "1", "channel_number": "1"}
+
         np.testing.assert_array_equal(
             result.images["core_2_image"].data[:, :1, :2].compute(), [[[2000, 2001]], [[2651, 2652]]]
         )
@@ -142,7 +149,7 @@ class TestMcmicro:
         """Reordered source columns keep panel order, nullable morphology and literal annotations."""
         fixture = write_mcmicro_dataset(tmp_path, mode=mode, duplicate_markers=True)
         panel = fixture.root / "markers.csv"
-        panel.write_text("marker_name,note\nDAPI,007\nCD3,NA\nDAPI,\n", encoding="utf-8")
+        panel.write_text("marker_name,cycle,note\nDAPI,01,007\nCD3,other,NA\nDAPI,2,\n", encoding="utf-8")
         for sample in fixture.samples:
             source = fixture.root / "quantification" / f"{sample}--mccellpose_cell.csv"
             with source.open("w", encoding="utf-8", newline="") as stream:
@@ -168,8 +175,15 @@ class TestMcmicro:
             _expression(table).toarray(), [[0, -0.25, float("0.10000000000000002")], [2, 0, 0]] * len(fixture.samples)
         )
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[1.5, 2.5], [3.5, 4]] * len(fixture.samples))
-        for image in result.images.values():
+        assert table.var["cycle"].tolist() == ["01", "other", "2"]
+        elements = json_object(result.attrs, "spatialdata_io", "elements")
+        for key, image in result.images.items():
             assert image.coords["c"].to_numpy().tolist() == table.var_names.tolist()
+            assert json_object(elements, key)["channels"] == [
+                {"name": "DAPI_1", "source_name": "DAPI", "marker": "DAPI", "source": {"cycle": "01"}},
+                {"name": "CD3", "source_name": "CD3", "marker": "CD3"},
+                {"name": "DAPI_2", "source_name": "DAPI", "marker": "DAPI", "source": {"cycle": "2"}},
+            ]
 
     @pytest.mark.parametrize(("mode", "largest"), [("wsi", 2**63 - 1), ("tma", 2**64 - 1)])
     def test_large_label_ids_remain_exact_without_pixel_tasks(
@@ -248,14 +262,15 @@ class TestMcmicroPositions:
         _calibrate(tmp_path / "registration/sample_part_7.ome.tif", (2.0, 3.0))
         result = mcmicro(tmp_path, elements=("table",), core_ids=(2, 1))
         table = result.tables["table"]
-        regions = json_object(result.attrs, "mcmicro", "regions")
-        assert list(regions) == [
+        regions = json_object(result.attrs, "spatialdata_io", "elements")
+        expected = [
             "core_1_mccellpose_cell_labels",
             "core_1_unmicst_cell_labels",
             "core_2_mccellpose_cell_labels",
             "core_2_unmicst_cell_labels",
         ]
-        assert table.obs["region"].tolist() == [key for key in regions for _ in range(2)]
+        assert set(regions) == set(expected)
+        assert table.obs["region"].tolist() == [key for key in expected for _ in range(2)]
         assert table.obs["spatial_frame"].tolist() == ["core_1"] * 4 + ["core_2"] * 4
         assert table.obs["spatial_pixel_frame"].tolist() == (
             ["core_1_regionprops_indices"] * 4 + ["core_2_regionprops_indices"] * 4
@@ -263,12 +278,11 @@ class TestMcmicroPositions:
         np.testing.assert_array_equal(table.obsm["spatial"][1::2], [[72, 79.5]] * 2 + [[54, 52.5]] * 2)
         assert json_object(regions, "core_2_unmicst_cell_labels") == {
             "method": "unmicst",
-            "mask": "cell.ome.tif",
-            "product": "cell",
+            "source": {"mask": "cell.ome.tif", "product": "cell"},
             "compartment": "unknown",
-            "source": "core_2_image",
-            "core_id": 2,
-            "parent": "registered_image",
+            "grid_role": "core_image",
+            "core_id": "2",
+            "parent_grid_role": "registered_image",
         }
 
     @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])
@@ -349,35 +363,58 @@ def test_corrected_grid_and_retained_markers(tmp_path: Path, *, nf: bool, tma: b
         full = mcmicro(root)
     with pytest.warns(UserWarning, match="Backsub"):
         selected = mcmicro(root, elements=("table",))
+
     assert not selected.images
-    assert full.images["registered_image"].c.to_numpy().tolist() == ["A", "B", "C"]
-    assert full.images["background_subtracted_image"].c.to_numpy().tolist() == ["A", "C"]
     key = ("core_1_" if tma else "") + ("mesmer_nucleus_labels" if nf else "unmicst_cell_labels")
     assert set(selected.labels) == {key}
+    metadata = json_object(full.attrs, "spatialdata_io", "elements")
+    assert json_object(selected.attrs, "spatialdata_io", "elements") == {key: metadata[key]}
+
+    retained = [("A", "1"), ("C", "3" if nf else "2")]
+    panels = {
+        "registered_image": [("A", "1"), ("B", "2"), ("C", "3")],
+        "background_subtracted_image": retained,
+    }
     if tma:
+        panels["core_1_image"] = retained
         assert full.images["core_1_image"].shape == (2, 8, 10)
         assert _frames(full, "core_1_tissue_mask") == {"core_1_mask_pixels": Identity()}
     assert_equal(selected.tables["table"], full.tables["table"], exact=True)
+
     full.write(tmp_path / "store.zarr")
     shutil.rmtree(root)
     reopened = read_zarr(tmp_path / "store.zarr")
     for result in (full, reopened):
         table = result.tables["table"]
         assert table.var_names.tolist() == ["A", "C"]
-        assert table.var["channel_number"].tolist() == ["1", "3" if nf else "2"]
+        assert table.var["channel_number"].tolist() == [number for _, number in retained]
         values = table.X
         assert isinstance(values, sparse.csr_array | sparse.csr_matrix)
         np.testing.assert_array_equal(values.data, np.array([33.5, 513.5]) + (41 if tma else 0))
         assert get_table_keys(table) == (key, "region", "CellID")
         np.testing.assert_allclose(np.asarray(table.obsm["spatial"]), [[1.6, 1.6]])
+
+        elements = json_object(result.attrs, "spatialdata_io", "elements")
+        assert set(result.images) == set(panels)
+        assert set(elements) == panels.keys() | result.labels.keys()
         # Registration declares 0.4 by 0.8 µm. Backsub repeats X for Y and the crop has no scale.
-        for name, image in result.images.items():
+        for name, expected in panels.items():
+            image = result.images[name]
+            assert image.c.to_numpy().tolist() == [marker for marker, _ in expected]
+            channels = json_records(json_object(elements, name)["channels"])
+            assert [(ch["name"], json_object(ch, "source")["channel_number"]) for ch in channels] == expected
             frame = "core_1" if name == "core_1_image" else "global"
             check_grid(image, frame, first=(0.2, 0.4), spacing=(0.4, 0.8))
         check_grid(result.labels[key], "core_1" if tma else "global", first=(0.2, 0.4), spacing=(0.4, 0.8))
+
+        mask = json_object(elements, key)
+        assert mask["compartment"] == "nucleus"
+        assert mask["grid_role"] == ("core_image" if tma else "background_subtracted_image")
         if tma:
             check_grid(result.labels["core_1_tissue_mask"], "core_1_mask_pixels", first=(0.5, 0.5), spacing=(1, 1))
-        assert json_object(result.attrs, "mcmicro", "regions", key)["compartment"] == "nucleus"
+            for product in (mask, json_object(elements, "core_1_image")):
+                assert product["core_id"] == "1"
+                assert product["parent_grid_role"] == "background_subtracted_image"
 
 
 @pytest.mark.parametrize("spacing", [(650.0, "nm"), None])
@@ -411,8 +448,17 @@ def test_uncalibrated_cores_and_independent_mask(tmp_path: Path) -> None:
 
 def test_corrected_only_detects_swapped_sheet_and_grid(tmp_path: Path) -> None:
     write_pipeline(tmp_path, corrected=True)
+    (tmp_path / "prelude/markers_markersheet_mqc.tsv").unlink()
+    with pytest.warns(UserWarning, match="Backsub"):
+        result = mcmicro(tmp_path, elements=("background_subtracted_image",))
+    elements = json_object(result.attrs, "spatialdata_io", "elements")
+    assert set(elements) == {"background_subtracted_image"}
+    channels = json_records(json_object(elements, "background_subtracted_image")["channels"])
+    assert [channel["name"] for channel in channels] == ["A", "C"]
+
     sheet = tmp_path / "backsub/patient-2_backsub.csv"
-    sheet.write_text("marker_name,channel_number,cycle_number\nC,3,1\nA,1,1\n")
+    # The numbers remain valid. Only the TIFF's channel names expose the swap.
+    sheet.write_text("marker_name,channel_number,cycle_number\nC,1,1\nA,3,1\n")
     with pytest.warns(UserWarning, match="Backsub"), pytest.raises(ReaderFormatError, match="channel names"):
         mcmicro(tmp_path, elements=("background_subtracted_image",))
     _calibrate(tmp_path / "backsub/patient-2_backsub.ome.tif", (0.4, 0.9))
@@ -427,6 +473,7 @@ def test_unmeasured_and_empty_peers(tmp_path: Path) -> None:
     empty.write_text(header + "\n")
     result = mcmicro(tmp_path, elements=("table",), scale_factors=(24,))
     assert set(result.labels) == {"core_1_mccellpose_cell_labels"}
+    assert set(json_object(result.attrs, "spatialdata_io", "elements")) == set(result.labels)
     with pytest.raises(ValueError, match="exceed"):
         mcmicro(tmp_path, elements=("table", "segmentations"), scale_factors=(24,))
     both = mcmicro(tmp_path, elements=("table", "segmentations"))
@@ -454,9 +501,9 @@ def test_s3_products_keep_independent_regions(tmp_path: Path) -> None:
         if product == "nuclei":
             paired = mcmicro(root)
             assert paired.tables["table"].obs["region"].tolist() == ["unmicst_cell_labels", "unmicst_nucleus_labels"]
-            assert {
-                json_object(r)["compartment"] for r in json_object(paired.attrs, "mcmicro", "regions").values()
-            } == {"nucleus"}
+            records = json_object(paired.attrs, "spatialdata_io", "elements")
+            assert {json_object(records, key)["compartment"] for key in paired.labels} == {"nucleus"}
+            assert json_object(records, "unmicst_cell_labels", "source")["product"] == "cell"
     (root / "qc/params.yml").write_text(
         "workflow: {tma: false}\noptions: {s3seg: '--segmentCytoplasm segmentCytoplasm'}"
     )
@@ -464,11 +511,11 @@ def test_s3_products_keep_independent_regions(tmp_path: Path) -> None:
     assert not result.tables
     result.write(tmp_path / "s3.zarr")
     restored = read_zarr(tmp_path / "s3.zarr")
-    records = json_object(restored.attrs, "mcmicro", "regions")
+    records = json_object(restored.attrs, "spatialdata_io", "elements")
     products = ["cell", "nucleus", "cell_ring", "cytoplasm", "cytoplasm_ring", "nucleus_ring"]
     assert set(records) == set(restored.labels) == {f"unmicst_{name}_labels" for name in products}
     assert json_object(records, "unmicst_cell_labels")["compartment"] == "cell"
-    assert json_object(records, "unmicst_nucleus_ring_labels")["mask"] == "nucleiRing.ome.tif"
+    assert json_object(records, "unmicst_nucleus_ring_labels", "source")["mask"] == "nucleiRing.ome.tif"
 
 
 @pytest.mark.cli
@@ -501,7 +548,12 @@ def test_cli_staged_selection(
     assert result.exit_code == 0, result.exception
     python = mcmicro(root, elements=("registered_image", "table"), markers_file="panel.csv", path_policy="relaxed")
     stored = read_zarr(output)
-    assert stored.attrs["mcmicro"] == python.attrs["mcmicro"]
+    assert "mcmicro" not in stored.attrs
+    assert stored.attrs["spatialdata_io"] == python.attrs["spatialdata_io"]
+    elements = json_object(stored.attrs, "spatialdata_io", "elements")
+    channels = json_records(json_object(elements, "registered_image")["channels"])
+    assert [channel["marker"] for channel in channels] == ["CD3", "DAPI"]
+    assert json_object(elements, "mccellpose_cell_labels")["grid_role"] == "registered_image"
     assert stored.images["registered_image"].c.to_numpy().tolist() == ["CD3", "DAPI"]
     assert get_table_keys(stored.tables["table"]) == ("mccellpose_cell_labels", "region", "CellID")
     np.testing.assert_array_equal(
@@ -534,15 +586,19 @@ def test_selection_skips_unrelated_artifacts_and_secrets(tmp_path: Path, recwarn
     (tmp_path / "qc/metadata.yml").write_text("githubTag: v2.1\nprivate_data: /secret")
     (tmp_path / "markers.csv").write_text("malformed")
     (tmp_path / "registration/sample_part_7.ome.tif").write_bytes(b"bad")
-    result = mcmicro(tmp_path, elements=("tissue_masks",), core_ids=(2,), pipeline="labsyspharm")
-    assert result.attrs["mcmicro"] == {
+    number = 2**53 + 1
+    masks = tmp_path / "dearray/masks"
+    (masks / "2_mask.tif").rename(masks / f"{number}_mask.tif")
+    result = mcmicro(tmp_path, elements=("tissue_masks",), core_ids=(number,), pipeline="labsyspharm")
+    metadata = json_object(result.attrs, "spatialdata_io")
+    assert metadata["dataset"] == {
         "dataset_id": "sample_part_7",
-        "pipeline": "labsyspharm",
-        "revision": "v2.1",
-        "regions": {},
+        "source": {"pipeline": "labsyspharm", "revision": "v2.1"},
     }
-    assert set(result.labels) == {"core_2_tissue_mask"}
-    assert _frames(result, "core_2_tissue_mask") == {"core_2_mask_pixels": Identity()}
+    key = f"core_{number}_tissue_mask"
+    assert metadata["elements"] == {key: {"core_id": str(number)}}
+    assert set(result.labels) == {key}
+    assert _frames(result, key) == {f"core_{number}_mask_pixels": Identity()}
     assert not any("mcmicro" in str(w.message) for w in recwarn)
 
 

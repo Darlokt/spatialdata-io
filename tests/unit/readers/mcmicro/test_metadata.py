@@ -102,8 +102,10 @@ class TestReadMarkers:
         assert source.closed
 
     def test_quoted_text_and_order(self, tmp_path: Path) -> None:
-        panel = read_markers(_write(tmp_path, 'marker_name,note\nDAPI,"a, b"\nCD3,\nDAPI,0001\n', "markers.csv"))
-        assert panel.features == ("DAPI_1", "CD3", "DAPI_2")
+        panel = read_markers(
+            _write(tmp_path, 'marker_name,note\nDAPI,"a, b"\nNa/K ATPase,\nDAPI,0001\n', "markers.csv")
+        )
+        assert panel.features == ("DAPI_1", "Na/K ATPase", "DAPI_2")
         assert panel.var["note"].tolist() == ["a, b", "", "0001"]
 
     def test_open_error_preserves_type_and_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -112,6 +114,16 @@ class TestReadMarkers:
         with pytest.raises(PermissionError) as caught:
             read_markers(path)
         assert any("mcmicro" in note and str(path) in note for note in caught.value.__notes__)
+
+    @pytest.mark.parametrize(
+        "name", ["/private/run", r"C:\private\run", r"\\host\private", "https://user:private@host"]
+    )
+    def test_private_marker_name(self, tmp_path: Path, name: str) -> None:
+        path = _write(tmp_path, f"marker_name\n{name}\n", "markers.csv")
+        with pytest.raises(ReaderFormatError, match="marker_name") as caught:
+            read_markers(path)
+        assert "private" not in str(caught.value)
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("text", "match"),

@@ -1,7 +1,7 @@
 """Read one MCMICRO sample with explicit image, segmentation and measurement selection.
 
 Registration metadata establishes spacing for corrected images and crops.
-The selected panel fixes channel and feature order. A table request emits
+Each image retains its own panel in C order. A table request emits
 every mask with measured instances, even when the caller omits segmentations.
 An explicit segmentation request also retains unmeasured masks.
 
@@ -45,11 +45,12 @@ from spatialdata_io.readers.mcmicro._rasters import (
     read_labels,
     read_mask,
 )
-from spatialdata_io.readers.mcmicro._schemas import MARKERS_CONTEXT, MarkerPanel, validate_reduction
+from spatialdata_io.readers.mcmicro._schemas import MARKER_NAME, MARKERS_CONTEXT, MarkerPanel, validate_reduction
 from spatialdata_io.readers.mcmicro._tables import Quantification, build_table, read_measurements
 
 if TYPE_CHECKING:
     import numpy as np
+    from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -133,9 +134,12 @@ def _validate_sources(selection: Selection, pipeline: str | None, markers_file: 
 
 @dataclass(frozen=True, slots=True)
 class _Inspection:
-    """Closed TIFF selections and the panel inherited by measured regions."""
+    """Pair visible images by role or core number with their own panels.
 
-    images: dict[str, tuple[Raster, MarkerPanel]]
+    The final panel also supplies the features for every measured region.
+    """
+
+    images: dict[str | int, tuple[Raster, MarkerPanel]]
     targets: dict[Segmentation, Raster]
     panel: MarkerPanel | None
     uncalibrated: bool
@@ -144,7 +148,7 @@ class _Inspection:
 def _inspect(layout: Layout) -> _Inspection:
     """Inherit registration spacing and the last full-resolution panel on every crop."""
     selected = layout.selection.products
-    images: dict[str, tuple[Raster, MarkerPanel]] = {}
+    images: dict[str | int, tuple[Raster, MarkerPanel]] = {}
     name = "tma_map" if layout.workflow.tma else "image"
     parent = None
     panel = None
@@ -171,26 +175,69 @@ def _inspect(layout: Layout) -> _Inspection:
             crop = inspect_image(path, name=name, frame=name, panel=None, parent=parent)
             grids[number] = crop.grid
             if "core_images" in selected and panel:
-                images[f"{name}_image"] = (crop, panel)
+                images[number] = (crop, panel)
 
     targets = {mask: inspect_labels(mask.path, grids[mask.core]) for mask in layout.sources.masks}
     return _Inspection(images, targets, panel, uncalibrated=parent.grid.spacing_um is None)
 
 
-def _region(mask: Segmentation, *, corrected: bool) -> dict[str, JsonValue]:
-    """Record the mask compartment and the source of its grid even when the image is omitted."""
-    role = "background_subtracted_image" if corrected else "registered_image"
+def _channel_fields(panel: MarkerPanel) -> list[tuple[str, str, dict[str, JsonValue]]]:
+    """Pair C labels with declared markers and decimal plane identifiers in source order."""
+    frame = panel.var
+    fields = ("cycle", "cycle_number", "channel_number")
+    columns = {key: frame[key].tolist() for key in fields if key in frame}
+    rows = []
+    for i, (name, marker) in enumerate(zip(panel.features, frame[MARKER_NAME], strict=True)):
+        # Wide panels can contain free text even under the cycle and channel headings.
+        source: dict[str, JsonValue] = {key: values[i] for key, values in columns.items() if values[i].isdecimal()}
+        rows.append((name, marker, source))
+    return rows
+
+
+def _read_images(
+    inspected: _Inspection, options: RasterOptions, parent_role: str, elements: dict[str, JsonValue]
+) -> dict[str, DataArray | DataTree]:
+    """Build lazy images and publish their panels, including crops with an omitted parent."""
+    images = {}
+    previous = None
+    rows: list[tuple[str, str, dict[str, JsonValue]]] = []
+    for role, (raster, panel) in inspected.images.items():
+        # Consecutive crops share one input panel but own their editable metadata.
+        if panel is not previous:
+            rows = _channel_fields(panel)
+            previous = panel
+
+        channels: list[JsonValue] = []
+        for name, marker, source in rows:
+            channel: dict[str, JsonValue] = {"name": name, "source_name": marker, "marker": marker}
+            if source:
+                channel["source"] = source.copy()
+            channels.append(channel)
+
+        record: dict[str, JsonValue] = {"channels": channels}
+        if isinstance(role, int):
+            key = f"core_{role}_image"
+            record.update(core_id=str(role), parent_grid_role=parent_role)
+        else:
+            key = role
+        images[key] = read_image(raster, panel.features, options)
+        elements[key] = record
+    return images
+
+
+def _mask_record(mask: Segmentation, parent_role: str) -> dict[str, JsonValue]:
+    """Describe the measured grid even when the caller omits its image."""
     record: dict[str, JsonValue] = {
         "method": mask.method,
-        "mask": mask.name,
-        "product": mask.product,
         "compartment": mask.compartment,
-        "source": role,
+        "source": {"mask": mask.name, "product": mask.product},
     }
-    if mask.core is not None:
-        record["core_id"] = mask.core
-        record["source"] = f"core_{mask.core}_image"
-        record["parent"] = role
+    if mask.core is None:
+        record["grid_role"] = parent_role
+    else:
+        record["grid_role"] = "core_image"
+        record["core_id"] = str(mask.core)
+        record["parent_grid_role"] = parent_role
     return record
 
 
@@ -265,8 +312,9 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
         The eager ``table`` stores float64 CSR means in panel order. Rows
         follow numeric core, lexical method and product, then CSV order.
         Each links one mask instance by ``region`` and uint64 ``CellID``.
-        ``attrs["mcmicro"]["regions"]`` records the source product and
-        compartment for every emitted instance label.
+        ``attrs["spatialdata_io"]["dataset"]`` identifies the sample and workflow.
+        ``attrs["spatialdata_io"]["elements"]`` records each image's channels,
+        core identities and the source grid and compartment of each instance mask.
 
     Raises
     ------
@@ -312,8 +360,9 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
 
     >>> from spatialdata_io import mcmicro
     >>> image = mcmicro("run", elements=("registered_image",))
-    >>> list(image.images)
-    ['registered_image']
+    >>> products = image.attrs["spatialdata_io"]["elements"]
+    >>> [channel["name"] for channel in products["registered_image"]["channels"]]
+    ['A', 'B', 'C']
 
     Include the measured masks and count the objects associated with each mask.
 
@@ -351,20 +400,24 @@ def _read_products(layout: Layout, options: RasterOptions) -> SpatialData:
         with reading(SourceIdentity("mcmicro", "measurements"), layout.root.path):
             selection.require((m for m in inspected.targets if m.key in measured), "measurements")
 
+    parent_role = "background_subtracted_image" if layout.corrected else "registered_image"
+    elements: dict[str, JsonValue] = {}
+    images = _read_images(inspected, options, parent_role, elements)
+
     labels = {}
-    regions: dict[str, JsonValue] = {}
     for mask, source in inspected.targets.items():
         if "segmentations" in selection.products or mask.key in measured:
             labels[mask.key] = read_labels(source, options)
-            regions[mask.key] = _region(mask, corrected=layout.corrected is not None)
+            elements[mask.key] = _mask_record(mask, parent_role)
+
     if isinstance(layout.sources, Microarray):
         for number, tissue in layout.sources.tissue:
-            labels[f"core_{number}_tissue_mask"] = read_mask(tissue, name=f"core_{number}_mask", options=options)
+            key = f"core_{number}_tissue_mask"
+            labels[key] = read_mask(tissue, name=f"core_{number}_mask", options=options)
+            elements[key] = {"core_id": str(number)}
 
     result = SpatialData(
-        images={
-            key: read_image(image, markers.features, options) for key, (image, markers) in inspected.images.items()
-        },
+        images=images,
         labels=labels,
         tables={"table": build_table(measurements, panel)} if measurements and panel else {},
     )
@@ -375,13 +428,11 @@ def _read_products(layout: Layout, options: RasterOptions) -> SpatialData:
             "Check OME PhysicalSizeX and PhysicalSizeY in the registration image."
         )
 
-    set_reader_provenance(result.attrs, reader="mcmicro")
-    metadata: dict[str, JsonValue] = {
-        "pipeline": layout.workflow.pipeline,
-        "dataset_id": layout.sample,
-        "regions": regions,
-    }
+    workflow: dict[str, JsonValue] = {"pipeline": layout.workflow.pipeline}
     if layout.workflow.revision:
-        metadata["revision"] = layout.workflow.revision
-    result.attrs["mcmicro"] = metadata
+        workflow["revision"] = layout.workflow.revision
+
+    metadata = set_reader_provenance(result.attrs, reader="mcmicro")
+    metadata["dataset"] = {"dataset_id": layout.sample, "source": workflow}
+    metadata["elements"] = elements
     return result
