@@ -243,7 +243,7 @@ class TestAkoyaQptiff:
         first = json_records(product["channels"])[0]
         assert first["source_name"] == first["marker"] == "DAPI"
         assert first["name"] == "Nuclei"
-        assert json_object(first, "source")["profile_cycle"] == 1
+        assert json_object(first, "source")["profile_cycle"] == "1"
         assert "/private/" not in json.dumps(result.attrs)
         assert "private-host" not in json.dumps(result.attrs)
         assert str(tmp_path) not in json.dumps(result.attrs)
@@ -371,7 +371,7 @@ class TestAkoyaQptiff:
         assert channel["signal_units_code"] == 33
         assert channel["scale_factor"] == 4.2
         assert channel["normalized_units_factor"] == 0.75
-        assert channel["imaging_cycle_zero_based"] == 0
+        assert channel["imaging_cycle_zero_based"] == "0"
         assert channel["autofluorescence_subtracted"] is False
         assert channel["is_unmixed_component"] is True
         assert channel["color_rgb"] == [255, 128, 0]

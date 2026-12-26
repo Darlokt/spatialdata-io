@@ -207,12 +207,21 @@ def test_registered_target_switch(tmp_path: Path) -> None:
         assert list(result.shapes) == ["reg001_cell_circles"]
         assert list(result.labels) == ["cell_labels"]
         result.write(tmp_path / f"{target}.zarr")
+    circles = codex(root, elements=("cell_circles",))
+    record = json_object(circles.attrs, "spatialdata_io")
+    assert "acquisitions" not in record
+    assert record["elements"] == {"reg001_cell_circles": {"region_id": "reg001", "source": {"region": "001"}}}
     root.rename(tmp_path / "offline")
     for key, link, cell in (("cell_circles", "reg001_cell_circles", 7), ("cell_labels", "cell_labels", 11)):
         stored = read_zarr(tmp_path / f"{key}.zarr")
-        products = json_object(stored.attrs, "akoya", "regions", "reg001", "products")
-        assert products["cell_labels"] == {"key": "cell_labels", "source_region": "flat"}
-        assert products["table"] == {"key": "reg001_table", "source_region": "reg001"}
+        record = json_object(stored.attrs, "spatialdata_io")
+        assert record["elements"] == {
+            "cell_labels": {"acquisition_id": "flat", "labels_to_image": np.eye(3).tolist()},
+            "reg001_table": {"region_id": "reg001"},
+        }
+        grid = json_object(record, "acquisitions", "flat")
+        assert grid["image_to_table"] == np.eye(3).tolist()
+        assert grid["source"] == {"shape_yx": [32, 40]}
         table = stored.tables["reg001_table"]
         assert get_table_keys(table) == (link, "region", "cell_id")
         if key == "cell_circles":
@@ -220,6 +229,7 @@ def test_registered_target_switch(tmp_path: Path) -> None:
         else:
             assert "spatialdata_io_mask_region" not in table.uns
         assert table.uns["spatialdata_io_source_region"] == "001"
+        assert table.uns["spatialdata_io_compensation"] == "compensated"
         assert table.obs["cell_id"].tolist() == [7, 2, 11]
         assert table.var_names.tolist() == ["cyc002_ch001", "cyc001_ch002"]
         assert isinstance(table.X, (sparse.csr_array, sparse.csr_matrix))

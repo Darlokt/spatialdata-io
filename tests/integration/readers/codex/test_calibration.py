@@ -138,13 +138,13 @@ class TestCodexCalibration:
         selected = sidecar if absolute else Path("experiment.json")
         result = codex(tmp_path, experiment_file=selected)
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
-        assert json_object(result.attrs, "akoya")["experiment_version"] == version
+        assert json_object(result.attrs, "spatialdata_io", "dataset", "source", "experiment")["version"] == version
         calibration = result.tables["table"].uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["global"]
         assert calibration.startswith("Caller-associated Akoya experiment")
         with pytest.raises(ValueError, match="conflicts"):
             codex(tmp_path, experiment_file=selected, table_pixel_size_um=0.6)
         matching = codex(tmp_path, experiment_file=selected, table_pixel_size_um=0.5)
-        assert json_object(matching.attrs, "akoya")["experiment_version"] == version
+        assert json_object(matching.attrs, "spatialdata_io", "dataset", "source", "experiment")["version"] == version
         result = codex(tmp_path, table_pixel_size_um=0.5)
         assert "format_version" not in json_object(result.attrs, "spatialdata_io")
 

@@ -100,8 +100,8 @@ class TestAkoyaQptiffPublicScans:
                     (
                         1,
                         {
-                            "profile_cycle": 2,
-                            "profile_channel": 2,
+                            "profile_cycle": "2",
+                            "profile_channel": "2",
                             "profile_exposure_ms": 200.0,
                             "profile_reporter": "RX002",
                             "profile_reagent_barcode": "BX002",
@@ -139,8 +139,8 @@ class TestAkoyaQptiffPublicScans:
                     (
                         0,
                         {
-                            "profile_cycle": 1,
-                            "profile_channel": 1,
+                            "profile_cycle": "1",
+                            "profile_channel": "1",
                             "profile_exposure_ms": 10.0,
                             "profile_wavelength_nm": 358.0,
                             "profile_dye": "CH1 Fluor DAPI",
@@ -219,14 +219,8 @@ class TestAkoyaQptiffPublicScans:
         provenance = json_object(run.attrs, "spatialdata_io")
         assert provenance["reader"] == "codex"
         assert "format_version" not in provenance
-        region = json_object(run.attrs, "akoya", "regions", scan.region)
-        assert region["generation"] == scan.generation
-        assert region["description_version"] == scan.version
-        assert region["stage_position_um"] == pytest.approx(scan.stage_um)
-        assert region["pixel_size_um"] == pytest.approx([scan.pixel_um, scan.pixel_um])
-        pages = json_records(region["channels"])
-        assert [page["name"] for page in pages] == names
-        assert [page["page_index"] for page in pages] == [index for index, _, _ in expected_channels]
+        assert json_object(provenance, "elements", "fullres_image") == {**product, "acquisition_id": "scan_001"}
+        assert json_object(provenance, "acquisitions", "scan_001") == {**grid, "frame": "image_um"}
 
         assert set(run.coordinate_systems) == {"image_um", "table_pixels"}
         assert scan.check_image(run, "image_um", expected) == names

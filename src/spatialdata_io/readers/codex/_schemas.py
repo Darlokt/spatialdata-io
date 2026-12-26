@@ -23,11 +23,15 @@ concatenate. CSV coordinates and expression are float64, and regions and
 unknown annotations remain literal text. CSV numeric fields follow Arrow's
 typed CSV grammar; expression and coordinates must be finite. FCS IDs are cast
 exactly from their stored values; other FCS parameters retain their native
-numeric widths.
+numeric widths. Check the six-byte FCS identifier before decoding events.
+The decoder exposes only the three version bytes after the signature.
 
 References
 ----------
-https://help.codex.bio/codex/processor/technical-notes/expected-output
+- `Akoya, Processor cell fields
+  <https://help.codex.bio/codex/processor/technical-notes/fcs-format>`_
+- `ISAC, FCS 3.1, section 3.1.1
+  <https://www.citometriagic.it/wp-content/uploads/2025/02/FCS_3_1.pdf#page=6>`_
 """
 
 from __future__ import annotations
@@ -221,6 +225,13 @@ def validate_observations(observations: pd.DataFrame) -> npt.NDArray[np.number]:
         raise ReaderFormatError(message)
 
     return coordinates
+
+
+def validate_fcs_identifier(identifier: bytes) -> None:
+    """Require the full FCS signature and version without restricting producer releases."""
+    if not re.fullmatch(rb"FCS[0-9]\.[0-9]", identifier):
+        message = f"Expected an FCS version identifier such as FCS3.1. Found {identifier!r}."
+        raise ReaderFormatError(message)
 
 
 def fcs_columns(meta: Mapping[str, str], channels: pd.DataFrame, shape: tuple[int, int]) -> list[str]:

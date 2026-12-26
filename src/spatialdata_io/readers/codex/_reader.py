@@ -17,6 +17,8 @@ pixels remain lazy.
 Image and mask share one resolved placement. When a table registration
 is supplied its mapping into native table pixels precedes calibration.
 Unregistered OME and QPI rasters keep their own measurement frames.
+The import record links emitted rasters to those grids independently of
+the source region on each cell population.
 
 References
 ----------
@@ -36,6 +38,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._akoya._labels import read_mask
+from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source
 from spatialdata_io.readers._akoya._transforms import validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
@@ -43,7 +46,7 @@ from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.codex._images import MarkerSet, read_image
+from spatialdata_io.readers.codex._images import read_image
 from spatialdata_io.readers.codex._inventory import is_region_selector
 from spatialdata_io.readers.codex._layout import CellRegion, Element, ScanReference, discover_layout
 from spatialdata_io.readers.codex._tables import read_population
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Affine
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._akoya._transforms import Placement
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.codex._layout import CodexLayout, RasterSource
@@ -159,7 +163,9 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         and a table linked by ``region`` and uint64 ``cell_id``. Numbered products
         use a ``regNNN_`` prefix. Multiple unnumbered scans use
         ``scan_NNN_`` in lexical inventory order. Labels use the image prefix
-        and circles use the table prefix. See ``attrs["akoya"]`` for sources.
+        and circles use the table prefix. The import snapshot
+        ``attrs["spatialdata_io"]`` links image and mask keys to their acquisitions.
+        The table keeps its literal source region and any declared compensation in ``uns``.
 
     Raises
     ------
@@ -183,7 +189,9 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Processor planes and Uploader montages follow cycle then channel
     order. Complete embedded ImageJ labels take precedence over the
     nearest ``channelNames.txt``. Repeated marker and montage labels
-    receive numeric suffixes in output order.
+    receive numeric suffixes in output order. Literal names take priority.
+    Channel records follow C order. Only established markers carry a marker
+    field. Unsafe path-like measurement labels raise ReaderFormatError.
 
     Directory discovery prefers extended CIM scans. Without cells, a CIM
     image or mask needs a matching regional Processor table name, marker
@@ -209,6 +217,8 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     >>> centres = sdata.tables["reg001_table"].obs[["cell_id", "x", "y"]]
     >>> centres.head(2).to_dict("list")
     {'cell_id': [7, 2], 'x': [20.0, 2.5], 'y': [1.5, 30.0]}
+    >>> sdata.attrs["spatialdata_io"]["elements"]["reg001_table"]["region_id"]
+    'reg001'
     """
     names = _names(regions, "regions")
     selection = select_elements(elements, get_args(Element))
@@ -419,14 +429,12 @@ def _assemble(
     shapes: dict[str, GeoDataFrame] = {}
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
-    metadata: dict[str, JsonValue] = {}
+    acquisitions: dict[str, JsonValue] = {}
+    elements: dict[str, JsonValue] = {}
 
     for entry in layout.regions:
         name = entry.name
         frame = table_frame(name, multiple=multiple, calibrated=calibration is not None)
-        products: dict[str, JsonValue] = {}
-        info: dict[str, JsonValue] = {"products": products}
-        metadata[name] = info
 
         mask_dtype = None
         ref = entry.raster
@@ -436,73 +444,59 @@ def _assemble(
                 if registration is None
                 else registered_placement(ref.image.shape, frame, registration, calibration)
             )
-            info.update(_image_metadata(ref))
+            acquisition = _acquisition_record(ref, placement)
+            if registration is not None:
+                acquisition["image_to_table"] = registration.matrix.tolist()
+            acquisitions[ref.acquisition_id] = acquisition
+
             if ref.image_key:
-                images[ref.image_key] = read_image(ref.image, placement, options)
-                products["fullres_image"] = {"key": ref.image_key, "source_region": ref.region}
+                images[ref.image_key], elements[ref.image_key] = read_image(
+                    ref.image, placement, options, ref.acquisition_id
+                )
             if ref.mask:
                 labels[ref.mask.key], mask_dtype = read_mask(
                     ref.mask.source, placement, options=options, context=SourceIdentity("codex", "segmentation mask")
                 )
-                products["cell_labels"] = {"key": ref.mask.key, "source_region": ref.region}
+                elements[ref.mask.key] = mask_record(ref.acquisition_id, ref.mask.source)
 
         if isinstance(entry, CellRegion):
-            region, circles, table = read_population(entry, frame=frame, calibration=calibration, mask_dtype=mask_dtype)
-            info["source_region"] = region
+            population, circles, table = read_population(
+                entry, frame=frame, calibration=calibration, mask_dtype=mask_dtype
+            )
+            source = entry.cell_table
             if circles is not None:
-                shapes[entry.cell_table.circle_key] = circles
-                products["cell_circles"] = {
-                    "key": entry.cell_table.circle_key,
-                    "source_region": entry.cell_table.region,
-                }
+                shapes[source.circle_key] = circles
             if table is not None:
-                tables[entry.cell_table.table_key] = table
-                products["table"] = {"key": entry.cell_table.table_key, "source_region": entry.cell_table.region}
+                tables[source.table_key] = table
+            if population:
+                elements[source.table_key if table is not None else source.circle_key] = population
 
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
-    akoya: dict[str, JsonValue] = {"regions": metadata}
-    if calibration and calibration.experiment_version:
-        akoya["experiment_version"] = calibration.experiment_version
-    result.attrs["akoya"] = akoya
-
-    set_reader_provenance(result.attrs, reader="codex")
+    _publish_metadata(result, calibration, acquisitions, elements)
     return result
 
 
-def _image_metadata(ref: RasterSource) -> dict[str, JsonValue]:
-    """Publish acquisition declarations without implying measurements on a grid-only read."""
-    if isinstance(ref.reference, ScanReference):
-        scan = ref.reference.image
-        info: dict[str, JsonValue] = {
-            "scan_stem": ref.reference.name.stem,
-            "generation": scan.generation,
-            "description_version": scan.description_version,
-            "software": scan.software,
-            "pixel_size_um": None if scan.pixel_size_um is None else list(scan.pixel_size_um),
-            "nominal_pixel_size_um": scan.nominal_pixel_size_um,
-            "stage_position_um": None if scan.stage_position_um is None else list(scan.stage_position_um),
-        }
-        if scan.page_versions:
-            info["page_versions"] = list(scan.page_versions)
-        if ref.image_key:
-            channels: list[JsonValue] = []
-            for ch in scan.channels:
-                details = ch.source_fields()
-                details.update(
-                    id=ch.channel_id, name=ch.channel_id, source_name=ch.sample or ch.matching_name or ch.channel_id
-                )
-                if ch.biomarker is not None:
-                    details["biomarker"] = ch.biomarker
-                if ch.profile and ch.profile.clone is not None:
-                    details["profile_clone"] = ch.profile.clone
-                channels.append(details)
-            info["channels"] = channels
-        return info
-    if ref.image_key and isinstance(ref.reference.source, MarkerSet):
-        return {
-            "channels": [
-                {"biomarker": marker, "cycle": cycle, "channel": channel}
-                for _, (cycle, channel, marker) in ref.reference.source.planes
-            ]
-        }
-    return {}
+def _publish_metadata(
+    result: SpatialData,
+    calibration: Calibration | None,
+    acquisitions: dict[str, JsonValue],
+    elements: dict[str, JsonValue],
+) -> None:
+    """Publish only populated sections, allowing a flat CSV table to carry its own declarations."""
+    record = set_reader_provenance(result.attrs, reader="codex")
+    if calibration and calibration.experiment_version:
+        record["dataset"] = {"source": {"experiment": {"version": calibration.experiment_version}}}
+    if acquisitions:
+        record["acquisitions"] = acquisitions
+    if elements:
+        record["elements"] = elements
+
+
+def _acquisition_record(ref: RasterSource, grid: Placement) -> dict[str, JsonValue]:
+    """Describe the measured source grid independently of any table registration."""
+    reference = ref.reference
+    if isinstance(reference, ScanReference):
+        scan = reference.image
+        source = reference_source(scan, reference.name.stem, reference.encoding, reference_only=ref.image_key is None)
+        return acquisition_record(grid, scan.pixel_size_um, source=source, slide_id=scan.slide_id)
+    return acquisition_record(grid, reference.pixel_size_um)

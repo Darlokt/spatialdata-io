@@ -39,6 +39,8 @@ from spatialdata_io.readers.codex._counts import read_cells
 if TYPE_CHECKING:
     import numpy.typing as npt
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+    from spatialdata_io.readers.codex._counts import Cells
     from spatialdata_io.readers.codex._layout import CellRegion
     from spatialdata_io.readers.codex._transforms import Calibration
 
@@ -79,16 +81,32 @@ def _set_positions(
     set_position_metadata(table, {"spatial": description})
 
 
+def _population_record(region: str, cells: Cells) -> dict[str, JsonValue]:
+    """Distinguish a numbered export from the literal row value already retained by a table."""
+    record: dict[str, JsonValue] = {}
+    if region != "flat":
+        record["region_id"] = region
+
+    source: dict[str, JsonValue] = {}
+    if cells.fcs_version is not None:
+        source["fcs_version"] = cells.fcs_version
+    if cells.expression is None:
+        source["region"] = cells.region
+    if source:
+        record["source"] = source
+    return record
+
+
 def read_population(
     entry: CellRegion,
     *,
     frame: str,
     calibration: Calibration | None,
     mask_dtype: np.dtype[np.integer] | None,
-) -> tuple[str, gpd.GeoDataFrame | None, ad.AnnData | None]:
+) -> tuple[dict[str, JsonValue], gpd.GeoDataFrame | None, ad.AnnData | None]:
     """Build selected circles and expression for one regional cell population.
 
-    Return the original region identifier even for a circles-only request.
+    Keep the literal region on the table or, without a table, on the circles.
     A mask constrains the valid cell ID range. When circles are the target,
     their index also supplies an independent membership check.
     """
@@ -112,9 +130,10 @@ def read_population(
     if entry.circles:
         circles = _make_shapes(cells.cell_ids, cells.coordinates, frame=frame, calibration=calibration)
 
+    population = _population_record(source.region, cells)
     expression = cells.expression
     if expression is None:
-        return cells.region, circles, None
+        return population, circles, None
 
     mask_key = entry.raster.mask.key if entry.raster and entry.raster.mask else None
     target_ids = None
@@ -149,4 +168,4 @@ def read_population(
             expected_instance_ids=target_ids,
         )
 
-    return cells.region, circles, linked
+    return population, circles, linked

@@ -55,12 +55,12 @@ def test_cim_pair_with_processor_cells(tmp_path: Path, runner: CliRunner, monkey
         assert get_table_keys(run.tables["reg001_table"]) == ("reg001_cell_circles", "region", "cell_id")
         assert run.shapes["reg001_cell_circles"].index.tolist() == [7, 2, 11]
         product = json_object(scan.attrs, "spatialdata_io", "elements", "fullres_image")
-        region = json_object(run.attrs, "akoya", "regions", "reg001")
-        assert (
-            json_object(product, "source")["acquisition_software"] == region["software"] == "CODEX Instrument Manager"
-        )
+        paired = json_object(run.attrs, "spatialdata_io", "elements", "reg001_fullres_image")
+        assert product["acquisition_id"] == "region_001"
+        assert paired == {**product, "acquisition_id": "reg001"}
+        assert json_object(product, "source")["acquisition_software"] == "CODEX Instrument Manager"
         channels = json_records(product["channels"])
-        assert [ch["marker"] for ch in channels] == [ch["biomarker"] for ch in json_records(region["channels"])]
+        assert [ch["marker"] for ch in channels] == ["DAPI", "CD3"]
         assert [json_object(ch, "source")["page_index"] for ch in channels] == [0, 3]
         for data, key, frame in ((scan, "fullres_image", "global"), (run, "reg001_fullres_image", "image_um")):
             assert list(data.images) == [key]
@@ -153,7 +153,7 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
     np.testing.assert_array_equal(reopened.data, original.X.data)
     np.testing.assert_array_equal(reopened.indices, original.X.indices)
     np.testing.assert_array_equal(reopened.indptr, original.X.indptr)
-    assert stored.attrs["akoya"] == expected.attrs["akoya"]
+    assert stored.attrs == expected.attrs
     np.testing.assert_array_equal(stored.labels["reg001_cell_labels"].values, mask)
     query = stored.query.bounding_box(
         axes=xy,
@@ -204,6 +204,7 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
         folder.mkdir(parents=True)
         tifffile.imwrite(folder / f"{region}_cyc10_ch002_DAPI.tif", plane + 7)
         tifffile.imwrite(folder / f"{region}_cyc2_cha001_DAPI.tif", plane)
+        tifffile.imwrite(folder / f"{region}_cyc9007199254740993_ch9007199254740995_DAPI-1.tif", plane + 9)
 
     output = tmp_path / "out.zarr"
     result = runner.invoke(
@@ -215,12 +216,20 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
     assert list(stored.images) == ["reg002_fullres_image"]
     assert not stored.tables
     image = stored.images["reg002_fullres_image"]
-    assert image.coords["c"].to_numpy().tolist() == ["DAPI", "DAPI-1"]
-    assert json_object(stored.attrs, "akoya", "regions", "reg002")["channels"] == [
-        {"biomarker": "DAPI", "cycle": 2, "channel": 1},
-        {"biomarker": "DAPI", "cycle": 10, "channel": 2},
+    # A literal manufacturer label takes precedence over a generated suffix.
+    assert get_channel_names(image) == ["DAPI", "DAPI-2", "DAPI-1"]
+    product = json_object(stored.attrs, "spatialdata_io", "elements", "reg002_fullres_image")
+    assert product["channels"] == [
+        {"name": "DAPI", "source_name": "DAPI", "marker": "DAPI", "source": {"cycle": "2", "channel": "1"}},
+        {"name": "DAPI-2", "source_name": "DAPI", "marker": "DAPI", "source": {"cycle": "10", "channel": "2"}},
+        {
+            "name": "DAPI-1",
+            "source_name": "DAPI-1",
+            "marker": "DAPI-1",
+            "source": {"cycle": "9007199254740993", "channel": "9007199254740995"},
+        },
     ]
-    np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7]))
+    np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7, plane + 9]))
 
 
 @pytest.mark.parametrize(

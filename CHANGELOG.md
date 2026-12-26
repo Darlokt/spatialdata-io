@@ -120,6 +120,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [Calibration and registration](docs/readers/codex.md#calibration-and-registration) ·
   [QPTIFF references](docs/readers/codex.md#qptiff-references)
 
+- **CODEX (breaking).** The [import record](docs/readers/codex.md#import-metadata)
+  in `sdata.attrs["spatialdata_io"]` replaces `sdata.attrs["akoya"]`.
+  Look up images, masks and populations by emitted key in `elements`.
+  Image channels follow C order and raster grids live in `acquisitions`.
+  Montage labels retain surrounding spaces. Invalid Processor and montage
+  labels and malformed FCS identifiers fail.
+
 - CODEX and Akoya QPTIFF reject singular registrations and transformations
   that overflow at the edges of an image or mask.
 
@@ -130,8 +137,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [Import metadata](docs/readers/akoya_qptiff.md#import-metadata)
 
 - Akoya QPTIFF and [CODEX](docs/readers/codex.md) keep XML versions with
-  their sources and omit the dataset-level `format_version`. Both recognize
-  hyphenated `-channels.csv` panels alongside the dot and underscore forms.
+  their sources and omit the dataset-level `format_version`. Source cycle
+  and channel IDs are decimal strings to preserve large values in JSON.
+  Both readers recognize hyphenated `-channels.csv` panels alongside
+  the dot and underscore forms.
 
 - Update bookmarks to the [reader guides](docs/readers/index.md),
   [Python API](docs/reference/api.md) and [CLI reference](docs/reference/cli.md).

@@ -16,6 +16,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     write_csv,
@@ -152,17 +153,25 @@ class TestCellTables:
             frame["cell_id"] = [str(2**53 + 1), "2", "11"]
             write_csv(tmp_path / "cells.csv", frame)
         else:
-            write_fcs(tmp_path / "cells.fcs")
-        table = codex(tmp_path).tables["table"]
+            write_fcs(tmp_path / "reg001_uncompensated.fcs")
+        result = codex(tmp_path)
+        table = result.tables["table" if source_format == "csv" else "reg001_table"]
         loaded = _round_trip(table, tmp_path, storage)
 
         assert loaded.obs["cell_id"].tolist() == table.obs["cell_id"].tolist()
         assert loaded.var_names.tolist() == table.var_names.tolist()
+        assert loaded.uns["spatialdata_io_source_region"] == "1"
         if source_format == "csv":
+            assert set(json_object(result.attrs, "spatialdata_io")) == {"reader", "package_version"}
+            assert "spatialdata_io_compensation" not in loaded.uns
+            assert get_table_keys(loaded) == ("cell_circles", "region", "cell_id")
             assert loaded.obs["optional"].tolist() == ["0.25", "", "0.75"]
             assert loaded.obs["note"].tolist() == ["NA", "NULL", "sample"]
         else:
+            assert loaded.uns["spatialdata_io_compensation"] == "uncompensated"
+            assert get_table_keys(loaded) == ("reg001_cell_circles", "region", "cell_id")
             assert loaded.var["marker"].tolist() == ["CD45", "DNA"]
+
         assert isinstance(table.X, sparse.csr_array)
         assert isinstance(loaded.X, sparse.csr_matrix | sparse.csr_array)
         np.testing.assert_array_equal(loaded.X.data, table.X.data, strict=True)

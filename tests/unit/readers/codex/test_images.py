@@ -13,6 +13,7 @@ from xarray import DataArray
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object, json_records
 from tests.integration.readers.codex._fixtures import write_uploader_montage
 
 if TYPE_CHECKING:
@@ -65,7 +66,12 @@ class TestReadImage:
 
     def test_montage_generates_names_in_output_order(self, tmp_path: Path) -> None:
         path, pixels = write_uploader_montage(tmp_path, "reg001")
-        image = codex(path, data_axes="CTYX").images["reg001_fullres_image"]
+        result = codex(path, data_axes="CTYX")
+        image = result.images["reg001_fullres_image"]
+        channels = json_records(
+            json_object(result.attrs, "spatialdata_io", "elements", "reg001_fullres_image")["channels"]
+        )
+        assert channels[2] == {"name": "cyc002_ch001", "cycle": 2, "channel": 1}
         assert isinstance(image, DataArray)
         assert image.c.values.tolist() == [
             "cyc001_ch001",
@@ -81,7 +87,10 @@ class TestReadImage:
         ("data", "match"),
         [
             pytest.param(b"A\nB\nC\nD\n \nF", "nonblank", id="blank"),
-            pytest.param(b"A\x00B", "NUL", id="nul"),
+            pytest.param(b"A\vB\nC\nD\nE\nF\n", "portable", id="vertical-tab"),
+            pytest.param(b"A\t\nB\nC\nD\nE\nF\n", "portable", id="trailing-tab"),
+            pytest.param(b"A\x00B", "portable", id="nul"),
+            pytest.param(b"/private/host", "portable", id="path"),
             pytest.param(b"\xff", "UTF-8 or BOM-marked", id="invalid-encoding"),
             pytest.param(b"x" * (1024**2 + 1), "at most 1 MiB", id="bounded-read"),
         ],
@@ -93,6 +102,13 @@ class TestReadImage:
         with pytest.raises(ReaderFormatError, match=match) as error:
             codex(path)
         assert any(str(sidecar) in note for note in error.value.__notes__)
+
+    def test_unsafe_embedded_label_cannot_be_replaced_by_a_sidecar(self, tmp_path: Path) -> None:
+        path, _ = write_uploader_montage(tmp_path, "reg001", labels=["../private", *"BCDEF"])
+        (tmp_path / "channelNames.txt").write_text("A\nB\nC\nD\nE\nF\n")
+        with pytest.raises(ReaderFormatError, match="portable") as error:
+            codex(path)
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_shared_channel_count_must_match_each_montage(self, tmp_path: Path) -> None:
         first, _ = write_uploader_montage(tmp_path, "reg001")

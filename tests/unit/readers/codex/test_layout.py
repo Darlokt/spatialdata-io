@@ -116,7 +116,13 @@ class TestDiscoverLayout:
             discover_layout(tmp_path)
 
     @pytest.mark.parametrize(
-        "filename", ["reg001_cyc000_cha001_A.tif", "reg001_cyc001_ch000_A.tif", "reg001_cyc001_ch001_ .tif"]
+        "filename",
+        [
+            "reg001_cyc000_cha001_A.tif",
+            "reg001_cyc001_ch000_A.tif",
+            "reg001_cyc001_ch001_ .tif",
+            "reg001_cyc001_ch001_.tif",
+        ],
     )
     def test_invalid_marker_cannot_supply_a_plane_or_a_scan_owner(self, tmp_path: Path, filename: str) -> None:
         (tmp_path / filename).touch()
@@ -131,6 +137,15 @@ class TestDiscoverLayout:
         assert list(codex(tmp_path, elements=("fullres_image",), fullres_image_file=scan).images) == [
             "reg001_fullres_image"
         ]
+
+    def test_invalid_marker_cannot_disappear_from_a_stack(self, tmp_path: Path) -> None:
+        region = tmp_path / "stitched" / "reg001"
+        region.mkdir(parents=True)
+        (region / "reg001_cyc001_ch001_CD3.tif").touch()
+        (region / "reg001_cyc001_ch002_.tif").touch()
+
+        with pytest.raises(ReaderFormatError, match="positive cycle and channel"):
+            discover_layout(tmp_path)
 
     def test_marker_must_match_parent_region(self, tmp_path: Path) -> None:
         region = tmp_path / "stitched" / "reg001"

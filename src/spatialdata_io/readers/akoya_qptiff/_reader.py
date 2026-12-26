@@ -31,6 +31,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._akoya._images import read_scan
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source, scan_record
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Affine
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._akoya._images import QpiChannel, QpiScan
+    from spatialdata_io.readers._akoya._images import QpiScan
     from spatialdata_io.readers._akoya._transforms import Placement
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -144,32 +145,15 @@ def _display_names(scan: QpiScan, names: tuple[str, ...] | None) -> tuple[str, .
     return names
 
 
-def _scan_source(scan: QpiScan) -> dict[str, JsonValue]:
-    """Keep XML versions, producer and nominal pitch with the encoding that declares them."""
-    source: dict[str, JsonValue] = {"generation": scan.generation}
-    if scan.description_version is not None:
-        source["description_version"] = scan.description_version
-    elif scan.page_versions:
-        source["page_versions"] = list(scan.page_versions)
-    if scan.software is not None:
-        source["acquisition_software"] = scan.software
-    if scan.nominal_pixel_size_um is not None:
-        source["nominal_pixel_size_um"] = scan.nominal_pixel_size_um
-    return source
-
-
 def _acquisition_record(region: Region, grid: Placement) -> dict[str, JsonValue]:
     """Describe the shared grid and retain the reference evidence if its image is omitted."""
     scan = region.reference
-    source: dict[str, JsonValue] = {
-        "scan_stem": region.stem,
-        "reference_encoding": region.reference_encoding,
-        "shape_yx": list(grid.shape),
-    }
-    if scan.stage_position_um is not None:
-        source["stage_position_um"] = list(scan.stage_position_um)
-    if not any(image.scan is scan for image in region.images):
-        source["reference"] = _scan_source(scan)
+    source = reference_source(
+        scan,
+        region.stem,
+        region.reference_encoding,
+        reference_only=not any(image.scan is scan for image in region.images),
+    )
     if region.xpd or region.channels_csv:
         source.update(
             read_sidecars(
@@ -179,40 +163,7 @@ def _acquisition_record(region: Region, grid: Placement) -> dict[str, JsonValue]
                 channel_count=len(scan.channels),
             )
         )
-    record: dict[str, JsonValue] = {"frame": grid.frame, "units": grid.unit, "source": source}
-    if scan.slide_id is not None:
-        record["slide_id"] = scan.slide_id
-    if scan.pixel_size_um is not None:
-        record["spacing_xy_um"] = list(scan.pixel_size_um)
-    return record
-
-
-def _channel_record(channel: QpiChannel, name: str) -> dict[str, JsonValue]:
-    """Distinguish a display override, a unique channel ID and the original measurement."""
-    source = channel.source_fields()
-    record: dict[str, JsonValue] = {"name": name, "channel_id": channel.channel_id, "source": source}
-    if channel.sample is not None:
-        source["sample"] = channel.sample
-    if label := channel.matching_name:
-        record["source_name"] = label
-    if channel.biomarker is not None:
-        record["marker"] = channel.biomarker
-        if channel.profile is not None and channel.profile.marker != channel.biomarker:
-            source["profile_marker"] = channel.profile.marker
-    elif channel.profile is not None:
-        record["marker"] = channel.profile.marker
-    if channel.profile is not None and channel.profile.clone is not None:
-        record["clone"] = channel.profile.clone
-    return record
-
-
-def _image_record(scan: QpiScan, acquisition_id: str, names: tuple[str, ...]) -> dict[str, JsonValue]:
-    """Keep annotated channels in C order. RGB sample roles alone carry no measurement annotations."""
-    record: dict[str, JsonValue] = {"acquisition_id": acquisition_id, "source": _scan_source(scan)}
-    first = scan.channels[0]
-    if first.sample is None or first.matching_name or first.quantities or first.page_cycle is not None:
-        record["channels"] = [_channel_record(ch, name) for ch, name in zip(scan.channels, names, strict=True)]
-    return record
+    return acquisition_record(grid, scan.pixel_size_um, source=source, slide_id=scan.slide_id)
 
 
 def _assemble(layout: QpiLayout, names: tuple[str, ...] | None, raster: RasterOptions) -> SpatialData:
@@ -238,14 +189,13 @@ def _assemble(layout: QpiLayout, names: tuple[str, ...] | None, raster: RasterOp
                 placement=grid,
                 context=SourceIdentity("akoya_qptiff", image.key),
             )
-            elements[image.key] = _image_record(image.scan, acquisition_id, coordinates)
+            elements[image.key] = scan_record(image.scan, acquisition_id, coordinates)
 
         if mask := region.mask:
             labels[mask.key], _ = read_mask(
                 mask.source, grid, options=raster, context=SourceIdentity("akoya_qptiff", "segmentation mask")
             )
-            matrix = mask.source.to_image or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-            elements[mask.key] = {"acquisition_id": acquisition_id, "labels_to_image": [list(row) for row in matrix]}
+            elements[mask.key] = mask_record(acquisition_id, mask.source)
 
     result = SpatialData(images=images, labels=labels)
     record = set_reader_provenance(result.attrs, reader="akoya_qptiff")

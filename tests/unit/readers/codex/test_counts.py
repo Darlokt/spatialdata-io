@@ -54,6 +54,8 @@ class TestReadCellTable:
     @pytest.mark.parametrize(
         ("old", "new", "match"),
         [
+            (b"FCS3.1", b"BAD3.1", "FCS version"),
+            (b"FCS3.1", b"FCS/ab", "FCS version"),
             (b"$TOT/3/", b"$TOT/9/", "TOT"),
             (b"$P11S/DNA/", b"$P17S/DNA/", "ordinals"),
             (b"$NEXTDATA/0/", b"$NEXTDATA/1/", "list-mode"),
@@ -77,6 +79,7 @@ class TestReadCellTable:
             .replace(b"$P1S/", b"$QQ1S/")
         )
         cells = read_cells(_source(path), full=True)
+        assert cells.fcs_version == "3.0"
         assert cells.expression is not None
         assert cells.expression.var["marker"].tolist() == ["ABC", "ABC"]
 

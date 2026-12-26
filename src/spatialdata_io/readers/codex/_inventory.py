@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, group_scans, is_qptiff
+from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 from spatialdata_io.readers.codex._schemas import CELL_TABLE
@@ -51,7 +52,7 @@ _CELL_FORMATS: dict[str, Literal["csv", "fcs"]] = {".csv": "csv", ".fcs": "fcs"}
 _TABLE_SIDECARS = frozenset({"channels.csv", "channelnames_report.csv", "tilemap.csv", "regionmap.csv"})
 _IMAGE_SUFFIXES = frozenset({".tif", ".tiff", ".btf"})
 _REGION = re.compile(r"reg([0-9]+)", re.IGNORECASE)
-_MARKER = re.compile(r"(reg[0-9]+)_cyc([0-9]+)_cha?([0-9]+)_(.+)\.tiff?", re.IGNORECASE)
+_MARKER = re.compile(r"(reg[0-9]+)_cyc([0-9]+)_cha?([0-9]+)_(.*)\.tiff?", re.IGNORECASE | re.DOTALL)
 _MONTAGE = re.compile(r"(reg[0-9]+)_montage\.tiff?", re.IGNORECASE)
 _SCAN_REGION = re.compile(r"(?:^|[^a-z0-9])(reg[0-9]+)(?![a-z0-9])", re.IGNORECASE)
 _TABLE = re.compile(r"(?:^|_)(reg[0-9]+)_(?:un)?compensated\.(?:csv|fcs)$", re.IGNORECASE)
@@ -122,6 +123,7 @@ class ImageCandidates:
     montages: list[Path] = field(default_factory=list)
     markers: list[tuple[Path, re.Match[str]]] = field(default_factory=list)
     scans: list[tuple[ScanName, ScanGroup]] = field(default_factory=list)
+    acquisition_id: str = "flat"
     prefix: str = ""
 
 
@@ -168,9 +170,9 @@ def _scan(root: DatasetRoot, group: ScanGroup) -> ScanName:
 
 
 def marker_id(match: re.Match[str]) -> tuple[int, int, str] | None:
-    """Require one-based Processor indices and a nonblank literal marker name."""
+    """Require one-based Processor indices and a portable literal marker name."""
     cycle, channel, marker = int(match[2]), int(match[3]), match[4]
-    return (cycle, channel, marker) if cycle and channel and marker.strip() else None
+    return (cycle, channel, marker) if cycle and channel and portable_text(marker) else None
 
 
 def _marker_region(path: Path, match: re.Match[str]) -> str:
@@ -369,9 +371,12 @@ class Inventory:
         ranks = {stem: index for index, stem in enumerate(sorted(anonymous), 1)}
         for name, choices in self.regions.items():
             if _REGION.fullmatch(name):
+                choices.acquisition_id = name
                 choices.prefix = f"{name}_"
-            elif name in ranks and len(anonymous) > 1:
-                choices.prefix = f"scan_{ranks[name]:03d}_"
+            elif name in ranks:
+                choices.acquisition_id = f"scan_{ranks[name]:03d}"
+                if len(anonymous) > 1:
+                    choices.prefix = f"{choices.acquisition_id}_"
 
 
 def collect_inventory(  # noqa: PLR0913 - Distinct roles determine which directories to visit.

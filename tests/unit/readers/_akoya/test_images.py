@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from typing import TYPE_CHECKING
-from xml.sax.saxutils import escape
 
 import numpy as np
 import pytest
@@ -161,61 +159,3 @@ class TestReadScan:
         )
         assert isinstance(data, DataArray)
         np.testing.assert_array_equal(data.data.compute(), np.stack((_PIXELS, _PIXELS + 1)))
-
-
-class TestSourceFields:
-    def test_reagent_metadata_only_enriches_matched_measured_channels(self, tmp_path: Path) -> None:
-        profile = escape(
-            json.dumps(
-                {
-                    "experimentDescription": {
-                        "operatorName": "private-operator",
-                        "wells": [
-                            {
-                                "items": [
-                                    {"markerName": "CD4", "clone": "EPR6855", "barcode": "BX003", "dye": "CY5"},
-                                    {"markerName": "CD3", "clone": "../private", "reporter": "RX002", "exposure": 20},
-                                    {"markerName": "Other", "clone": "unmatched-clone"},
-                                ]
-                            },
-                        ],
-                    },
-                }
-            )
-        )
-        path = tmp_path / "channels.qptiff"
-        write_pages(
-            path,
-            [
-                replace(_BASE, scan_profile=profile, extra_xml="<ExposureTime>12000</ExposureTime>"),
-                replace(_BASE, marker="CD4"),
-                replace(_BASE, marker="CD8"),
-            ],
-        )
-        scan = inspect_scan(require_file(path), context=_CONTEXT)
-        assert [channel.source_fields() for channel in scan.channels] == [
-            {
-                "page_index": 0,
-                "band_name": "Fluor",
-                "exposure_us": 12000,
-                "profile_cycle": 1,
-                "profile_channel": 2,
-                "profile_exposure_ms": 20.0,
-                "profile_reporter": "RX002",
-            },
-            {
-                "page_index": 1,
-                "band_name": "Fluor",
-                "profile_cycle": 1,
-                "profile_channel": 1,
-                "profile_reagent_barcode": "BX003",
-                "profile_dye": "CY5",
-            },
-            {"page_index": 2, "band_name": "Fluor"},
-        ]
-        first, second, third = scan.channels
-        assert first.profile is not None
-        assert first.profile.clone is None
-        assert second.profile is not None
-        assert second.profile.clone == "EPR6855"
-        assert third.profile is None

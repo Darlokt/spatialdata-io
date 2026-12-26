@@ -1,6 +1,6 @@
-"""Read one CODEX regional cell table (CSV or FCS 3.1) with optional sparse expression.
+"""Read one CODEX regional cell table (CSV or FCS) with optional sparse expression.
 
-The processor writes one table per region, as CSV or as FCS 3.1 list-mode
+The processor writes one table per region, as CSV or as FCS list-mode
 events, with compensated and uncompensated variants (``reg001_compensated.csv``,
 ``reg001_uncompensated.fcs``, ...). Both containers carry the same named fields,
 described in :mod:`spatialdata_io.readers.codex._schemas`.
@@ -13,6 +13,8 @@ CSV
 FCS
     The readfcs decoder loads all events eagerly. ``$PnN`` keywords name
     the fields and optional ``$PnS`` keywords label expression markers.
+    The input closes after decoding. Keep the header version with the
+    population even when only centroid circles are requested.
 
 Full and geometry-only reads share the same identity and position validation.
 A circles-only CSV read projects just cell ID, region and XY. FCS decoding
@@ -21,7 +23,10 @@ annotations and constructs expression.
 
 References
 ----------
-- https://help.codex.bio/codex/processor/technical-notes/fcs-format
+- `Akoya, Processor cell measurements
+  <https://help.codex.bio/codex/processor/technical-notes/fcs-format>`_
+- `ISAC, FCS 3.1 file format
+  <https://www.citometriagic.it/wp-content/uploads/2025/02/FCS_3_1.pdf>`_
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ from spatialdata_io.readers.codex._schemas import (
     fcs_columns,
     region_name,
     validate_csv_annotations,
+    validate_fcs_identifier,
     validate_fcs_metadata,
     validate_observations,
 )
@@ -90,6 +96,7 @@ class Cells:
     cell_ids: npt.NDArray[np.uint64]
     coordinates: npt.NDArray[np.number]
     region: str
+    fcs_version: str | None
 
 
 def _csr_expression(values: npt.NDArray[np.number]) -> sparse.csr_array:
@@ -156,19 +163,22 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     return obs, Expression(expression, var)
 
 
-def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expression | None]:
+def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expression | None, str]:
     """Read FCS events and distinguish parameter IDs from marker labels."""
     # ReadFCS forwards file-like inputs to FlowIO despite its path-only annotation.
     # Own the handle so even unexpected low-level parser failures close it.
     read_fcs = cast("Callable[[BinaryIO], readfcs.ReadFCS]", readfcs.ReadFCS)
-    try:
-        with path.open("rb") as handle:
+    with path.open("rb") as handle:
+        validate_fcs_identifier(handle.read(6))
+        handle.seek(0)
+        try:
             source = read_fcs(handle)
-    except ValueError as error:
-        # FlowIO can fail while advancing to a second advertised dataset.
-        message = f"Expected one readable list-mode FCS dataset. Found {error!s}."
-        raise ReaderFormatError(message) from error
+        except ValueError as error:
+            # FlowIO can fail while advancing to a second advertised dataset.
+            message = f"Expected one readable list-mode FCS dataset. Found {error!s}."
+            raise ReaderFormatError(message) from error
 
+    version = source.header["version"]
     frame = source.data
     columns = fcs_columns(source.meta, source.channels, frame.shape)
     features, metadata = cell_columns(columns, native=True)
@@ -177,14 +187,14 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
     validate_fcs_metadata(obs)
     obs["cell_id"] = fcs_cell_ids(obs["cell_id"])
     if not full:
-        return obs, None
+        return obs, None, version
 
     values = frame[features].to_numpy(dtype=expression_dtype(frame, features), copy=False)
     var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
     if any(f"p{i}s" in source.meta for i in range(1, len(columns) + 1)):
         markers = [source.meta.get(f"p{i}s", "") for i in range(1, len(columns) + 1)]
         var["marker"] = pd.Series(markers, index=columns, dtype=STRING_DTYPE).reindex(features)
-    return obs, Expression(_csr_expression(values), var)
+    return obs, Expression(_csr_expression(values), var), version
 
 
 def read_cells(source: CellTableSource, *, full: bool, expected_region: str | None = None) -> Cells:
@@ -196,8 +206,9 @@ def read_cells(source: CellTableSource, *, full: bool, expected_region: str | No
     path = source.path
     with reading(CELL_TABLE, path):
         if source.kind == "fcs":
-            obs, expression = _read_fcs(path, full=full)
+            obs, expression, version = _read_fcs(path, full=full)
         else:
+            version = None
             obs, expression = _read_csv(path, full=full, native=source.native)
 
         coordinates = validate_observations(obs)
@@ -209,4 +220,4 @@ def read_cells(source: CellTableSource, *, full: bool, expected_region: str | No
         obs.columns = sanitize_column_names(
             list(obs.columns), source="codex: the cell table header", reserved=REQUIRED_COLUMNS
         )
-    return Cells(obs, expression, identifiers, coordinates, region)
+    return Cells(obs, expression, identifiers, coordinates, region, version)

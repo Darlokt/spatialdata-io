@@ -118,6 +118,9 @@ sample extrema, signal and scaling fields, camera settings and color.
 Matched `profile_` fields retain cycle, channel, exposure, wavelength,
 reporter, reagent barcode, dye and marker class. When a matched profile
 spells the page biomarker differently, `profile_marker` retains its spelling.
+The reader stores `imaging_cycle_zero_based`, `profile_cycle` and
+`profile_channel` as decimal strings to preserve large identifiers in JSON.
+The page cycle starts at zero and the profile indices start at one.
 Unknown fields are ignored. Measured values retain their original order and scale.
 
 ## Supported layouts

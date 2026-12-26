@@ -97,7 +97,7 @@ class RegionMask:
 class RasterSource:
     """A reference grid with its selected image and segmentation products."""
 
-    region: str
+    acquisition_id: str
     reference: TiffImage | ScanReference
     image_key: str | None
     mask: RegionMask | None
@@ -237,7 +237,10 @@ def _marker_planes(choices: ImageCandidates) -> tuple[list[Path], tuple[tuple[in
     for path, match in choices.markers:
         marker = marker_id(match)
         if marker is None:
-            message = f"Expected positive cycle and channel numbers and a nonblank marker name. Found {path.name!r}."
+            message = (
+                f"Expected positive cycle and channel numbers and a nonblank marker name safe for portable metadata. "
+                f"Found {path.name!r}."
+            )
             raise ReaderFormatError(message)
         ordered.append((marker, path))
 
@@ -324,7 +327,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
 
     prefix = choices.prefix
     labels = RegionMask(prefix + "cell_labels", mask) if mask is not None else None
-    return RasterSource(region, reference, prefix + "fullres_image" if emit else None, labels)
+    return RasterSource(choices.acquisition_id, reference, prefix + "fullres_image" if emit else None, labels)
 
 
 def _bind(own: set[str], other: set[str], requested: tuple[str, ...] | None, *, explicit: bool) -> dict[str, str]:

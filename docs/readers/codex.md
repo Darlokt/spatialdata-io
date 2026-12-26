@@ -82,19 +82,56 @@ an anonymous reference therefore use `reg001_table` and `fullres_image`.
 Circles follow the table's naming and masks follow the image's naming.
 For unnumbered scans see [QPTIFF references](#qptiff-references).
 
-`sdata.attrs["akoya"]["regions"]` records each associated region. Its
-`products` entries give the emitted `key` and `source_region` selector.
-The regional `source_region` preserves the literal cell region. QPTIFF metadata
-retains the complete `scan_stem`, measured spacing and stage coordinates
-when available. Channel summaries describe emitted marker sets and QPTIFF
-images.
+## Import metadata
 
-Each QPTIFF region records the QPI XML `description_version` when all measured
-pages agree. If declarations differ, `page_versions` follows measurement
-order and uses `None` for a missing declaration. The optional
-`sdata.attrs["akoya"]["experiment_version"]` comes from `experiment.json`.
-Acquisition software and FCS encodings have independent versions.
-CODEX omits the dataset-level `format_version`.
+Start with an emitted key. For the [quick conversion](#quick-conversion),
+`sdata.attrs["spatialdata_io"]["elements"]["reg001_table"]["region_id"]`
+is `"reg001"`. For an image, follow its `acquisition_id` to the reference
+grid. This example uses the [Processor layout](#akoya-processor-images-and-tables).
+
+```python
+from spatialdata_io import codex
+
+sdata = codex("run", elements=("fullres_image",), regions=("reg001",))
+metadata = sdata.attrs["spatialdata_io"]
+image = metadata["elements"]["reg001_fullres_image"]
+grid = metadata["acquisitions"][image["acquisition_id"]]
+channels = image["channels"]
+```
+
+The same lookup works after reopening the Zarr store. The record describes
+the import. After renaming, subsetting or combining datasets, use the native
+elements for current coordinates, channel names and links.
+
+| Record | Contents |
+| --- | --- |
+| `metadata` | `reader="codex"` and `package_version`. A selected experiment's declared version goes in `dataset.source.experiment.version`. Current exports have no dataset-level `format_version`. Empty sections are omitted. |
+| `grid` | Final `frame` and `units` (`micrometer` or `pixel`), native `source.shape_yx`, available `slide_id` and measured `spacing_xy_um`. The optional `image_to_table` matrix maps image pixels to native table pixels before calibration. |
+| Image or mask | The `acquisition_id` is `regNNN` for a numbered reference, `flat` for an anonymous TIFF or `scan_NNN` for an unnumbered scan, including `scan_001` for a lone scan. Masks record `labels_to_image`, identity on coincident grids. A mask alone retains its grid without an image entry. |
+| Cell population | The table entry keeps the export's numbered `region_id` and the selected FCS file's `source.fcs_version` when available. With circles alone, their entry keeps those fields and the literal `source.region`. A flat CSV table needs no element entry. |
+
+The population and raster can have different identifiers. For example,
+`reg001_compensated.csv` can contain region `"001"` beside `stitched.tif`.
+The table group is `reg001`, the table keeps `"001"` in `uns`, and the
+image uses acquisition `flat`. Registration preserves all three facts.
+
+### Image channels
+
+Each `channels[i]["name"]` matches the native C coordinate at position
+`i`. A supplied label survives as `source_name`, including repeats.
+
+- Processor filenames declare the `marker`, `source.cycle` and `source.channel`.
+  Cycle and channel IDs are decimal strings without leading zeros. This
+  preserves large IDs in JSON readers that use double precision.
+- Nolan montages derive one-based `cycle` and `channel` from the grid.
+  Labels alone do not establish markers. Generated names omit `source_name`.
+- QPTIFF uses the [Akoya scan fields](akoya_qptiff.md#import-metadata).
+  The grid source includes `scan_stem`, `reference_encoding` and available
+  `stage_position_um`. The image source retains acquisition software and
+  XML `description_version` or aligned `page_versions`. When the image is
+  omitted, find its declarations in `grid["source"]["reference"]`.
+- For flat TIFF stacks and plain RGB, read the native C axis directly.
+  Colour roles and positions alone produce no channel records.
 
 ### AnnData tables
 
@@ -154,8 +191,9 @@ The processing directory is optional. Regional files can also be exported
 at the root. Region, cycle and channel numbers are positive. Each marker
 file contributes one plane. Planes must share shape, dtype and any declared
 physical spacing. Channels follow numeric cycle then channel order.
-Repeated markers keep their source names in metadata. The image channel
-coordinates distinguish them as `DAPI`, `DAPI-1`, `DAPI-2` and so on.
+Repeated markers keep their source names in metadata. The reader reserves
+literal labels before suffixing duplicates. For example, `DAPI`, `DAPI`,
+`DAPI-1` become `DAPI`, `DAPI-2`, `DAPI-1`.
 Segmentation suffixes `_mask` and `_labels` exclude files from the intensity
 stack. A caller cannot turn a selected marker into a mask.
 
@@ -174,13 +212,33 @@ a `2 × 3 × Y × X` stack with labels `A B C D E F` keeps that order for
 `TCYX`. For a channel-major TIFF export or a `data_axes="CTYX"` override,
 the pixels and labels move together to `A D B E C F`.
 Repeated labels receive the same suffixes as Processor markers after reordering.
+Processor markers and montage labels must be printable and portable.
+Labels such as `F4/80` are valid. Absolute paths and URLs fail.
 
 Complete embedded ImageJ labels take precedence over the nearest `channelNames.txt`
 up to the input root. This file may be shared across regions. It must contain
 one nonblank name per stored plane of each montage that uses it, in UTF-8
-with an optional BOM or BOM-marked UTF-16, up to 1 MiB. Without either
-source, names start at `cyc001_ch001` in output order. Mask-only reads skip
-the label file.
+with an optional BOM or BOM-marked UTF-16, up to 1 MiB. LF, CRLF and CR
+separate names. Leading and trailing spaces are part of the name. Tabs
+and other control characters fail validation. Without either source, names
+start at `cyc001_ch001` in output order. Mask-only reads skip the label file.
+
+For a deposit containing several samples, pass the sample folder containing
+the regional montages and their shared label file. For example, select the
+first region of [sample 6371v1](https://www.ebi.ac.uk/biostudies/bioimages/studies/S-BIAD859)
+with either command below. Both write a single store.
+
+```python
+from spatialdata_io import codex
+
+sdata = codex("stitched/6371v1", elements=("fullres_image",), regions=("reg001",))
+sdata.write("montage.zarr")
+```
+
+```bash
+python -m spatialdata_io codex -i stitched/6371v1 -o montage.zarr \
+    --elements fullres_image --regions reg001
+```
 
 Original tile-local Nolan segmentations require prior conversion to
 regional coordinates. Raw acquisition tiles are unsupported.
@@ -388,9 +446,10 @@ limits apply to OME pixel sizes on the native grid.
 - Require one literal CSV region throughout the table before comparing
   equivalent numeric spellings such as `001`, `1` and `reg001` to a
   numbered artifact. Flat regions may include `0`. Numeric FCS regions
-  must be positive integers. FCS requires one list-mode dataset with
-  consistent event and parameter counts, ordered unique PnN fields and
-  optional PnS markers belonging to those parameters.
+  must be positive integers. FCS requires a six-byte identifier such as
+  `FCS3.1` and one list-mode dataset with consistent event and parameter
+  counts, ordered unique PnN fields and optional PnS markers belonging
+  to those parameters.
 - CSV accepts quoted commas, multiline data and literal empty annotation
   strings. Use a single physical header line. Required values cannot be
   empty. NUL characters fail. Unsigned IDs accept decimal or hexadecimal

@@ -16,9 +16,13 @@ acquisition channels as C, and one best-focus Z plane. The reader flattens
 T and C in cycle-major order, preserving the acquisition-channel order
 within each cycle. Complete ImageJ labels have priority over the nearest
 ``channelNames.txt``, followed by generated cycle/channel identifiers.
-Discovery reads each selected sidecar once, up to 1 MiB. Names follow
-their planes through axis reordering. Repeated marker and montage labels
-receive numeric suffixes in output order.
+Discovery reads each selected sidecar once, up to 1 MiB. Only line endings
+are removed. Names follow their planes through axis reordering. Repeated
+labels receive numeric suffixes in output order, reserving literal names.
+The same ordered measurements supply the C coordinates and import record.
+Processor cycle and channel IDs use decimal strings to preserve wide IDs
+in JSON. Montage positions are numeric indices into the grid. A label alone
+cannot establish a marker.
 
 A flat TIFF declares RGB samples with ``PhotometricInterpretation`` RGB (or
 JPEG-compressed YCbCr), and a fourth alpha sample with ``ExtraSamples``. OME
@@ -51,16 +55,17 @@ References
 from __future__ import annotations
 
 import codecs
+import io
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import dask.array as da
-import pandas as pd
-from anndata.utils import make_index_unique
 from spatialdata.models import Image2DModel
 
-from spatialdata_io.readers._akoya._images import QpiScan, read_scan
+from spatialdata_io.readers._akoya._images import QpiScan, read_scan, unique_channel_ids
+from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._akoya._provenance import scan_record
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -75,6 +80,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._akoya._transforms import Placement
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -92,14 +98,21 @@ def read_montage_names(path: ArtifactFile) -> tuple[str, ...]:
 
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
-        names = tuple(name.strip() for name in data.decode(encoding).splitlines())
+        # Only physical line endings separate planes. Preserve spaces and expose controls to validation.
+        with io.StringIO(data.decode(encoding), newline=None) as lines:
+            names = tuple(line.removesuffix("\n") for line in lines)
     except UnicodeDecodeError as error:
         message = f"Expected UTF-8 or BOM-marked UTF-16 text. Found {error!s}."
         raise ReaderFormatError(message) from error
-    if any(not name or "\x00" in name for name in names):
-        message = "Expected nonblank channel names without NUL characters."
-        raise ReaderFormatError(message)
+    _check_labels(names)
     return names
+
+
+def _check_labels(names: tuple[str, ...]) -> None:
+    """Reject unsafe measurements at their source without rewriting valid labels such as F4/80."""
+    if any(portable_text(name) is None for name in names):
+        message = "Expected nonblank portable montage channel names."
+        raise ReaderFormatError(message)
 
 
 def _pixel_sizes(selection: TiffLevelSelection, override: str | None, grid: dict[str, int]) -> tuple[float | None, ...]:
@@ -137,24 +150,29 @@ class Montage:
     channels: int
     labels: tuple[str, ...] | None
 
-    def channel_names(self) -> list[str]:
-        """Align labels to cycle-major pixels before disambiguating duplicate names."""
-        if self.labels is None:
-            return [
-                f"cyc{cycle:03d}_ch{channel:03d}"
-                for cycle in range(1, self.cycles + 1)
-                for channel in range(1, self.channels + 1)
-            ]
-
+    def measurements(self) -> tuple[list[str], list[JsonValue]]:
+        """Pair each output plane with its one-based grid indices and optional literal label."""
         labels = self.labels
-        if "c" in self.axes and "t" in self.axes and self.axes.index("c") < self.axes.index("t"):
+        if labels and "c" in self.axes and "t" in self.axes and self.axes.index("c") < self.axes.index("t"):
             # A channel-major file stores all cycles of one channel together.
             labels = tuple(
                 labels[channel * self.cycles + cycle]
                 for cycle in range(self.cycles)
                 for channel in range(self.channels)
             )
-        return make_index_unique(pd.Index(labels)).tolist()
+
+        names = unique_channel_ids(labels, style="hyphen") if labels else []
+        channels: list[JsonValue] = []
+        for i in range(self.cycles * self.channels):
+            cycle, channel = divmod(i, self.channels)
+            record: dict[str, JsonValue] = {"cycle": cycle + 1, "channel": channel + 1}
+            if labels:
+                record["source_name"] = labels[i]
+            else:
+                names.append(f"cyc{cycle + 1:03d}_ch{channel + 1:03d}")
+            record["name"] = names[i]
+            channels.append(record)
+        return names, channels
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,18 +296,24 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
         labels = levels[0].metadata.imagej_labels
         if labels is not None and (len(labels) != cycles * channels or not all(label.strip() for label in labels)):
             labels = None
+        if labels is not None:
+            with reading(_IMAGE_CONTEXT, levels[0].path):
+                _check_labels(labels)
         source = Montage(levels[0], tuple(grid), cycles, channels, labels)
     x, y = sizes
     return TiffImage(source, (grid["y"], grid["x"]), None if x is None or y is None else (x, y), data_axes)
 
 
-def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions) -> DataArray | DataTree:
-    """Build a lazy CYX image with channel labels in the order of the output planes."""
+def read_image(
+    image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions, acquisition_id: str
+) -> tuple[DataArray | DataTree, dict[str, JsonValue]]:
+    """Build the lazy CYX image and its import record from one ordered set of measurements."""
     if isinstance(image, QpiScan):
-        return read_scan(
-            image, options=raster, channel_names=image.channel_ids, placement=placement, context=_IMAGE_CONTEXT
-        )
+        coordinates = image.channel_ids
+        scan = read_scan(image, options=raster, channel_names=coordinates, placement=placement, context=_IMAGE_CONTEXT)
+        return scan, scan_record(image, acquisition_id, coordinates)
 
+    record: dict[str, JsonValue] = {"acquisition_id": acquisition_id}
     source = image.source
     names: list[str] | None
     if isinstance(source, Montage):
@@ -298,7 +322,7 @@ def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterO
             montage.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c")
         )
         pixels = da.reshape(stack, (-1, *image.shape))
-        names = source.channel_names()
+        names, record["channels"] = source.measurements()
     elif isinstance(source, MarkerSet):
         planes = []
         for level, _ in source.planes:
@@ -307,7 +331,16 @@ def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterO
                 cyx, _ = normalize_cyx_image(plane, image.data_axes)
             planes.append(cyx[0])  # Inspection guarantees one channel per marker file.
         pixels = da.stack(planes)
-        names = make_index_unique(pd.Index([name for _, (_, _, name) in source.planes])).tolist()
+        names = unique_channel_ids([marker for _, (_, _, marker) in source.planes], style="hyphen")
+        record["channels"] = [
+            {
+                "name": name,
+                "source_name": marker,
+                "marker": marker,
+                "source": {"cycle": str(cycle), "channel": str(channel)},
+            }
+            for name, (_, (cycle, channel, marker)) in zip(names, source.planes, strict=True)
+        ]
     else:
         with reading(_IMAGE_CONTEXT):
             pixels, names = normalize_cyx_image(
@@ -315,7 +348,7 @@ def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterO
                 image.data_axes,
             )
 
-    return Image2DModel.parse(
+    result = Image2DModel.parse(
         pixels,
         dims=_IMAGE_AXES,
         c_coords=names,
@@ -324,3 +357,4 @@ def read_image(image: TiffImage | QpiScan, placement: Placement, raster: RasterO
         chunks=raster.image_chunks(),
         transformations={placement.frame: placement.transform},
     )
+    return result, record

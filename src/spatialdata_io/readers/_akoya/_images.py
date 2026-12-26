@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import dask.array as da
 from spatialdata.models import Image2DModel
@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
-    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _TIFF_RGB_AXES = {"S", "Y", "X"}
@@ -103,30 +102,6 @@ class QpiChannel:
     def matching_name(self) -> str | None:
         """A declared name usable for matching, independent of display names."""
         return self.biomarker or self.band
-
-    def source_fields(self) -> dict[str, JsonValue]:
-        """Project the measured page and matched protocol fields in their declared units."""
-        details: dict[str, JsonValue] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
-        details.update(
-            page_index=self.page_index,
-            band_name=self.band,
-            imaging_cycle_zero_based=self.page_cycle,
-        )
-
-        if self.profile is not None:
-            profile = self.profile
-            details.update(
-                profile_cycle=profile.cycle,
-                profile_channel=profile.channel,
-                profile_exposure_ms=profile.exposure_ms,
-                profile_wavelength_nm=profile.wavelength_nm,
-                profile_reporter=profile.reporter,
-                profile_reagent_barcode=profile.reagent_barcode,
-                profile_dye=profile.dye,
-                profile_marker_class=profile.marker_class,
-            )
-
-        return {key: value for key, value in details.items() if value is not None}
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,26 +169,28 @@ def _validate_pages(pages: Sequence[TiffPageMetadata]) -> tuple[int, int]:
     return _spatial_shape(first)
 
 
-def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
-    """Disambiguate repeated channel names without taking any literal source name."""
-    # Reserve later source names too. For CD3, CD3, CD3 (2), the duplicate must become CD3 (3).
+def unique_channel_ids(names: Sequence[str], *, style: Literal["parentheses", "hyphen"]) -> list[str]:
+    """Reserve literal names before allocating repeated measurements in output order."""
     taken = set(names)
-    seen: set[str] = set()
-    next_suffix: dict[str, int] = {}
-    ids = []
+    if len(taken) == len(names):
+        return list(names)
 
+    # A later literal DAPI-1 or CD3 (2) must win over an earlier duplicate.
+    counts: dict[str, int] = {}
+    ids: list[str] = []
     for name in names:
-        channel_id = name
-        if name in seen:
-            suffix = next_suffix.get(name, 2)
-            while (channel_id := f"{name} ({suffix})") in taken:
-                suffix += 1
-            next_suffix[name] = suffix + 1
-            taken.add(channel_id)
-        seen.add(name)
-        ids.append(channel_id)
-
-    return tuple(ids)
+        number = counts.get(name, 0)
+        candidate = name
+        if number:
+            while True:
+                candidate = f"{name} ({number + 1})" if style == "parentheses" else f"{name}-{number}"
+                if candidate not in taken:
+                    break
+                number += 1
+            taken.add(candidate)
+        counts[name] = number + 1
+        ids.append(candidate)
+    return ids
 
 
 def _sample_value(value: float | tuple[int | float, ...] | None) -> int | float | tuple[int | float, ...] | None:
@@ -249,7 +226,7 @@ def _channels(
     cycles = [declared_index(root, "ImagingCycle") for root in descriptions]
     records = match_profile(names, profile_channels(descriptions[0]), cim_cycles=cycles if cim else None)
 
-    ids = colors or _channel_ids([name or f"channel_{i}" for i, name in enumerate(names)])
+    ids = colors or unique_channel_ids([name or f"channel_{i}" for i, name in enumerate(names)], style="parentheses")
     channels = []
     for i, (page, root, profile) in enumerate(zip(pages, descriptions, records, strict=True)):
         cycle = cycles[i]
