@@ -1,7 +1,7 @@
-"""Register post-run H&E and immunofluorescence images for Atera and Xenium.
+"""Check 10x file versions and register post-run images for Atera and Xenium.
 
-The reader selects the files and destination frame. An Explorer matrix
-or matching landmarks place the image on the full-resolution DAPI grid.
+The reader selects the stains and destination frame. Discovery pairs each
+TIFF with its matching matrix or landmarks on the full-resolution DAPI grid.
 The registration changes the image transformation without resampling
 the pixels. Unregistered images keep the frame supplied by the reader.
 

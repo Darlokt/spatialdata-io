@@ -7,7 +7,7 @@ root attributes::
     library_ids = [b"<library ID>"]  # optional; exactly one when present
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8. Keep the literal producer label and a normalized form with the
+UTF-8 without embedded NUL. Keep the literal producer label and a normalized form with the
 ``spaceranger-`` prefix removed when present. The
 layout is recognized from the artifacts and their fields, including the
 feature-slice filename, segmentation directory and centroid properties.
@@ -15,7 +15,7 @@ feature-slice filename, segmentation directory and centroid properties.
 Consumed sources must come from one run. Known producer labels and known
 library IDs must agree across selected artifacts. The optional root
 ``version`` attribute declares the individual HDF5 schema. Count matrix
-versions are positive integers and feature-slice versions are text. These
+versions are positive integers. Feature-slice versions are text. These
 declarations are scoped by artifact type.
 
 Each bin directory has ``spatial/scalefactors_json.json``; at 8 µm in the
@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
+from spatialdata_io.readers._spaceranger import positive_scale, text_attribute
 from spatialdata_io.readers._utils.counts.h5 import decode_matrix_version
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
@@ -130,32 +131,22 @@ class FeatureSliceMetadata:
     cytassist: NDArray[np.float64] | None
 
 
-def _positive(values: dict[str, object], name: str) -> float:
-    """Read a positive numeric calibration value from strict JSON metadata."""
-    value = values.get(name)
-    # Strict JSON numbers are finite; booleans are ints in Python but never a size.
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        message = f"Expected a positive number. Found {name}={value!r}."
-        raise ReaderFormatError(message)
-    return float(value)
-
-
 def read_bin_scale_factors(
     path: ArtifactFile, size_um: int, *, reference_pixel_size: float | None = None
 ) -> ScaleFactors:
     """Read raster scales and validate the expected bin's nominal calibration."""
     values = read_json_object(path)
     factors = ScaleFactors(
-        hires=_positive(values, "tissue_hires_scalef"),
-        lowres=_positive(values, "tissue_lowres_scalef"),
-        microns_per_pixel=_positive(values, "microns_per_pixel"),
+        hires=positive_scale(values, "tissue_hires_scalef"),
+        lowres=positive_scale(values, "tissue_lowres_scalef"),
+        microns_per_pixel=positive_scale(values, "microns_per_pixel"),
     )
     if not all(math.isfinite(1 / factor) for factor in (factors.hires, factors.lowres)):
         message = "Expected finite inverse preview scales. Found unrepresentable preview scale."
         raise ReaderFormatError(message)
 
-    diameter = _positive(values, "spot_diameter_fullres")
-    bin_size = _positive(values, "bin_size_um")
+    diameter = positive_scale(values, "spot_diameter_fullres")
+    bin_size = positive_scale(values, "bin_size_um")
     if bin_size != size_um:
         message = f"Expected bin_size_um={size_um}. Found bin_size_um={bin_size!r}."
         raise ReaderFormatError(message)
@@ -177,16 +168,6 @@ def read_bin_scale_factors(
     return factors
 
 
-def _library_id(raw: object) -> str | None:
-    """Accept an absent ID, scalar text or one library in an array."""
-    if isinstance(raw, np.ndarray) and raw.ndim:
-        if raw.size != 1:
-            message = f"Expected exactly one library ID. Found {raw.size} library IDs."
-            raise ReaderFormatError(message)
-        raw = raw.reshape(-1)[0]
-    return None if raw is None else decode_hdf5_text(raw, attribute="library_ids")
-
-
 def read_run_metadata(path: ArtifactFile, *, feature_slice: bool = False) -> RunMetadata:
     """Read the selected HDF5 artifact's run identity and format declaration.
 
@@ -199,28 +180,31 @@ def read_run_metadata(path: ArtifactFile, *, feature_slice: bool = False) -> Run
     version: str | None = None
     try:
         with h5py.File(path, "r") as source:
-            labels: tuple[str, ...] = ()
-            if "software_version" in source.attrs:
-                text = decode_hdf5_text(source.attrs["software_version"], attribute="software_version")
-                version = text.removeprefix("spaceranger-") or text
-                labels = (text,)
-
-            library_id = _library_id(source.attrs.get("library_ids"))
-            declared: object = source.attrs.get("version")
-            if declared is None:
-                return RunMetadata(version, library_id, labels)
+            attrs = source.attrs
+            label = text_attribute(attrs, "software_version")
+            labels = () if label is None else (label,)
+            if label is not None:
+                version = label.removeprefix("spaceranger-") or label
+            library_id = text_attribute(attrs, "library_ids")
             if feature_slice:
                 return RunMetadata(
-                    version,
-                    library_id,
-                    labels,
-                    feature_slice_format_version=decode_hdf5_text(declared, attribute="version"),
+                    version, library_id, labels, feature_slice_format_version=text_attribute(attrs, "version")
                 )
 
-            return RunMetadata(version, library_id, labels, (decode_matrix_version(declared),))
+            declared: object = attrs.get("version")
+            versions = () if declared is None else (decode_matrix_version(declared),)
+            return RunMetadata(version, library_id, labels, versions)
     except Exception as error:
         add_source_note(error, SourceIdentity("visium_hd", artifact, version), path)
         raise
+
+
+def _agree(field: str, known: str | None, declared: str | None) -> str | None:
+    """Require matching declarations wherever the selected sources supply them."""
+    if known is not None and declared is not None and known != declared:
+        message = f"Expected {field}={known!r} shared by all consumed sources. Found {field}={declared!r}."
+        raise ReaderFormatError(message)
+    return known or declared
 
 
 def reconcile_run_metadata(counts: Sequence[ArtifactFile], *, feature_slice: ArtifactFile | None = None) -> RunMetadata:
@@ -250,29 +234,10 @@ def reconcile_run_metadata(counts: Sequence[ArtifactFile], *, feature_slice: Art
         artifact = "feature slice identity" if is_feature_slice else "count identity"
         context = SourceIdentity("visium_hd", artifact, candidate.spaceranger_version or version)
 
-        if candidate.spaceranger_version is not None:
-            if version is not None and candidate.spaceranger_version != version:
-                message = (
-                    f"Expected software_version={version!r} shared by all consumed sources. "
-                    f"Found software_version={candidate.spaceranger_version!r}."
-                )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, context, path)
-                raise failure
-            version = candidate.spaceranger_version
-            labels.update(candidate.spaceranger_version_labels)
-
-        if candidate.library_id is not None:
-            if library_id is not None and candidate.library_id != library_id:
-                message = (
-                    f"Expected library_id={library_id!r} shared by all known library IDs. "
-                    f"Found library_id={candidate.library_id!r}."
-                )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, context, path)
-                raise failure
-            library_id = candidate.library_id
-
+        with reading(context, path):
+            version = _agree("software_version", version, candidate.spaceranger_version)
+            library_id = _agree("library_id", library_id, candidate.library_id)
+        labels.update(candidate.spaceranger_version_labels)
         matrix_versions.update(candidate.count_matrix_format_versions)
         if is_feature_slice:
             feature_version = candidate.feature_slice_format_version
@@ -358,7 +323,7 @@ def read_feature_slice_metadata(path: ArtifactFile) -> FeatureSliceMetadata:
     microscope = _matrix_pair(matrices, "microscope")
     cytassist = _matrix_pair(matrices, "cytassist")
 
-    pitch = _positive(values, "spot_pitch")
+    pitch = positive_scale(values, "spot_pitch")
     if pitch != SPOT_PITCH_UM:
         message = f"Expected the supported 2 micrometre HD grid pitch. Found spot_pitch={pitch!r}."
         raise ReaderFormatError(message)

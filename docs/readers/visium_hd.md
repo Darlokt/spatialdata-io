@@ -14,7 +14,7 @@ Pass the directory containing `binned_outputs/`. Keep the native
 `square_002um/spatial/` positions and scale factors for images, segmentation
 and reproducible placement across bin selections. The native count matrix
 is optional when reading only larger bins. See [supported layouts](#supported-layouts)
-for the Space Ranger 3.0, 3.1, 4.0 and 4.1 file trees.
+for examples with and without segmentation.
 
 To start with 8 and 16 µm bins, supply `filtered_feature_bc_matrix.h5`,
 `spatial/tissue_positions.parquet` and `spatial/scalefactors_json.json`
@@ -122,12 +122,10 @@ the named products. Omit `"bins"` from it to skip all bin tables.
 
 To keep both tables, [save cell and nucleus counts with polygons](#save-cell-and-nucleus-counts-with-polygons).
 
-**Images and segmentation require native 2 µm positions and scale factors.**
-Keep the feature slice for CytAssist or when selecting no counts.
-A native grid used only for calibration needs no matrix. With
-`elements="all"` and default bin options, a missing filtered native matrix
-leaves that grid available for calibration. Requesting the 2 µm table
-explicitly requires its matrix.
+**Keep the native 2 µm positions and scale factors for images and
+segmentation.** The 2 µm matrix is optional for calibration. Requesting
+2 µm counts requires the matrix. Keep the feature slice for CytAssist
+or any read without counts.
 
 ### Choose counts
 
@@ -191,10 +189,10 @@ so origin and orientation can differ across imports. **Keep the same
 reference resolution when comparing imports.** No native barcodes or
 counts are reconstructed.
 
-A verified fit requires two or more rows and columns and more than four
-sites. With fewer sites, `auto` warns and returns pixel points. Explicit
-`"labels"` and `"squares"` require a verified fit. Singular or conflicting
-fits and incomplete native directories fail.
+Calibration requires more than four sites spanning at least two rows
+and two columns. With fewer sites, `"auto"` warns and returns pixel points.
+Choose `"labels"` or `"squares"` to require calibration. Conflicting grid
+positions always raise an error.
 
 ## Source points
 
@@ -236,11 +234,10 @@ Use lazy `labels` for large grids or `bin_geometry="squares"` for
 bins that can extend beyond captured barcodes. IDs start at one in matrix
 order. Labels have no half-bin shift.
 
-The reader checks the feature slice's microscope mapping against native
-positions. If the slice is absent or its microscope matrix pair is null,
-the reader warns and fits a projective mapping from native landmarks.
-Its inverse maps segmentation vertices and vendor centroids into slide
-coordinates. Inconsistent matrices fail.
+Registration uses the feature slice and native positions. If the slice
+or its microscope transforms are missing, the native positions alone
+determine the mapping. The inverse mapping places segmentation outlines
+and centroids in slide coordinates.
 
 Microscope images preserve source pixels. The image transform to `global`
 approximates projective registration with an affine fit. Hires and lowres
@@ -300,11 +297,9 @@ off-tissue bins. The chosen cell matrix sets population and order.
 Unassigned bins and bins owned by other cells contribute nothing.
 Keep the raw matrix and barcode annotations in memory during aggregation.
 
-Each raw barcode must occur once in the mapping. Row order can differ.
-The two matrices must match on `gene_ids`, `genome` and `feature_types`
-in order. Counts must be finite nonnegative integers. Duplicate entries
-fail. For exact sums, the maximum decoded count times the maximum number
-of contributing bins cannot exceed 2⁵³.
+Each raw barcode needs one mapping. The raw and cell matrices must list
+the same features in the same order. Aggregation fails if exact sums
+cannot be guaranteed.
 
 ### Segmentation and dropped rows
 
@@ -321,15 +316,9 @@ coordinates and empty linked populations fail in every mode.
 
 ### Images
 
-The original accepts TIFF, BigTIFF (including BTF), PNG and JPEG.
-TIFF signatures take priority over suffixes. For PNG and JPEG use the
-correct suffix on the supplied path. Only TIFF supports `data_axes`
-(for example `"CYX"`) and `tiff_series`, required for multiple series.
-
-Images preserve dtype and channel order in `c, y, x`. Declared colour
-samples use colour names. Scientific channels use OME names, IDs or
-positions. See [channel and preview checks](visium.md#images-and-channels).
-A preview may differ by one pixel per axis through rounding or padding.
+For the original image, use TIFF, BigTIFF, PNG or JPEG. See
+[Visium image and channel options](visium.md#images-and-channels) for
+TIFF series, axes and channel names.
 
 CytAssist requires its own matrix pair in the feature slice. Bilinear
 resampling onto a regular physical grid rounds integer values and fills
@@ -352,7 +341,10 @@ Keep sources available through computation or writing. If CytAssist exceeds
 
 ## Supported layouts
 
-Space Ranger 3.0 and 3.1 produce binned outputs.
+Use files from one run. The Space Ranger releases below illustrate the
+two layouts. Other releases can work with the same files and fields.
+
+**Binned outputs** are available in Space Ranger 3.0 and 3.1.
 
 ```text
 outs/
@@ -373,7 +365,7 @@ outs/
 └── spatial/                           # optional; each image takes precedence over its 2 µm copy
 ```
 
-Space Ranger 4.0 and 4.1 also support segmentation.
+**Segmentation** is also available in Space Ranger 4.0 and 4.1.
 
 ```text
 outs/
@@ -389,11 +381,10 @@ outs/
 └── spatial/                           # optional; each image takes precedence over its 2 µm copy
 ```
 
-Stored custom even sizes such as `square_006um/` use the same bin structure.
-Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
-`barcode_mappings.parquet` with a dataset name. Discovery checks the root
-and the indicated directories. Multiple candidates for a required file raise.
-See the [dataset path policy](../user-guide/spatialdata/paths.md) for staging and symlinks.
+Custom even sizes such as `square_006um/` use the same layout.
+Downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
+`barcode_mappings.parquet` with a dataset name. Keep one copy of each
+required file. See [staging and symlinks](../user-guide/spatialdata/paths.md).
 
 ### Extracted downloads
 
@@ -414,17 +405,14 @@ dataset/
         └── cytassist_image.tiff
 ```
 
-Use exactly one bin layout. The reader accepts the usual `binned_outputs/`,
-a single `<prefix>_binned_outputs/binned_outputs/`, or the square directories
-directly under the input root. It never combines grids from separate layouts.
+Keep all bin sizes together under `binned_outputs/`, under one
+`<prefix>_binned_outputs/binned_outputs/` directory, or directly in the
+input directory. Use only one of these layouts.
 
-One root directory (`spatial/` or `<prefix>_spatial/spatial/`) supplies
-images. Each missing image falls back independently to the native 2 µm
-directory. Malformed preferred files fail. Selecting only bins skips images.
-
-Selected download prefixes must agree before following symlinks.
-Wrapped image directories need a matching prefix on another selected
-source. For anonymous bins, verify the run and stage images under `spatial/`.
+Place images in `spatial/` or `<prefix>_spatial/spatial/`. Missing images
+come from the native 2 µm directory when available. Use the same sample
+prefix across downloads. If your bins have no prefix, verify that the
+images come from the same run and place them in `spatial/`.
 
 ## Import metadata
 
@@ -441,71 +429,38 @@ print(
 print(source["microns_per_pixel"])
 ```
 
-`dataset["library_id"]` identifies the library when declared.
-`dataset["bin_geometry"]` gives the emitted representation for bins.
-Reduced deposits and source points also record `dataset["bin_counts"]`.
+When declared, `source["count_matrix"]["format_versions"]` lists the
+distinct file versions of the selected matrices. The feature slice has
+its own `source["feature_slice"]["format_version"]`.
+Unfamiliar HDF5 matrix versions trigger a warning if the layout is readable.
 
-| `registration["transform_source"]` | Evidence |
+Check `registration["units"]` before measuring distances. For calibrated
+bins, `reference_bin_size_um` identifies the grid used for registration.
+
+| `registration["transform_source"]` | How the bins were positioned |
 | --- | --- |
-| `feature_slice` | Declared microscope transform checked against the native 2 µm positions. |
-| `positions` | Microscope transform fitted from native 2 µm positions. |
-| `coarse_positions` | Fit from the finest selected grid in a reduced deposit. |
-| `unregistered` | Stored full-resolution pixel positions without a fit or reference grid. |
+| `feature_slice` | Space Ranger transform verified against the native 2 µm positions |
+| `positions` | Fit from native 2 µm positions |
+| `coarse_positions` | Fit from the finest selected grid in a reduced deposit |
+| `unregistered` | Full-resolution pixels without calibration |
 
-For calibrated reads, `reference_bin_size_um` identifies the reference.
-`image_affine_max_residual_um` and `image_affine_rms_residual_um` measure
-affine error over that grid in µm. Only CytAssist records
-`record["elements"]["cytassist_image"]["interpolation"]` (`"bilinear"`).
+For image overlays, compare `registration["image_affine_max_residual_um"]`
+and `registration["image_affine_rms_residual_um"]` with the distances you
+plan to measure. These give the largest and root mean square errors of
+the affine approximation across the reference grid, in µm.
 
-:::{dropdown} Software versions and HDF5 fields
+:::{dropdown} If the grids or run details disagree
 
-Selected matrices and the feature slice must agree on any declared
-software version and library ID, including raw counts used for nuclei.
-Declarations can be absent. Text attributes require nonempty UTF-8.
-The dataset format version remains unset.
+Use files from a single Space Ranger run. Check `dataset["library_id"]`
+and `source["spaceranger_version"]` when available. The matrices and feature
+slice must agree wherever they declare these values.
 
-| Lookup | Meaning |
-| --- | --- |
-| `source["spaceranger_version"]` | Common producer label after removing a leading `spaceranger-`. Any prerelease or vendor suffix must agree. |
-| `source["spaceranger_version_labels"]` | Distinct HDF5 `software_version` labels in sorted order. For example, `"4.1.0"` and `"spaceranger-4.1.0"` identify the same release. |
-| `source["count_matrix"]["format_versions"]` | Sorted distinct positive integer HDF5 format versions of selected matrices. |
-| `source["feature_slice"]["format_version"]` | Text version declared by the feature slice. |
-| `source["microns_per_pixel"]` | Nominal size of one full-resolution microscope pixel in µm. |
-| `source["bins"]["square_XXXum"]` | For reduced deposits and source points, each selected grid's `bin_size_um`, `tissue_hires_scalef` and `tissue_lowres_scalef`. |
-
-The reader identifies the layout from filenames and fields. The two HDF5
-format versions have distinct meanings. See the [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518)
-and [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137).
-
-Fixed-width HDF5 text loses trailing NUL padding. Embedded NULs fail.
-Extra text tags may be empty. Extra datasets named `gene_ids`, `probe_ids`,
-`feature_types` or, for probes, `probe_name` fail. Other invalid names and
-conflicts gain unique spellings with a warning.
-:::
-
-:::{dropdown} Position and registration checks
-
-Each site in the zero-origin rectangle must occur once, including
-off-tissue sites. Use canonical barcodes such as `s_002um_00000_00000-1`
-matching size, row and column. Each matrix barcode must have a unique
-site. Observed bounds alone cannot reveal an omitted outer row.
-
-All selected positions must agree with the common registration to within
-1e-9 pixels, including rows absent from filtered counts.
-For bin factor `k = size_um / 2`, Space Ranger
-writes the source pixel position as `H(k * col, k * row) + offset`, where
-`offset = (H(k - 1, k - 1) - H(0, 0)) / 2` and `H` is the 2 µm homography.
-The offset also applies to partial edge bins. This is the producer's image-space
-convention, which differs from projecting each nominal centre when registration
-is projective.
-See the [Space Ranger bin-position implementation](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L99-L124).
-
-[Space Ranger scales the bin size and diameter by the same factor](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L308-L319).
-The reader checks that `microns_per_pixel` agrees across selected grids
-to a relative tolerance of `1e-12`. Selected grids include
-the 2 µm reference when used only for calibration. Reduced grids require
-a common possible native extent. A projective horizon in the slide footprint,
-including the outer half-pitch, invalidates a fit.
+Keep the complete position grid at each resolution, including off-tissue
+sites. Each barcode identifies a bin size, row and column, for example
+`s_002um_00000_00000-1`. All selected grids must share a pixel size and
+registration. With projective registration, the exported pixel positions
+of larger bins can differ from the projected centres of their physical
+squares. Use [source points](#source-points) for the exported positions.
 :::
 
 ## Save cell and nucleus counts with polygons

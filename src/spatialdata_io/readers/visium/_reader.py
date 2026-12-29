@@ -139,6 +139,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     Warns
     -----
     UserWarning
+        If the HDF5 matrix declares an unfamiliar format version.
         If a supplied OME original cannot establish isotropic XY calibration.
         If a derived library name or feature tag needs repair, or AnnData
         encounters duplicate symbols during name handling.

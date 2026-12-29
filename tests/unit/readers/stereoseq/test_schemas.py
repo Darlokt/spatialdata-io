@@ -167,7 +167,7 @@ class TestIntegerAttribute:
 
 
 class TestFormatVersion:
-    """Normalize the optional root GEF schema version to ``gef-<n>``."""
+    """Validate the optional root GEF schema version."""
 
     @pytest.mark.parametrize(
         "value",
@@ -179,7 +179,7 @@ class TestFormatVersion:
         with h5py.File(path, "w") as handle:
             handle.attrs["version"] = value
 
-            assert _schemas.format_version(handle.attrs) == "gef-4"
+            assert _schemas.format_version(handle.attrs) == 4
 
     def test_absent_version_is_unknown(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "s.gef")

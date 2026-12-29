@@ -167,10 +167,9 @@ region/
     └── detected_transcripts.csv       # optional reassigned events
 ```
 
-Cellpose uses `cellpose_micron_space.parquet` and Watershed uses
-`watershed_micron_space.parquet` in the same position. Reading either shape
-product requires exactly one supported micron-space file. Mosaic-space
-exports are ignored.
+For either shape product, provide exactly one `<method>_micron_space.parquet`
+file, such as [`instanseg_micron_space.parquet`](https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_u2os_new_plugins.html).
+Mosaic-space exports are ignored.
 
 ## Coordinates and transformations
 
@@ -268,7 +267,8 @@ requires footprints. Incompatible names are repaired with a warning.
 
 Boundary Parquet files require `EntityID` (text or integer), `Geometry`
 (binary WKB) and `ZIndex` (null or a nonnegative integral value representable
-as uint64). Optional `Type` must be `Cell` or `cell`. Each row supplies a
+as uint64). `Type` must be `Cell` or `cell`. Only instrument, Cellpose,
+Cellpose2 and Watershed files may omit `Type`. Each row supplies a
 finite, planar Polygon or MultiPolygon in micrometres. Empty polygons
 represent unoccupied slices.
 :::
@@ -276,8 +276,8 @@ represent unoccupied slices.
 ### Import metadata
 
 In `sdata.attrs["spatialdata_io"]["dataset"]`, `source.analysis` identifies
-`instrument` or `vpt`. With shapes, `source.segmentation` names `instrument`,
-`cellpose`, `cellpose2` or `watershed`. For identity use `slide_id` and
+`instrument` or `vpt`. With shapes, `source.segmentation` records `instrument`
+or the VPT filename prefix, such as `instanseg`. For identity use `slide_id` and
 `region_id`, which default to the resolved region’s parent and directory
 names. Their underscore-joined `dataset_id` can be ambiguous.
 

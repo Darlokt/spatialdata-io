@@ -90,6 +90,17 @@ class TestReadSquare:
         results = read_square(inspect_square(ArtifactFile(path), "all"))
         assert [result.source.version for result in results] == ["gef-3", "gef-3"]
 
+    def test_unfamiliar_version_warns_once_across_bins(self, tmp_path: Path) -> None:
+        path = write_square_gef(tmp_path / "s.gef", bins=(1, 50))
+        with h5py.File(path, "a") as handle:
+            handle.attrs["version"] = np.uint32(8)
+
+        with pytest.warns(UserWarning, match=r"s\.gef.*GEF.*8") as caught:
+            results = read_square(inspect_square(ArtifactFile(path), "all"))
+        assert len(caught) == 1
+        assert [result.source.version for result in results] == ["gef-8", "gef-8"]
+        assert [result.bin_size for result in results] == [1, 50]
+
     def test_absent_version_is_unknown(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
         with h5py.File(path, "a") as handle:

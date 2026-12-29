@@ -136,6 +136,19 @@ def _read(bundle: fx.XeniumFixture, pixel_size: float = fx.PIXEL_SIZE) -> _cells
 class TestReadCellsStore:
     """The cells store yields IDs, mask labels, nuclei and masks consistent per family."""
 
+    def test_unfamiliar_archive_still_requires_matching_identity_layout(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        path = bundle.root / "cells.zarr.zip"
+        _rewrite(path, lambda g: g.attrs.update({"major_version": 7}))
+        with pytest.warns(UserWarning, match="cells.zarr.zip.*7.2"):
+            assert _read(bundle).cell_ids.tolist() == list(bundle.cell_ids)
+        _rewrite(path, lambda g: g.create_group("seg_mask_value"))
+        with (
+            pytest.warns(UserWarning, match="cells.zarr.zip.*7.2"),
+            pytest.raises(ReaderFormatError, match="seg_mask_value"),
+        ):
+            _read(bundle)
+
     def test_integer_family(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_0)
 
@@ -506,6 +519,7 @@ class TestMaskProjection:
         bundle = fx.write_xenium_bundle(tmp_path, profile)
 
         def remove(group: zarr.Group) -> None:
+            group.attrs["minor_version"] = 17
             del group["cell_id"]
             del group["cell_summary"]
             if profile.family == "polygon_sets":

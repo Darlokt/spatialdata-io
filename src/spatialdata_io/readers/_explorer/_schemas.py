@@ -9,7 +9,7 @@ See the transformation matrix and keypoint examples in
 `10x Explorer's alignment export guide
 <https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment>`_.
 
-Some Xenium bundles use an alignment filename for either representation.
+The H&E alignment filename can refer to either representation.
 Discovery inspects the first record without treating repeated numeric
 coefficients as duplicate column names. A named table may reorder the four
 fields and include other named columns. The parser projects the coordinates

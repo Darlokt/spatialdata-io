@@ -27,9 +27,9 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._explorer.version import format_version
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
-from spatialdata_io.readers.atera._version import native_version
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -60,46 +60,34 @@ class Manifest:
     analysis_version: str | None
     _fields: Mapping[str, object]
 
-    def _value(self, section: ManifestSection, key: str) -> object:
-        """Read an untyped manifest field, treating an absent or non-object section as missing."""
-        mapping = self._fields.get(section)
-        return mapping.get(key) if isinstance(mapping, dict) else None
+    def _section(self, section: ManifestSection) -> Mapping[str, object]:
+        """Validate a selected section, preserving the difference between absent and malformed."""
+        mapping = self._fields.get(section, {})
+        if not isinstance(mapping, dict):
+            with reading(SourceIdentity("atera", section, self.version), self.path):
+                message = f"Expected a manifest object. Found {type(mapping).__name__}."
+                raise ReaderFormatError(message)
+        return mapping
 
     def declares(self, section: ManifestSection, key: str) -> bool:
-        """Distinguish absent roles from invalid declared paths during discovery."""
-        if section not in self._fields:
-            return False
-        mapping = self._fields[section]
-        if not isinstance(mapping, dict):
-            message = f"Expected a manifest object. Found {mapping!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, SourceIdentity("atera", section, self.version), self.path)
-            raise failure
-        return key in mapping
+        """Count an invalid declared path as present so discovery reports the error."""
+        return key in self._section(section)
 
     def required_reference(self, section: ManifestSection, key: str) -> tuple[str, SourceIdentity]:
         """Return the declared text and context for a selected required artifact."""
-        value = self._value(section, key)
+        value = self._section(section).get(key)
         context = SourceIdentity("atera", f"{section}.{key}", self.version)
-        if not isinstance(value, str) or not value.strip():
-            message = f"Expected a nonempty native artifact path. Found {value!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, self.path)
-            raise failure
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            with reading(context, self.path):
+                message = f"Expected a nonempty native artifact path without NUL. Found {value!r}."
+                raise ReaderFormatError(message)
         return value, context
 
     def csc_reference(self) -> tuple[str, SourceIdentity] | None:
-        """Return the optional CSC archive reference when declared."""
-        value = self._value("explorer_files", _CSC_FIELD)
-        if value is None:
+        """Use the primary matrix when the optional CSC reference is absent or null."""
+        if self._section("explorer_files").get(_CSC_FIELD) is None:
             return None
-        context = SourceIdentity("atera", _CSC_FIELD, self.version)
-        if not isinstance(value, str) or not value.strip():
-            message = f"Expected a nonempty CSC archive path. Found {value!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, self.path)
-            raise failure
-        return value, context
+        return self.required_reference("explorer_files", _CSC_FIELD)
 
     def pixel_size(self) -> float | None:
         """Permit independent native calibration only when the manifest key is absent."""
@@ -109,10 +97,9 @@ class Manifest:
         """Return one positive finite physical spacing in micrometres."""
         value = self._fields.get(field)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            message = f"Expected a positive finite length in µm. Found {value!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, SourceIdentity("atera", field, self.version), self.path)
-            raise failure
+            with reading(SourceIdentity("atera", field, self.version), self.path):
+                message = f"Expected a positive finite length in µm. Found {value!r}."
+                raise ReaderFormatError(message)
         return float(value)
 
 
@@ -121,22 +108,20 @@ def read_manifest(path: ArtifactFile) -> Manifest:
     context = SourceIdentity("atera", "experiment.spatial")
     with reading(context, path):
         fields = read_json_object(path, max_bytes=_MANIFEST_LIMIT)
-        version = native_version(fields.get("major_version"), fields.get("minor_version"))
-    context = SourceIdentity("atera", "experiment.spatial", version)
-    chemistry = fields.get("chemistry_version")
-    if not isinstance(chemistry, str) or chemistry.split(maxsplit=1)[:1] != ["Atera"]:
-        message = f"Expected native Atera chemistry. Found {chemistry!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
-    analysis = fields.get("analysis_sw_version")
-    if analysis is not None and (
-        not isinstance(analysis, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", analysis)
-    ):
-        message = f"Expected nonempty analysis_sw_version release token. Found {analysis!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, path)
-        raise failure
+        version = format_version(
+            fields.get("major_version"), fields.get("minor_version"), source=path.name, known_majors=(1,)
+        )
+    with reading(SourceIdentity("atera", "experiment.spatial", version), path):
+        chemistry = fields.get("chemistry_version")
+        if not isinstance(chemistry, str) or chemistry.split(maxsplit=1)[:1] != ["Atera"]:
+            message = f"Expected native Atera chemistry. Found {chemistry!r}."
+            raise ReaderFormatError(message)
+        analysis = fields.get("analysis_sw_version")
+        if analysis is not None and (
+            not isinstance(analysis, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", analysis)
+        ):
+            message = f"Expected nonempty analysis_sw_version release token. Found {analysis!r}."
+            raise ReaderFormatError(message)
 
     selected_fields = {
         key: fields[key] for key in ("explorer_files", "images", "pixel_size", "z_step_size") if key in fields

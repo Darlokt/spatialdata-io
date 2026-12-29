@@ -298,7 +298,10 @@ Bind version-dependent types and interpretations to selected sources during
 discovery. Builders consume those normalized facts. For example, Xenium
 families can map a cell to its label by integer ID, a stored mask value or
 a polygon ordinal. See [Xenium layouts](../readers/xenium.md#bundle-families).
-Require a particular release only when the format evidence warrants it.
+Accept compatible minor versions and producer releases. Warn on an
+unfamiliar format major when the selected data establish the layout and
+meaning independently. Reject it when interpreting the data would require
+guessing. Check required fields, types and relationships in every version.
 [Test version changes independently of structural changes](testing.md#distinguish-format-versions).
 
 ## Document the public contract

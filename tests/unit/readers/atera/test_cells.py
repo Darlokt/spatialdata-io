@@ -158,9 +158,11 @@ class TestReadCells:
 
     def test_reads_other_versions_with_compatible_selected_fields(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
-        version = {"major_version": 12, "minor_version": 11}
+        version = {"major_version": 7, "minor_version": 11}
         fx.write_cells(path, attrs={**version, "future_metadata": {"ignored": True}})
-        result = _read(path, "cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries")
+        with pytest.warns(UserWarning, match="cells.zarr.zip.*7.11"):
+            result = _read(path, "cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries")
+        assert result.archive_version == "7.11"
         assert set(result.labels) == {"cell_labels", "nucleus_labels"}
         assert set(result.shapes) == {"cell_boundaries", "nucleus_boundaries"}
         fx.write_cells(
@@ -168,9 +170,12 @@ class TestReadCells:
             attrs=version,
             overrides={"polygon_sets/0/cell_index": np.array([3, 0, 1, 1], dtype=np.uint32)},
         )
-        with pytest.raises(ReaderFormatError, match="out-of-range owner") as caught:
+        with (
+            pytest.warns(UserWarning, match="cells.zarr.zip.*7.11"),
+            pytest.raises(ReaderFormatError, match="out-of-range owner") as caught,
+        ):
             _read(path, "nucleus_boundaries")
-        assert any("12.11" in note for note in caught.value.__notes__)
+        assert any("7.11" in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("pairs", "message"),

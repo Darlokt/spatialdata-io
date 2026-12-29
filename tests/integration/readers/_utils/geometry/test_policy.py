@@ -21,6 +21,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import read_boundaries
+from spatialdata_io.readers.merscope._layout import BoundarySource
 from spatialdata_io.readers.stereoseq._geometry import make_polygons
 
 if TYPE_CHECKING:
@@ -50,9 +51,9 @@ class TestMerscopeConsumer:
         assert np.flatnonzero(mask).tolist() == list(invalid)
         if invalid:
             with pytest.raises(ReaderFormatError, match=r"2 invalid geometries.*cell-1.*cell-2"):
-                read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise")
+                read_boundaries(BoundarySource(path, footprints=True, layers=()), policy="raise")
         else:
-            footprints = read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise").footprints
+            footprints = read_boundaries(BoundarySource(path, footprints=True, layers=()), policy="raise").footprints
             assert footprints is not None
             assert len(footprints.shapes) == len(ids)
 

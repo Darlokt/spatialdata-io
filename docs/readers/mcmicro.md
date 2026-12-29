@@ -96,8 +96,9 @@ and `<method>_<product>_labels`. TMA instances add `core_<n>_`.
 | `cellpose` | `cellpose_instance_labels` | Unknown |
 
 **Check the compartment before interpreting intensities.** With
-`ignoreCytoplasm`, S3segmenter 1.5.6 can write the same nuclei to `cell`
-and `nuclei`. Several segmenters can also measure the same cells.
+`ignoreCytoplasm`, S3segmenter can write the same nuclei to `cell` and
+`nuclei`. If the option is absent, the reader assumes this default for
+1.5.0–1.5.7 and leaves the compartment unknown for other releases.
 
 ### AnnData tables
 

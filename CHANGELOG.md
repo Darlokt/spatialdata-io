@@ -19,9 +19,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [OME-Zarr 0.5 spatial units](docs/readers/pyxa.md) for both voxel spacing
   and origin.
 
-- Xenium recognizes H&E landmark tables published as `*_he_imagealignment.csv`
-  and matching `*_he_alignment.csv` matrices from 10x preview exports.
-  [Xenium alignment files](docs/readers/xenium_alignment.md#use-a-stain-in-the-bundle)
+- Xenium and Atera match [Explorer registration files](docs/readers/xenium_alignment.md#use-a-stain-in-the-bundle)
+  by image stem, including IF keypoints. Both recognize H&E landmark tables
+  published as `*_he_imagealignment.csv` and matching `*_he_alignment.csv`
+  matrices from 10x preview exports. Competing matrices fail in automatic mode.
 
 - Atera and Xenium support explicit H&E keypoint fits via `he_alignment` in
   Python and `--he-alignment` in the CLI. Automatic alignment uses a supplied
@@ -92,6 +93,25 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   download it and run its integration test locally. [Test datasets](docs/development/datasets.md)
 
 ### Changed
+
+- [Xenium Explorer transcripts](docs/readers/xenium.md#explorer-archives)
+  accept compatible 4.x and 5.x archives with 16-bit or 32-bit codewords.
+  Xenium archives and [Atera inputs](docs/readers/atera.md#supported-layouts)
+  with unfamiliar major versions warn and remain readable when compatible.
+  Both readers record the versions of the selected archives and matrices
+  separately from the experiment version.
+
+- Visium, Visium HD and Xenium check declared 10x HDF5 matrix versions
+  against the legacy single-genome (1) or modern matrix (2) layout.
+  Both layouts remain readable without a version or with an unfamiliar
+  positive version. The latter triggers a warning.
+
+- [MERSCOPE](docs/readers/merscope.md) accepts VPT plugins such as InstanSeg
+  when their micron-space boundaries identify cells. [MCMICRO](docs/readers/mcmicro.md)
+  recognizes the nuclei-only default in S3segmenter 1.5.0–1.5.7.
+  [CODEX](docs/readers/codex.md) warns about unfamiliar FCS versions and
+  requires compatible event offsets. [Stereo-seq](docs/readers/stereoseq.md)
+  warns for GEF versions above 4 and reads compatible files.
 
 - Read [import metadata](docs/user-guide/spatialdata/saving.md#inspect-import-metadata)
   from `sdata.attrs["spatialdata_io"]`. Dataset readers and new Generic
@@ -409,6 +429,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   use Ruff and Pyrefly. [Contributing](docs/development/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
+
+- Visium and Visium HD reject embedded NULs in Space Ranger HDF5 text
+  attributes used for identity and provenance. Atera rejects NULs in
+  selected manifest paths. Xenium rejects null experiment version fields
+  and validates blank or mixed `feature_types` selections before opening a bundle.
 
 - [Akoya QPTIFF](docs/readers/akoya_qptiff.md) and [CODEX](docs/readers/codex.md)
   reconcile both observed slide ID spellings and reject repeated QPI fields,

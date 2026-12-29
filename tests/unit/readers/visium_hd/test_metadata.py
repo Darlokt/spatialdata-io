@@ -238,6 +238,7 @@ class TestReadRunMetadata:
         [
             (np.array([b"one", b"two"]), "2 library IDs"),
             (np.array([], dtype="S1"), "0 library IDs"),
+            (np.array([b"run\x00other"]), "NUL in attribute 'library_ids'"),
             (np.array([b"\xff"]), "non-UTF-8 bytes in attribute 'library_ids'"),
             (b"\xff", "non-UTF-8 bytes in attribute 'library_ids'"),
             (np.array([b""]), "empty attribute 'library_ids'"),

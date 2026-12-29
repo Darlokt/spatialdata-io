@@ -11,6 +11,8 @@ and provenance while the physical compound fields determine how to read it.
 
 References
 ----------
+- `STOmics geftools, GEF versions written from GEM
+  <https://github.com/STOmics/geftools/blob/main/main_bgef.cpp#L387-L393>`_
 - `SAW 8.2 count outputs
   <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
 - `STOmics gene expression format
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._layout import CellRole
+
+_LATEST_GEF_VERSION = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,8 +86,10 @@ def open_gef(source: ArtifactFile | SquareSource | CellSource) -> Generator[tupl
     version = source.version if inspected else None
     try:
         with h5py.File(path, "r") as handle:
-            if not inspected:
-                version = _schemas.format_version(handle.attrs)
+            if not inspected and (declared := _schemas.format_version(handle.attrs)) is not None:
+                version = f"gef-{declared}"
+                if declared > _LATEST_GEF_VERSION:
+                    warn_user(f"{path.name} declares unfamiliar GEF version {declared}. Checking the selected fields.")
             yield handle, version
     except Exception as error:
         add_source_note(error, SourceIdentity("stereoseq", "GEF", version), path)

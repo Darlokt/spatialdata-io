@@ -333,40 +333,34 @@ def _bin_directories(
     Explicit points skip an unselected native grid. Discovery with ``"all"``
     still needs to check it for images incompatible with pixel-only output.
     """
-    context = _context("bin directories")
     required = selection.explicit_elements
     sizes = selection.bin_sizes if required is None or "bins" in required else ()
     needed = None if sizes == "all" else set(sizes)
     if needed is not None and (selection.elements == "all" or selection.bin_geometry != "source_points"):
         needed.add(SPOT_PITCH_UM)
+
     candidates: dict[int, Path] = {}
     available: set[int] = set()
+    with reading(_context("bin directories"), parent):
+        for entry in entries:
+            if (match := _BIN_DIRECTORY.fullmatch(entry.name)) is None:
+                continue
+            size = int(match[1])
+            valid = size > 0 and size % SPOT_PITCH_UM == 0
+            if valid:
+                available.add(size)
+            if needed is not None and size not in needed:
+                continue
+            if not valid or size in candidates:
+                message = f"Expected unique positive even bin sizes. Found {entry.name}."
+                raise ReaderFormatError(message)
+            candidates[size] = entry
 
-    for entry in entries:
-        match = _BIN_DIRECTORY.fullmatch(entry.name)
-        if match is None:
-            continue
-
-        size = int(match[1])
-        valid_size = size > 0 and size % SPOT_PITCH_UM == 0
-        if valid_size:
-            available.add(size)
-        if needed is not None and size not in needed:
-            continue
-        if not valid_size or size in candidates:
-            message = f"Expected unique positive even bin sizes. Found {entry.name}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, parent)
-            raise failure
-        candidates[size] = entry
-
-    if sizes != "all" and (absent := set(sizes).difference(candidates)):
-        message = f"Expected available sizes {sorted(available)}. Found missing sizes {sorted(absent)}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _context("bin selection"), root.path)
-        raise failure
-    with reading(context):
+        if sizes != "all" and (absent := set(sizes).difference(candidates)):
+            message = f"Expected available sizes {sorted(available)}. Found missing sizes {sorted(absent)}."
+            raise ReaderFormatError(message)
         directories = {size: root.directory(entry) for size, entry in candidates.items()}
+
     selected = directories if sizes == "all" else {size: directories[size] for size in sizes}
     return directories.get(SPOT_PITCH_UM), selected
 
@@ -492,11 +486,9 @@ def _images(
     resolve = root.optional_file if selection.explicit_elements is None else root.file
     files = {}
     for key, name in wanted.items():
-        context = _context(key.replace("_", " "))
-        with reading(context):
+        with reading(_context(key.replace("_", " "))):
             image = root.optional_file(spatial / name) if spatial is not None else None
-        if image is None and base is not None:
-            with reading(context):
+            if image is None and base is not None:
                 image = resolve(base / "spatial" / name)
         files[key] = image
     if original is None and not any(files.values()):

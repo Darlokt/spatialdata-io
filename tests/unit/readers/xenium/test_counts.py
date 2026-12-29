@@ -105,7 +105,7 @@ class TestReadCounts:
     ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
         source = read_10x_h5(_h5(bundle).file)
-        _, _, source_var = source
+        _, _, source_var, _ = source
         selected = (
             np.ones(len(bundle.features), dtype=bool)
             if feature_types == "all"

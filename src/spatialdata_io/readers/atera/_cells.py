@@ -80,6 +80,7 @@ class Cells:
     before either the expression or the boundary window is applied.
     """
 
+    archive_version: str | None = None
     labels: dict[str, DataArray | DataTree] = field(default_factory=dict)
     shapes: dict[str, GeoDataFrame] = field(default_factory=dict)
     cell_ids: pd.Index | None = None
@@ -249,7 +250,7 @@ def read_cells(
                 window = query.bbox if query is not None else None
                 selected, boxes = _read_boxes(group, ids, window, retain=grid is not None)
             if not layers:
-                return Cells(cell_ids=ids, selected_ids=selected, positions=positions)
+                return Cells(archive_version=version, cell_ids=ids, selected_ids=selected, positions=positions)
 
             spacing = _mask_spacing(group, pixel_size)
             masks, mask_grid = _mask_sources(group, source)
@@ -273,6 +274,7 @@ def read_cells(
 
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
     return Cells(
+        archive_version=version,
         labels=labels,
         shapes=shapes,
         cell_ids=ids,

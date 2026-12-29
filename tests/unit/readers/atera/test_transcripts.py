@@ -75,7 +75,7 @@ class TestReadTranscripts:
     def test_complete_order_types_and_identity(self, tmp_path: Path, mocker: MockerFixture) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
         payload = mocker.spy(zarr.Array, "__getitem__")
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
         payload.assert_not_called()
         PointsModel.validate(points)
         assert get_transformation(points, to_coordinate_system="global") == Identity()
@@ -98,13 +98,13 @@ class TestReadTranscripts:
 
     def test_subset_preserves_ordinals_and_known_categories(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        points = read_transcripts(ArtifactFile(archive), features=("NegativeControl", "G1"))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("NegativeControl", "G1"))
         assert points.known_divisions
         pd.testing.assert_frame_equal(points.compute()[_COLUMNS], _expected().loc[[0, 1, 3, 6]])
 
     def test_feature_ranges_share_one_task_local_archive(self, tmp_path: Path, mocker: MockerFixture) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        points = read_transcripts(ArtifactFile(archive), features=("G2",))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("G2",))
         assert points.npartitions == 1
         native_open = mocker.spy(ZipStore, "_sync_open")
         pd.testing.assert_frame_equal(points.compute(scheduler="synchronous")[_COLUMNS], _expected().loc[[2, 4, 5]])
@@ -114,7 +114,7 @@ class TestReadTranscripts:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
         # Three selected rows total 81 source bytes, but they touch two sets of 54-byte chunks.
         mocker.patch.object(_transcripts, "_PROJECTED_CHUNK_BYTES", 100)
-        points = read_transcripts(ArtifactFile(archive), features=("G2",))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("G2",))
         assert points.npartitions > 1
         pd.testing.assert_frame_equal(points.loc[4:5].compute()[_COLUMNS], _expected().loc[[4, 5]])
 
@@ -125,15 +125,15 @@ class TestReadTranscripts:
             array[2, 0] = np.float16(np.nan)
 
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip", configure=nonfinite_unselected)
-        projected = read_transcripts(ArtifactFile(archive), features=("G1",))
+        projected, _ = read_transcripts(ArtifactFile(archive), features=("G1",))
         pd.testing.assert_frame_equal(projected.compute()[_COLUMNS], _expected().loc[[0, 1]])
-        full = read_transcripts(ArtifactFile(archive), features=None)
+        full, _ = read_transcripts(ArtifactFile(archive), features=None)
         with pytest.raises(ReaderFormatError, match="quality_score"):
             full.compute()
 
     def test_empty_feature_and_empty_archive(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        empty_feature = read_transcripts(ArtifactFile(archive), features=("EMPTY",))
+        empty_feature, _ = read_transcripts(ArtifactFile(archive), features=("EMPTY",))
         pd.testing.assert_frame_equal(empty_feature.compute()[_COLUMNS], _expected().iloc[:0])
 
         def delete_nonempty_tiles(root: zarr.Group) -> None:
@@ -146,12 +146,12 @@ class TestReadTranscripts:
             root.attrs["number_rnas"] = 0
 
         empty = write_transcripts(tmp_path / "empty.zarr.zip", configure=delete_nonempty_tiles)
-        points = read_transcripts(ArtifactFile(empty), features=None)
+        points, _ = read_transcripts(ArtifactFile(empty), features=None)
         pd.testing.assert_frame_equal(points.compute()[_COLUMNS], _expected().iloc[:0])
 
     def test_persist_empty_selection(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        points = read_transcripts(ArtifactFile(archive), features=("EMPTY",))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("EMPTY",))
         store = tmp_path / "empty.zarr"
         SpatialData(points={"transcripts": points}).write(store)
         persisted = read_zarr(store).points["transcripts"]
@@ -161,7 +161,7 @@ class TestReadTranscripts:
 
     def test_process_scheduler_and_persistence(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        points = read_transcripts(ArtifactFile(archive), features=("G2", "G1"))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("G2", "G1"))
         # A graph with open ZIP handles would fail serialization or computing in a separate worker.
         serialized = pickle.loads(pickle.dumps(points))  # noqa: S301 - Graph created from the local synthetic fixture.
         expected = _expected().loc[[0, 1, 2, 4, 5]]
@@ -173,10 +173,10 @@ class TestReadTranscripts:
 
     def test_different_version_uses_the_recognized_schema(self, tmp_path: Path) -> None:
         def different_version(root: zarr.Group) -> None:
-            root.attrs.update({"major_version": 42, "minor_version": 7})
+            root.attrs.update({"minor_version": 7})
 
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip", configure=different_version)
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
         pd.testing.assert_frame_equal(points.compute()[_COLUMNS], _expected())
 
     @pytest.mark.parametrize(
@@ -230,7 +230,7 @@ class TestReadTranscripts:
         ambiguous = write_transcripts(tmp_path / "ambiguous.zarr.zip", configure=configure)
         with pytest.raises(ValueError, match="ambiguous"):
             _ = read_transcripts(ArtifactFile(ambiguous), features=("G1",))
-        points = read_transcripts(ArtifactFile(ambiguous), features=None).compute()
+        points = read_transcripts(ArtifactFile(ambiguous), features=None)[0].compute()
         assert points["feature_name"].cat.categories.tolist() == ["G1", "NegativeControl", "EMPTY"]
         assert points["feature_index"].tolist() == [0, 0, 1, 2, 1, 1, 2]
 
@@ -262,7 +262,7 @@ class TestReadTranscripts:
             codes[1:3, 0] = np.array([0, 3], np.uint32)
 
         archive = write_transcripts(tmp_path / "transcripts.zip", configure=swap)
-        points = read_transcripts(ArtifactFile(archive), features=("G1", "G2"))
+        points, _ = read_transcripts(ArtifactFile(archive), features=("G1", "G2"))
         with pytest.raises(ReaderFormatError, match=r"gene_offset.*feature index 0"):
             points.compute()
 
@@ -296,16 +296,16 @@ class TestReadTranscripts:
         artifact = ArtifactFile(path)
         # Omitted payload chunks with a defined zero fill are legal.
         if member != "gene_offset":
-            result = read_transcripts(artifact, features=("G2",)).compute()
+            result = read_transcripts(artifact, features=("G2",))[0].compute()
             assert result.loc[2, "x" if member == "location" else "qv"] == 0
         rewrite_member(path, header, json.dumps({**meta, "fill_value": None}))
         if member == "gene_offset":
-            assert len(read_transcripts(artifact, features=None).compute()) == 7
+            assert len(read_transcripts(artifact, features=None)[0].compute()) == 7
             with pytest.raises(ReaderFormatError) as caught:
                 _ = read_transcripts(artifact, features=("G1",))
         else:
-            assert len(read_transcripts(artifact, features=("G1",)).compute()) == 2
-            points = read_transcripts(artifact, features=("G2",))
+            assert len(read_transcripts(artifact, features=("G1",))[0].compute()) == 2
+            points, _ = read_transcripts(artifact, features=("G2",))
             with pytest.raises(ReaderFormatError) as caught:
                 points.compute(scheduler="synchronous")
 
@@ -333,7 +333,7 @@ class TestReadTranscripts:
         for key, meta in headers.items():
             meta["chunks"][0] = 2**21
             rewrite_member(path, key, json.dumps(meta))
-        points = read_transcripts(ArtifactFile(path), features=("G1", "G2"))
+        points, _ = read_transcripts(ArtifactFile(path), features=("G1", "G2"))
         assert points.npartitions == 2
         assert points.divisions == (0, 4, 5)
 
@@ -341,8 +341,8 @@ class TestReadTranscripts:
         path = write_transcripts(tmp_path / "tx.zip", joint=True)
         mocker.patch.object(_transcripts, "_MAX_PARTITION_ROWS", 1)
         population = pd.Index(np.arange(100_000, dtype=np.int64))
-        plain = read_transcripts(ArtifactFile(path), features=None)
-        checked = read_transcripts(ArtifactFile(path), features=None, cell_ids=population)
+        plain, _ = read_transcripts(ArtifactFile(path), features=None)
+        checked, _ = read_transcripts(ArtifactFile(path), features=None, cell_ids=population)
         assert checked.npartitions == 7
         assert len(pickle.dumps(checked.dask)) - len(pickle.dumps(plain.dask)) < 2 * population.nbytes
 
@@ -357,10 +357,10 @@ class TestReadTranscripts:
 
     def test_reopened_archive_must_keep_array_metadata(self, tmp_path: Path, mocker: MockerFixture) -> None:
         def different_version(root: zarr.Group) -> None:
-            root.attrs.update({"major_version": 42, "minor_version": 7})
+            root.attrs.update({"minor_version": 7})
 
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip", configure=different_version)
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
 
         def wrong_width(root: zarr.Group) -> None:
             different_version(root)
@@ -372,7 +372,7 @@ class TestReadTranscripts:
         close = mocker.spy(ZipStore, "close")
         with pytest.raises(ReaderFormatError, match="grid/0,0/location") as error:
             points.get_partition(0).compute(scheduler="synchronous")
-        assert any("42.7" in note for note in error.value.__notes__)
+        assert any("6.7" in note for note in error.value.__notes__)
         close.assert_called_once()
 
     @pytest.mark.parametrize(
@@ -386,21 +386,21 @@ class TestReadTranscripts:
             array[0, 0] = bad
 
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip", configure=configure)
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
         with pytest.raises(ReaderFormatError, match=name):
             points.compute()
 
     def test_partition_row_limit(self, tmp_path: Path, mocker: MockerFixture) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
         mocker.patch.object(_transcripts, "_MAX_PARTITION_ROWS", 2)
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
         parts = [part.compute() for part in points.to_delayed()]
         assert [list(part.index) for part in parts] == [[0, 1], [2, 3], [4, 5], [6]]
         pd.testing.assert_frame_equal(points.compute()[_COLUMNS], _expected())
 
     def test_partition_never_rereads_global_metadata(self, tmp_path: Path, mocker: MockerFixture) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
-        points = read_transcripts(ArtifactFile(archive), features=None)
+        points, _ = read_transcripts(ArtifactFile(archive), features=None)
         reads = mocker.spy(ZipFile, "open")
         actual = points.get_partition(0).compute(scheduler="synchronous")
         pd.testing.assert_frame_equal(actual[_COLUMNS], _expected().iloc[:4])

@@ -996,7 +996,7 @@ def write_xenium_bundle(root: Path, profile: Profile, options: Options | None = 
     return fixture
 
 
-def write_explorer(root: Path, version: str = "5.2", *, defect: str = "") -> Path:
+def write_explorer(root: Path, version: str = "5.2", *, codeword_dtype: str = "<u4", defect: str = "") -> Path:
     """Write two tiles in declared order with nonconsecutive IDs and permuted codewords."""
     tree = root / "events"
     store = zarr.open_group(store=LocalStore(tree), mode="w", zarr_format=2)
@@ -1030,9 +1030,7 @@ def write_explorer(root: Path, version: str = "5.2", *, defect: str = "") -> Pat
             "location": np.array([[1 + index, 2, 3], [4, 5, 6]], np.float32),
             "quality_score": np.array([[0.5], [np.inf if defect == "qv" else 40]], np.float32),
             "gene_identity": np.array([[1], [0]], np.uint16),
-            "codeword_identity": np.array(
-                [[2, 1], [0 if defect == "mapping" else 1, 3]], np.uint32 if version == "5.2" else np.uint16
-            ),
+            "codeword_identity": np.array([[2, 1], [0 if defect == "mapping" else 1, 3]], dtype=codeword_dtype),
             "id": np.array([[1, 0], [2, 2 if defect == "fov" else 1]], np.uint32),
             "uuid": np.array([[9 + index, 2**31], [2 + index, 1]], np.uint32),
         }

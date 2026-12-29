@@ -195,6 +195,27 @@ def test_ambiguous_marker_report(tmp_path: Path) -> None:
         read_markers(_write(tmp_path, text), panel_format="prelude")
 
 
+@pytest.mark.parametrize(
+    ("version", "options", "expected"),
+    [
+        ("1.5.0", "", "ignoreCytoplasm"),
+        ("1.5.7", "", "ignoreCytoplasm"),
+        ("1.5.7", "--segmentCytoplasm segmentCytoplasm", "segmentCytoplasm"),
+        ("1.5.7", "--segmentCytoplasm $MODE", None),
+        ("2.0.0", "", None),
+        ("2.0.0", "--segmentCytoplasm=ignoreCytoplasm", "ignoreCytoplasm"),
+    ],
+)
+def test_cytoplasm_default(tmp_path: Path, version: str, options: str, expected: str | None) -> None:
+    path = _write(
+        tmp_path,
+        "workflow: {tma: false}\n"
+        f"modules: {{watershed: {{name: s3seg, version: {version}}}}}\n"
+        f"options: {{s3seg: '{options}'}}\n",
+    )
+    assert read_workflow(path).cytoplasm == expected
+
+
 def test_unresolved_compartment_and_private_revision(tmp_path: Path) -> None:
     path = _write(tmp_path, "workflow: {tma: false}\noptions: {s3seg: '--segmentCytoplasm $MODE'}")
     metadata = _write(tmp_path, "githubTag: /private/workflow\n", "metadata.yml")

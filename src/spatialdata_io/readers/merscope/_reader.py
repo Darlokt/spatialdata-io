@@ -113,13 +113,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
     footprints = None
     shapes: dict[str, GeoDataFrame] = {}
     if boundary is not None:
-        geometry = read_boundaries(
-            boundary.path,
-            include_footprints=boundary.footprints,
-            boundary_z_layers=boundary.layers,
-            table_ids=population,
-            policy=policy,
-        )
+        geometry = read_boundaries(boundary, table_ids=population, policy=policy)
         footprints = geometry.footprints
         if footprints is not None:
             shapes["cell_boundaries"] = footprints.shapes
@@ -136,7 +130,7 @@ def _report_sources(result: SpatialData, layout: MerscopeLayout) -> None:
     metadata = set_reader_provenance(result.attrs, reader="merscope")
     source: dict[str, JsonValue] = {"analysis": layout.analysis}
     if layout.boundaries is not None:
-        source["segmentation"] = layout.boundaries.segmentation
+        source["segmentation"] = layout.boundaries.vpt_method or "instrument"
 
     acquisition = layout.acquisition
     dataset: dict[str, JsonValue] = {"source": source}
@@ -195,8 +189,9 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
 ) -> SpatialData:
     """Read a Vizgen MERSCOPE region and, optionally, its VPT re-segmentation.
 
-    Start with one instrument region. To use Cellpose, Cellpose2 or Watershed
-    re-segmentation, specify a Vizgen Post-processing Tool (VPT) directory.
+    Start with one instrument region. For re-segmentation, specify a Vizgen
+    Post-processing Tool (VPT) directory with one ``<method>_micron_space.parquet``
+    file when selecting boundaries.
     Mosaics still come from the instrument region. Only selected products and
     their dependencies are required. See the :doc:`MERSCOPE guide </readers/merscope>`
     for both layouts. File names do not establish a software release.

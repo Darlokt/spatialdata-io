@@ -26,7 +26,7 @@ A 10x HDF5 count matrix carries the run's identity as root attributes::
     version = 2  # optional; matrix format version
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8. Only a declared ``spaceranger-<release>`` with a nonblank release
+UTF-8 without embedded NUL. Only a declared ``spaceranger-<release>`` with a nonblank release
 supplies a producer version. Retain the literal label alongside the chemistry in the table.
 The matrix schema version is independent of the producer release.
 
@@ -46,11 +46,10 @@ from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
 import h5py
-import numpy as np
 
+from spatialdata_io.readers._spaceranger import positive_scale, text_attribute
 from spatialdata_io.readers._utils.counts.h5 import decode_matrix_version
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
-from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 
 if TYPE_CHECKING:
@@ -150,22 +149,12 @@ def _scale_document(path: ArtifactFile) -> dict[str, object]:
     return values
 
 
-def _positive_number(values: dict[str, object], key: str) -> float:
-    """Return one required positive JSON number as float."""
-    value = values.get(key)
-    # Strict JSON numbers are finite and within the float range.
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        message = f"Expected a positive numeric {key!r}. Found {key!r}={value!r}."
-        raise ReaderFormatError(message)
-    return float(value)
-
-
 def read_scale_factors(path: ArtifactFile) -> ScaleFactors:
     """Read the two preview scales and derive a representable full-resolution spot radius."""
     values = _scale_document(path)
-    hires = _positive_number(values, HIRES_SCALE)
-    lowres = _positive_number(values, LOWRES_SCALE)
-    spot_diameter = _positive_number(values, SPOT_DIAMETER)
+    hires = positive_scale(values, HIRES_SCALE)
+    lowres = positive_scale(values, LOWRES_SCALE)
+    spot_diameter = positive_scale(values, SPOT_DIAMETER)
 
     for key, factor in ((HIRES_SCALE, hires), (LOWRES_SCALE, lowres)):
         if not isfinite(1 / factor):
@@ -179,23 +168,6 @@ def read_scale_factors(path: ArtifactFile) -> ScaleFactors:
     return ScaleFactors(hires, lowres, radius, values)
 
 
-def _text_attribute(attributes: h5py.AttributeManager, name: str) -> str | None:
-    """Decode optional scalar text, accepting a single-library array only for ``library_ids``."""
-    raw: object = attributes.get(name)
-    if raw is None:
-        return None
-
-    if name == "library_ids" and isinstance(raw, np.ndarray):
-        if raw.size != 1:
-            message = (
-                f"Expected exactly one library ID from single-library spaceranger count output. "
-                f"Found {raw.size} library IDs."
-            )
-            raise ReaderFormatError(message)
-        raw = raw.reshape(-1)[0]
-    return decode_hdf5_text(raw, attribute=name)
-
-
 def read_count_metadata(path: ArtifactFile) -> CountMetadata:
     """Copy the identity attributes of a 10x HDF5 count matrix and close it.
 
@@ -207,11 +179,11 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
     try:
         with h5py.File(path, mode="r") as source:
             attributes = source.attrs
-            chemistry = _text_attribute(attributes, "chemistry_description")
-            software = _text_attribute(attributes, "software_version")
+            chemistry = text_attribute(attributes, "chemistry_description")
+            software = text_attribute(attributes, "software_version")
 
             # A URI can have a single slash after its scheme, as in file:/path.
-            library = _text_attribute(attributes, "library_ids")
+            library = text_attribute(attributes, "library_ids")
             if library is not None and (":/" in library or PureWindowsPath(library.lstrip()).root):
                 library = None
 

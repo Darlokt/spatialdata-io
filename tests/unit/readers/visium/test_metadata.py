@@ -160,11 +160,12 @@ class TestReadCountMetadata:
             # h5py stores bytes as a variable-length string and returns it decoded with surrogateescape.
             (b"\xff", "non-UTF-8 bytes"),
             (np.bytes_(b"\xff"), "non-UTF-8 bytes"),
+            (np.bytes_(b"spaceranger-4\x00other"), "NUL"),
             (b"", "empty attribute"),
             (np.int64(1), "value type int64"),
             (np.asarray([b"spaceranger-2.1.0"]), "value type ndarray"),
         ],
-        ids=["variable-length", "fixed-length", "empty", "integer", "array"],
+        ids=["variable-length", "fixed-length", "embedded-nul", "empty", "integer", "array"],
     )
     def test_rejects_malformed_text(self, tmp_path: Path, value: object, message: str) -> None:
         path = tmp_path / "counts.h5"

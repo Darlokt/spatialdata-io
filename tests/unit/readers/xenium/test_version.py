@@ -64,9 +64,12 @@ class TestDetectVersion:
     @pytest.mark.parametrize("value", [True, -1, 4.0, "4", None])
     def test_malformed_fields(self, value: object) -> None:
         experiment = {"major_version": value, "minor_version": 0}
-        if value is None:
-            with pytest.raises(ReaderFormatError, match="partial format version"):
-                detect_version(experiment, "xenium-2.0.0.10")
-        else:
-            with pytest.raises(ReaderFormatError, match="non-negative integer format version field"):
-                detect_version(experiment, "xenium-2.0.0.10")
+        with pytest.raises(ReaderFormatError, match="non-negative integer format version field"):
+            detect_version(experiment, "xenium-2.0.0.10")
+
+    @pytest.mark.parametrize(
+        "fields", [{"minor_version": None}, {"major_version": 2, "minor_version": 0, "patch_version": None}]
+    )
+    def test_explicit_null_is_not_an_omitted_component(self, fields: dict[str, object]) -> None:
+        with pytest.raises(ReaderFormatError, match="non-negative integer"):
+            detect_version(fields, "xenium-1.0.2")

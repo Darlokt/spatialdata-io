@@ -182,6 +182,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Warns
     -----
     UserWarning
+        If a compatible FCS file declares a version outside 2.0 and 3.x.
         If unregistered QPTIFF scans lack measured spacing or shared slide placement.
         Unsupported annotation names are sanitized.
 

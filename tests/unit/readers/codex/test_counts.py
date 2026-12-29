@@ -56,6 +56,7 @@ class TestReadCellTable:
         [
             (b"FCS3.1", b"BAD3.1", "FCS version"),
             (b"FCS3.1", b"FCS/ab", "FCS version"),
+            (b"$BEGINDATA/", b"$XEGINDATA/", "begindata"),
             (b"$TOT/3/", b"$TOT/9/", "TOT"),
             (b"$P11S/DNA/", b"$P17S/DNA/", "ordinals"),
             (b"$NEXTDATA/0/", b"$NEXTDATA/1/", "list-mode"),
@@ -68,18 +69,28 @@ class TestReadCellTable:
         with pytest.raises(ReaderFormatError, match=match):
             read_cells(_source(path), full=True)
 
-    def test_optional_fcs_labels_and_compatible_version(self, tmp_path: Path) -> None:
+    def test_unfamiliar_fcs_major_with_consistent_offsets(self, tmp_path: Path) -> None:
+        path = tmp_path / "cells.fcs"
+        write_fcs(path)
+        path.write_bytes(path.read_bytes().replace(b"FCS3.1", b"FCS4.0"))
+        with pytest.warns(UserWarning, match=r"cells.fcs.*4\.0"):
+            cells = read_cells(_source(path), full=False)
+        assert cells.fcs_version == "4.0"
+        assert len(cells.obs) == 3
+
+    @pytest.mark.parametrize("version", ["2.0", "3.0", "3.9"])
+    def test_optional_fcs_labels_and_compatible_version(self, tmp_path: Path, version: str) -> None:
         path = tmp_path / "cells.fcs"
         write_fcs(path)
         path.write_bytes(
             path.read_bytes()
-            .replace(b"FCS3.1", b"FCS3.0")
+            .replace(b"FCS3.1", f"FCS{version}".encode())
             .replace(b"$P11S/DNA/", b"$P11S/ABC/")
             .replace(b"$P10S/CD45/", b"$P10S/ABC/")
             .replace(b"$P1S/", b"$QQ1S/")
         )
         cells = read_cells(_source(path), full=True)
-        assert cells.fcs_version == "3.0"
+        assert cells.fcs_version == version
         assert cells.expression is not None
         assert cells.expression.var["marker"].tolist() == ["ABC", "ABC"]
 

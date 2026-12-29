@@ -161,7 +161,11 @@ class TestXenium:
 
         destination = tmp_path / "edges.zarr"
         result.write(destination)
+        assert "count_matrix" not in json_object(labels_only.attrs, "spatialdata_io", "dataset", "source")
         for data in (result, read_zarr(destination)):
+            source = json_object(data.attrs, "spatialdata_io", "dataset", "source")
+            assert source["cells"] == {"archive_version": "6.2"}
+            assert source["count_matrix"] == {"format_version": 2}
             points = data.points["transcripts"]
             labels = single_scale(data.labels["cell_labels"])
             mapping = get_transformation_between_coordinate_systems(data, points, labels)

@@ -29,7 +29,7 @@ class TestReadCounts:
         counts = csr_array([[1], [3]], dtype=np.float32)
         obs = pd.DataFrame(index=pd.Index(barcodes))
         var = pd.DataFrame({"gene_ids": ["id"], "feature_types": ["Gene Expression"]}, index=["Gene"])
-        mocker.patch.object(matrices, "read_10x_h5", return_value=(counts, obs, var))
+        mocker.patch.object(matrices, "read_10x_h5", return_value=(counts, obs, var, 2))
 
         result = matrices.read_counts(ArtifactFile(tmp_path / "counts.h5"), version="4.1.0")
 
@@ -51,7 +51,7 @@ class TestReadCounts:
     ) -> None:
         path = ArtifactFile(tmp_path / "counts.h5")
         components = csr_array((len(names), len(features))), pd.DataFrame(index=names), pd.DataFrame(index=features)
-        mocker.patch.object(matrices, "read_10x_h5", return_value=components)
+        mocker.patch.object(matrices, "read_10x_h5", return_value=(*components, 2))
         with pytest.raises(ReaderFormatError, match=reason) as error:
             matrices.read_counts(path, version="4.1.0")
         assert any(str(path) in note for note in error.value.__notes__)

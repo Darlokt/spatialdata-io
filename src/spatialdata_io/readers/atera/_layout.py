@@ -7,10 +7,8 @@ policy. A selected native morphology grid uses the declared XY spacing and the
 volume also uses its Z step. A feature-only projection can select the CSC.
 Cell queries use the primary CSR spans.
 
-Require one sibling TIFF per selected post-run stain. An alignment matrix
-shares its TIFF's stem through ``he_image`` or ``if_image``. H&E keypoints can
-use the image stem or the sample stem. Reject competing landmark files. In
-auto mode an exported matrix takes precedence over a fit. The manifest's
+Require one sibling TIFF per selected post-run stain. Explorer discovery
+pairs each image with its matching matrix or landmarks. The manifest's
 full-resolution XY spacing applies regardless of which morphology levels are
 requested. The layout records selected sources, queries, versions and calibration.
 It contains no open archives or pixel arrays.
@@ -25,20 +23,19 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
+from spatialdata_io.readers._explorer.discovery import discover_stains
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
-from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.atera._metadata import read_manifest
 from spatialdata_io.readers.atera._schemas import CONTROL_FEATURE_TYPES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._explorer.alignment import HeAlignment, ImageAlignment
+    from spatialdata_io.readers._explorer.alignment import AlignedImage, HeAlignment
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
 
@@ -95,12 +92,6 @@ class TableQuery:
         return self.feature_ids is not None or (
             isinstance(self.feature_types, tuple) and CONTROL_FEATURE_TYPES.issuperset(self.feature_types)
         )
-
-
-_ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
-    ("he_image.ome.tif", "he"),
-    ("if_image.ome.tif", "if"),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,85 +159,11 @@ def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSectio
         return root.file(reference)
 
 
-def _registration(
-    root: DatasetRoot, image_name: str, suffix: str, *, mode: HeAlignment, context: SourceIdentity
-) -> ImageAlignment | None:
-    """Find a stain's alignment and matching H&E landmarks when supplied.
-
-    In automatic mode retain both H&E inputs for a residual check.
-    An explicit fit bypasses the matrix and requires a unique landmark
-    file. With no registration, the image keeps its own pixel frame.
-    """
-    stem = image_name.removesuffix(".ome.tif")
-    with reading(context):
-        matrix = root.optional_file(stem + "alignment.csv") if mode == "auto" else None
-    is_he = suffix == "he_image.ome.tif"
-    if matrix is not None and not is_he:
-        return matrix
-
-    keypoint_context = replace(context, artifact="image alignment keypoints")
-    full_name = stem + "_keypoints.csv"
-    with reading(keypoint_context):
-        points = root.optional_file(full_name)
-    sample_name = image_name.removesuffix(suffix) + "keypoints.csv"
-    if is_he:
-        with reading(keypoint_context):
-            sample = root.optional_file(sample_name)
-        if points is not None and sample is not None:
-            message = f"Expected one H&E keypoint file. Found {full_name} and {sample_name}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, keypoint_context, root.path)
-            raise failure
-        points = points or sample
-
-    if mode != "auto":
-        if points is None:
-            message = (
-                f"Expected {full_name!r} or {sample_name!r} for he_alignment={mode!r}. Found no matching H&E keypoints."
-            )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, keypoint_context, root.path / image_name)
-            raise failure
-        return AlignmentKeypoints(points, model=mode)
-    if points is None:
-        return matrix
-    if matrix is not None:
-        return AlignmentPair(matrix, points)
-    return AlignmentKeypoints(points, automatic=True)
-
-
-def _post_run_images(
-    root: DatasetRoot, version: str, selected: frozenset[Element], mode: HeAlignment, *, optional: bool
-) -> tuple[AlignedImage, ...]:
-    """Pair only requested stains in the logical ROI directory."""
-    if selected.isdisjoint(("he_image", "if_image")):
-        return ()
-    context = SourceIdentity("atera", "post-Atera images", version)
-    with reading(context, root.path):
-        entries = list_directory(root.path)
-    images: list[AlignedImage] = []
-    for suffix, kind in _ALIGNED_SUFFIXES:
-        if f"{kind}_image" not in selected:
-            continue
-        with reading(context, root.path):
-            matches = [path for path in entries if path.name.endswith(suffix)]
-            if not matches and optional and (kind != "he" or mode == "auto"):
-                continue
-            if len(matches) != 1:
-                message = f"Expected exactly one *{suffix}. Found {[p.name for p in matches]!r}."
-                raise ReaderFormatError(message)
-            path = matches[0]
-            file = root.file(path)
-        alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
-        images.append(AlignedImage(file, kind, alignment))
-    return tuple(images)
-
-
 def _available(
     manifest: Manifest, table: TableQuery | None, grid: GriddedCellSelection | None, focus_level: int, volume_level: int
 ) -> tuple[frozenset[Element], TableQuery | None]:
     """Resolve declared roles and any additional requirements of explicit queries."""
-    products: set[Element] = {"he_image", "if_image"}
+    products: set[Element] = set()
     if manifest.declares("images", "morphology_2d_filepath") or focus_level:
         products.add("morphology_focus")
     if manifest.declares("images", "morphology_3d_filepath") or volume_level:
@@ -342,7 +259,8 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
     transcripts = None
     if "transcripts" in selected:
         transcripts = _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath")
-    aligned = _post_run_images(root, manifest.version, selected, he_alignment, optional=discover_all)
+    with reading(SourceIdentity("atera", "post-Atera images", manifest.version), root.path):
+        aligned = discover_stains(root, None if discover_all else selected, he_alignment)
 
     # All registrations use the same full-resolution XY pitch. Box-only queries
     # already have physical coordinates, and unregistered stains stay in pixels.

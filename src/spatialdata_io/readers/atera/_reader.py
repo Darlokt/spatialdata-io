@@ -26,7 +26,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._explorer.images import add_post_run_images, publish_metadata
-from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.elements import select_elements, select_feature_types, select_names
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -95,24 +95,6 @@ def _cell_ids(values: Sequence[int] | None) -> tuple[int, ...] | None:
     return ids
 
 
-def _names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
-    """Keep distinct nonempty names in caller order with their original spelling."""
-    if values is None:
-        return None
-    if (
-        isinstance(values, (str, bytes))
-        or not isinstance(values, Sequence)
-        or not all(isinstance(v, str) for v in values)
-    ):
-        message = f"{option} requires a sequence of names."
-        raise TypeError(message)
-    names = tuple(values)
-    if not names or any(not value.strip() for value in names) or len(set(names)) != len(names):
-        message = f"{option} requires distinct nonempty names."
-        raise ValueError(message)
-    return names
-
-
 def _cell_boundary_grid(
     level: int | None, bbox: tuple[float, float, float, float] | None, *, include: bool
 ) -> GriddedCellSelection | None:
@@ -175,19 +157,12 @@ def _table_query(  # noqa: PLR0913
         message = "Choose one of table_cell_ids and table_bbox."
         raise ValueError(message)
 
-    types = (
-        "all" if isinstance(feature_types, str) and feature_types == "all" else _names(feature_types, "feature_types")
-    )
-    if isinstance(types, tuple) and "all" in types:
-        message = "Pass feature_types='all' alone to include all types."
-        raise ValueError(message)
-
     return TableQuery(
         target=target,
         cell_ids=_cell_ids(table_cell_ids),
         bbox=_bbox(table_bbox, "table_bbox"),
-        feature_types=types,
-        feature_ids=_names(feature_ids, "feature_ids"),
+        feature_types=select_feature_types(feature_types),
+        feature_ids=select_names(feature_ids, "feature_ids"),
     )
 
 
@@ -245,7 +220,7 @@ def atera(  # noqa: PLR0913
     Parameters
     ----------
     path
-        Extracted ROI directory containing the native ``experiment.spatial`` manifest.
+        Extracted ROI directory containing ``experiment.spatial``.
     elements
         Pass ``"all"`` to read declared products, available archive layers
         and post-run images. Required manifest references must resolve.
@@ -339,6 +314,7 @@ def atera(  # noqa: PLR0913
     Warns
     -----
     UserWarning
+        If the manifest or a selected archive declares an unfamiliar major version.
         If native OME spacing or the mask transform supplies a missing
         manifest pixel size. The reader records ``calibration_source`` and
         ``pixel_size_um`` in ``attrs["spatialdata_io"]["dataset"]["pixel_calibration"]``.
@@ -420,7 +396,7 @@ def atera(  # noqa: PLR0913
 
     grid = _cell_boundary_grid(cell_boundary_level, cell_boundary_bbox, include="cell_boundaries" in selected)
     policy = validate_invalid_geometry_policy(invalid_geometries)
-    features = _names(transcript_feature_names, "transcript_feature_names")
+    features = select_names(transcript_feature_names, "transcript_feature_names")
     _check_image_selection(
         selected, focus=morphology_focus_level, volume=morphology_3d_level, he_alignment=he_alignment
     )
@@ -452,6 +428,9 @@ def atera(  # noqa: PLR0913
         message = "transcript_feature_names requires transcripts."
         raise ValueError(message)
 
+    declarations: dict[str, JsonValue] = {}
+    if layout.analysis_version is not None:
+        declarations["analysis_sw_version"] = layout.analysis_version
     primary = open_counts(layout.counts) if layout.counts is not None else nullcontext()
     with primary as counts:
         cells = read_cells(
@@ -472,7 +451,12 @@ def atera(  # noqa: PLR0913
 
         # Transcript assignments refer to the full population, even for a projected table.
         population = counts.cells if counts is not None else cells.cell_ids
-        tables = {"table": read_table(counts, cells)} if counts is not None else {}
+        if cells.archive_version is not None:
+            declarations["cells"] = {"archive_version": cells.archive_version}
+        tables = {}
+        if counts is not None:
+            tables["table"], matrices = read_table(counts, cells)
+            declarations.update(matrices)
 
     images, recovered = build_morphology(layout, cells, raster)
     records = add_post_run_images(
@@ -485,13 +469,11 @@ def atera(  # noqa: PLR0913
 
     points = {}
     if layout.transcripts is not None:
-        points["transcripts"] = read_transcripts(layout.transcripts, features=features, cell_ids=population)
+        points["transcripts"], version = read_transcripts(layout.transcripts, features=features, cell_ids=population)
+        records["transcripts"] = {"source": {"archive_version": version}}
 
     result = SpatialData(images=images, labels=cells.labels, shapes=cells.shapes, points=points, tables=tables)
 
     metadata = set_reader_provenance(result.attrs, reader="atera", format_version=layout.version)
-    declarations: dict[str, JsonValue] = {}
-    if layout.analysis_version is not None:
-        declarations["analysis_sw_version"] = layout.analysis_version
     publish_metadata(metadata, source=declarations, recovered=recovered, elements=records)
     return result

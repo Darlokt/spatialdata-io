@@ -12,6 +12,8 @@ References
 ----------
 - `Labsyspharm workflow defaults
   <https://github.com/labsyspharm/mcmicro/blob/65d528e9407f6e32f8d7e7cc3252026a381edf1c/config/defaults.yml>`_
+- `S3segmenter defaults and mask output
+  <https://github.com/HMS-IDAC/S3segmenter/blob/1.5.7/S3segmenter.py#L573-L577>`_
 - `nf-core/mcmicro 2.0.0 marker report
   <https://github.com/nf-core/mcmicro/blob/2.0.0/bin/summary_markersheet.py>`_
 """
@@ -146,7 +148,8 @@ def read_workflow(
                 mode = match[1]
             elif "--segmentCytoplasm" not in args:
                 watershed = _member(_member(root, "modules"), "watershed")
-                if _text(watershed, "name") == "s3seg" and _text(watershed, "version") == "1.5.6":
+                # Only infer a missing scientific option for releases with a verified default.
+                if _text(watershed, "name") == "s3seg" and re.fullmatch(r"1\.5\.[0-7]", _text(watershed, "version")):
                     mode = "ignoreCytoplasm"
         quantification = _text(options, "mcquant") if table else ""
 

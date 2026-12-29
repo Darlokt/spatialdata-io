@@ -138,7 +138,7 @@ class TestCountMatrices:
 
         assert any(str(path) in note for note in caught.value.__notes__)
 
-    @pytest.mark.parametrize(("kind", "reason"), [("raw", "off-tissue"), ("probe", "probe identifiers")])
+    @pytest.mark.parametrize(("kind", "reason"), [("raw", "in_tissue=1"), ("probe", "probe identifiers")])
     def test_wrong_filtered_matrix(self, tmp_path: Path, kind: str, reason: str) -> None:
         write_bundle(tmp_path, sizes=(2,))
         folder = tmp_path / "binned_outputs/square_002um"

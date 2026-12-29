@@ -297,8 +297,8 @@ identifies the pitch source, even in a separately saved H5AD.
   `dataset` record.
 - `format_version` is `gef-<n>` when all selected count GEFs declare the
   same positive integer `version`. A missing declaration omits this field.
-  Conflicting declarations also produce a warning. A GEF version does not
-  identify a SAW release. Reads without counts omit `format_version`.
+  Versions above 4 and conflicting declarations trigger warnings. Compatible
+  files remain readable. Reads without counts omit `format_version`.
 - When companion GEFs calibrate a raster-only read,
   `dataset.source.calibration_gefs` records their common `resolution_nm`
   in nanometres per grid site and their `populations` in the order

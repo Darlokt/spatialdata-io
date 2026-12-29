@@ -49,7 +49,7 @@ def open_group(
     artifact: ArtifactFile,
     *,
     path: str | None = None,
-    version: str | Callable[[zarr.Group], str] = store_version,
+    version: str | Callable[[zarr.Group, str], str] = store_version,
 ) -> Generator[tuple[zarr.Group, str]]:
     """Bind the root version once, or reuse it when a task opens a subgroup.
 
@@ -66,7 +66,7 @@ def open_group(
             except (BadZipFile, GroupNotFoundError) as error:
                 message = f"Expected a ZIP containing a native Zarr v2 group. Found {error!s}."
                 raise ReaderFormatError(message) from error
-            detected = version if isinstance(version, str) else version(root)
+            detected = version if isinstance(version, str) else version(root, artifact.name)
         yield root, detected
 
 

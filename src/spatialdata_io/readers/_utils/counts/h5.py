@@ -4,6 +4,11 @@ Full reads own the sparse buffers and validate feature annotations before
 reader-specific selection and column naming. An axes-only read opens just the
 feature names and barcodes. Both paths reject embedded NULs in the text they
 decode and close the source before returning.
+
+References
+----------
+- `10x Genomics, Space Ranger HDF5 matrix loader
+  <https://github.com/10XGenomics/spaceranger/blob/main/lib/python/cellranger/matrix.py#L1239-L1270>`_
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.table.annotations import contains_nul
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 
@@ -33,6 +38,7 @@ if TYPE_CHECKING:
 # Reserve all three names even on matrices without separate probe IDs.
 FEATURE_ID_COLUMNS = ("gene_ids", "probe_ids", "feature_types")
 _TEXT_BATCH_SIZE = 262_144
+_MODERN_VERSION = 2
 
 
 def decode_matrix_version(value: object, /) -> int:
@@ -106,23 +112,34 @@ def _text(dataset: h5py.Dataset) -> ExtensionArray:
     return pd.array(pa.chunked_array(chunks, type=pa.large_string()), dtype=pd.StringDtype(storage="pyarrow"))
 
 
-def _matrix_group(handle: h5py.File) -> tuple[h5py.Group, bool]:
-    """Select the modern matrix or the legacy genome and return its format flag."""
-    if "matrix" in handle:
-        return _group(handle, "matrix"), True
+def _matrix_group(handle: h5py.File) -> tuple[h5py.Group, bool, int | None]:
+    """Select the matrix or legacy genome and check its declared format, if present."""
+    declared = handle.attrs.get("version")
+    version = None if declared is None else decode_matrix_version(declared)
+    modern = "matrix" in handle
+    if version in (1, _MODERN_VERSION) and modern != (version == _MODERN_VERSION):
+        expected = "a /matrix group" if version == _MODERN_VERSION else "a legacy genome group"
+        message = f"10x matrix format version {version} requires {expected}."
+        raise ReaderFormatError(message)
+    if modern:
+        return _group(handle, "matrix"), True, version
     if len(handle) != 1:
         message = "Legacy 10x HDF5 file is empty or contains more than one genome."
         raise ValueError(message)
-    return _group(handle, next(iter(handle))), False
+    return _group(handle, next(iter(handle))), False, version
 
 
 @contextmanager
-def _matrix(path: ArtifactFile) -> Generator[tuple[h5py.Group, bool]]:
+def _matrix(path: ArtifactFile) -> Generator[tuple[h5py.Group, bool, int | None]]:
     """Own the HDF5 handle through parsing and report malformed input."""
     try:
         # A sequential pass does not reuse HDF5 chunks between vectors.
         with h5py.File(path, "r", rdcc_nbytes=0) as handle:
-            yield _matrix_group(handle)
+            group, modern, version = _matrix_group(handle)
+            yield group, modern, version
+            if version is not None and version > _MODERN_VERSION:
+                layout = "modern" if modern else "legacy single-genome"
+                warn_user(f"{path} declares unfamiliar 10x matrix format version {version}. Used the {layout} layout.")
     except ReaderFormatError:
         raise
     except (KeyError, TypeError, ValueError) as error:
@@ -135,11 +152,11 @@ def _text_vector(group: h5py.Group, key: str, *, length: int | None = None) -> E
     return _text(_vector(_local_item(group, key), length=length))
 
 
-def read_10x_h5_axes(path: ArtifactFile, /) -> tuple[pd.Index[str], pd.Index[str]]:
-    """Read the ordered feature names and barcodes without opening the expression datasets."""
-    with _matrix(path) as (matrix, modern):
+def read_10x_h5_axes(path: ArtifactFile, /) -> tuple[pd.Index[str], pd.Index[str], int | None]:
+    """Read feature names, barcodes and the declared version without opening expression datasets."""
+    with _matrix(path) as (matrix, modern, version):
         names = _text_vector(_group(matrix, "features"), "name") if modern else _text_vector(matrix, "gene_names")
-        return pd.Index(names), pd.Index(_text_vector(matrix, "barcodes"))
+        return pd.Index(names), pd.Index(_text_vector(matrix, "barcodes")), version
 
 
 def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
@@ -201,14 +218,15 @@ def _h5_counts(source: csr_array) -> csr_array:
     return finalize_count_arrays((source,))[0]
 
 
-def read_10x_h5(path: ArtifactFile, /) -> tuple[csr_array, pd.DataFrame, pd.DataFrame]:
+def read_10x_h5(path: ArtifactFile, /) -> tuple[csr_array, pd.DataFrame, pd.DataFrame, int | None]:
     """Read a modern feature/probe or single-genome legacy matrix.
 
     Return owned observation-by-feature CSR counts, barcode annotations and
-    feature annotations in matrix order. Counts retain source integer precision
+    feature annotations in matrix order and the optional schema version.
+    Counts retain source integer precision
     and the source closes before return.
     """
-    with _matrix(path) as (matrix, modern):
+    with _matrix(path) as (matrix, modern, version):
         shape = _vector(_local_item(matrix, "shape"))
         if shape.shape != (2,) or shape.dtype.kind not in "iu":
             message = "10x matrix shape must contain integer feature and barcode counts"
@@ -254,4 +272,4 @@ def read_10x_h5(path: ArtifactFile, /) -> tuple[csr_array, pd.DataFrame, pd.Data
         # byte order during the read, including for big-endian source values.
         values = data.astype(data.dtype.newbyteorder("="))[:]
         expression = csr_array((values, feature_indices, indptr), shape=(len(obs), len(var)))
-        return _h5_counts(expression), obs, var
+        return _h5_counts(expression), obs, var, version

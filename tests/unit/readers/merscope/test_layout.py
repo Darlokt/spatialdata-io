@@ -108,7 +108,7 @@ class TestDiscoverLayout:
         assert layout.tables.counts.parent == analysis
         boundaries, transcripts = layout.boundaries, layout.transcripts
         assert boundaries is not None
-        assert boundaries.segmentation == profile
+        assert boundaries.vpt_method == profile
         assert boundaries.path == analysis / f"{profile}_micron_space.parquet"
         assert transcripts is not None
         assert transcripts.assignment == ("current" if current else "original")
@@ -245,7 +245,7 @@ class TestDiscoverLayout:
             "cell_by_gene.csv",
             "cell_metadata.csv",
             "cellpose_micron_space.parquet",
-            "cellpose2_micron_space.parquet",
+            "custom_v2_micron_space.parquet",
         )
         with pytest.raises(ReaderFormatError, match="2 candidates"):
             discover_layout(tmp_path, elements=_ALL, vpt_directory="vpt")
@@ -284,7 +284,7 @@ def test_relaxed_vpt_link_keeps_logical_segmentation(tmp_path: Path) -> None:
         path.parent, elements=frozenset(("cell_boundaries",)), vpt_directory="vpt", path_policy="relaxed"
     )
     assert layout.boundaries is not None
-    assert layout.boundaries.segmentation == "watershed"
+    assert layout.boundaries.vpt_method == "watershed"
 
 
 def test_stain_filter_does_not_remove_planes_with_only_other_stains(tmp_path: Path) -> None:

@@ -220,6 +220,22 @@ class TestAlignedImages:
         )
         assert get_transformation(result.images["if_image"], get_all=True) == {"if_image_pixels": Identity()}
 
+    def test_image_stem_keypoints_register_only_the_matching_stain(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
+        (tmp_path / "synthetic_he_imagealignment.csv").rename(tmp_path / "synthetic_he_image_imagealignment.csv")
+        (tmp_path / "synthetic_if_image_keypoints.csv").write_text(fx.HE_KEYPOINTS)
+        with pytest.warns(UserWarning, match=r"IF image.*similarity"):
+            result = xenium(tmp_path, elements=("he_image", "if_image"))
+
+        records = json_object(result.attrs, "spatialdata_io", "elements")
+        assert json_object(records, "he_image", "registration")["transform_source"] == "matrix"
+        assert json_object(records, "if_image", "registration")["transform_source"] == "keypoints"
+        np.testing.assert_allclose(
+            global_transform(result.images["if_image"]).to_affine_matrix(("x", "y"), ("x", "y")),
+            np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[3, 0, 9], [0, 3, 21], [0, 0, 1]],
+            atol=1e-14,
+        )
+
     def test_explicit_he_fit_rejects_malformed_keypoints_with_a_valid_matrix(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
         points = tmp_path / "synthetic_keypoints.csv"

@@ -15,6 +15,7 @@ links each package and standalone module to its source or implementation notes.
 | Task | Module and entry point | Decision left to the reader |
 | --- | --- | --- |
 | [Select outputs](../readers.md#choose-how-callers-select-outputs) | `elements.select_elements()` | Defaults, evidence of presence, dependencies and incompatible options |
+| Select features | `elements.select_feature_types()`, `elements.select_names()` | Source vocabulary, defaults, projection and final axis order |
 | [Find files](#resolve-artifacts) | `paths.artifacts.DatasetRoot`, `paths.discovery` | Filenames, aliases, precedence and sample identity |
 | [Read declarations](#read-metadata-and-attach-provenance) | `metadata.json`, `metadata.hdf5`, `provenance` | Version, units and fields safe to publish |
 | [Read images and labels](rasters.md#choose-a-raster-source) | `image.options.make_raster_options()`, `image.tiff`, `image.png`, `image.jpeg`, `image.zarr` | Selection, channels, coordinates and model |
@@ -107,13 +108,13 @@ Never parse messages or exception notes to decide what to do.
 
 ### Identify the source once
 
-A field validator needs the requirement and offending value. In classic
-Visium, the JSON parser already checks finiteness. The scale validator
+A field validator needs the requirement and offending value. In Visium
+and Visium HD, the JSON parser already checks finiteness. The shared scale validator
 receives only the mapping and key.
 
-```{literalinclude} ../../../src/spatialdata_io/readers/visium/_metadata.py
+```{literalinclude} ../../../src/spatialdata_io/readers/_spaceranger.py
 :language: python
-:pyobject: _positive_number
+:pyobject: positive_scale
 ```
 
 The operation reading the file knows the path and any Space Ranger

@@ -14,7 +14,6 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
@@ -22,7 +21,7 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._explorer.images import add_post_run_images, publish_metadata
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles
-from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.elements import select_elements, select_feature_types
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -40,29 +39,13 @@ from spatialdata_io.readers.xenium._tables import TableData, read_cells, reconci
 from spatialdata_io.readers.xenium._transcripts import read_transcripts
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from spatialdata_io.readers.xenium._counts import FeatureIndex, FeatureSelection
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
     from spatialdata_io.readers.xenium._metadata import GenePanel, ProteinPanel
     from spatialdata_io.readers.xenium._tables import Cells
-
-
-def _feature_types(value: object) -> FeatureSelection:
-    """Validate feature types, preserving the distinct meanings of ``None`` and ``"all"``."""
-    if value is None or (isinstance(value, str) and value == "all"):
-        return value
-    if isinstance(value, str) or not isinstance(value, Sequence):
-        message = "feature_types must be None, 'all' or a sequence of feature-type names."
-        raise TypeError(message)
-    selected = tuple(value)
-    if not all(isinstance(name, str) for name in selected):
-        message = "feature_types must contain feature-type names."
-        raise TypeError(message)
-    if not selected or not all(selected) or len(set(selected)) != len(selected):
-        message = "feature_types must contain distinct nonempty feature-type names."
-        raise ValueError(message)
-    return selected
 
 
 def _validate_selection(
@@ -122,7 +105,7 @@ def _validate_sources(
 def _segmentation(layout: XeniumLayout) -> Segmentation:
     """Read mask metadata, adding cell IDs for cross-checks and summary columns for tables."""
     if layout.cells_store is None:
-        return Segmentation(None, None)
+        return Segmentation(None, None, None)
     requested = layout.requested
     mode: Literal["masks", "identities", "table"] = "masks"
     if "table" in requested:
@@ -234,8 +217,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         with matrix axes. A legacy gzip-only CSV forms one lazy partition
         limited to 128 MiB of decompressed input with a 64 KiB header limit.
         "explorer" requires transcripts and reads only
-        level zero of transcripts.zarr.zip (4.2, 5.0 or 5.2). No matrix is
-        needed for these events. They have XYZ, qv, transcript_id, fov_name,
+        level zero of transcripts.zarr.zip without a matrix. These events
+        have XYZ, qv, transcript_id, fov_name,
         codeword_index and feature_name in archive order, without cell
         assignments or nucleus overlap. Archive provenance is stored under
         ``attrs["spatialdata_io"]["elements"]["transcripts"]["source"]``,
@@ -245,7 +228,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         To select individual genes, subset the returned table by
         ``var_names`` (feature names) or ``var["gene_ids"]`` (source IDs).
         ``None`` selects Gene Expression and, when
-        present, Protein Expression. ``"all"`` keeps every type. A sequence
+        present, Protein Expression. Pass ``"all"`` alone to keep every type. A sequence
         selects exactly those types, each of which must exist. Order follows
         the source matrix. A nondefault selection requires ``table``.
     table_target
@@ -299,7 +282,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         - Images ``morphology_focus`` and ``morphology_mip``: lazy ``c, y, x``
           in the source dtype with OME channel names, ``Scale(pixel_size)``.
         - Images ``he_image`` and ``if_image``: lazy ``c, y, x`` in the source
-          dtype. A matrix or H&E keypoints register the image to ``global``.
+          dtype. A matrix or matching keypoints register the image to ``global``.
           Otherwise it has an ``Identity()`` transform to its own full-resolution
           pixel frame, ``he_image_pixels`` or ``if_image_pixels``.
         - Labels ``cell_labels`` and ``nucleus_labels``: lazy uint32 masks
@@ -356,15 +339,15 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         If a required artifact is missing or of the wrong kind.
     ReaderFormatError
-        If the bundle violates its documented contract, including unsupported
-        versions, ambiguous twins,
-        identity or label mismatches, malformed tables, geometry or images, or
+        If the bundle has an unknown experiment format major version, ambiguous
+        files, identity or label mismatches, malformed tables, geometry or images, or
         protein without the HDF5 scaling factor. The error includes the format
         version when known.
 
     Warns
     -----
     UserWarning
+        If a selected archive or HDF5 matrix declares an unfamiliar format version.
         If native OME spacing or the mask transform supplies a missing
         manifest pixel size. The reader records ``calibration_source`` and
         ``pixel_size_um`` in ``attrs["spatialdata_io"]["dataset"]["pixel_calibration"]``.
@@ -413,7 +396,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     """
     selected = select_elements(elements, get_args(Element))
     _validate_sources(selected, transcripts_source, he_alignment)
-    features = _feature_types(feature_types)
+    features = select_feature_types(feature_types)
     _validate_selection(selected, table_target, features, analysis=analysis)
     policy = validate_invalid_geometry_policy(invalid_geometries)
     raster = make_raster_options(scale_factors, chunks)
@@ -485,5 +468,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
     metadata = set_reader_provenance(result.attrs, reader="xenium", format_version=experiment.version)
+    if native.archive_version is not None:
+        declarations["cells"] = {"archive_version": native.archive_version}
+    if axes is not None and axes.matrix_version is not None:
+        declarations["count_matrix"] = {"format_version": axes.matrix_version}
     publish_metadata(metadata, source=declarations, recovered=recovered, elements=records)
     return result

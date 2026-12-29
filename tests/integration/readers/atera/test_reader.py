@@ -34,6 +34,7 @@ from tests.integration.readers.atera._fixtures import (
     FEATURE_IDS,
     FEATURE_NAMES,
     MATRIX_CELL_IDS,
+    rewrite_member,
     write_cells,
     write_images,
     write_manifest,
@@ -211,11 +212,19 @@ class TestAtera:
         with pytest.raises(ReaderFormatError, match="exactly one"):
             atera(tmp_path, elements=["he_image"])
 
-    @pytest.mark.parametrize("mode", ["auto", "affine", "similarity"])
-    def test_he_fit_model(self, tmp_path: Path, mode: Literal["auto", "affine", "similarity"]) -> None:
+    @pytest.mark.parametrize(
+        ("mode", "filename"),
+        [
+            ("auto", "sample_he_image_keypoints.csv"),
+            ("auto", "sample_he_imagealignment.csv"),
+            ("affine", "sample_he_image_keypoints.csv"),
+            ("similarity", "sample_he_image_keypoints.csv"),
+        ],
+    )
+    def test_he_fit_model(self, tmp_path: Path, mode: Literal["auto", "affine", "similarity"], filename: str) -> None:
         write_manifest(tmp_path)
         tifffile.imwrite(tmp_path / "sample_he_image.ome.tif", np.zeros((16, 16), dtype=np.uint8))
-        (tmp_path / "sample_he_image_keypoints.csv").write_text(
+        (tmp_path / filename).write_text(
             "fixedX,fixedY,alignmentX,alignmentY\n10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n"
         )
         if mode != "auto":
@@ -352,7 +361,6 @@ class TestAtera:
     def test_default_products_and_provenance(self, tmp_path: Path, *, stained: bool) -> None:
         path = write_manifest(tmp_path, stained=stained)
         data = json.loads(path.read_text())
-        data["major_version"] = 37
         data["minor_version"] = 10
         data["analysis_sw_version"] = "atera-example"
         path.write_text(json.dumps(data))
@@ -369,9 +377,10 @@ class TestAtera:
         np.testing.assert_array_equal(image.data[:, 1, 1].compute(), [10, 11, 12, 13] if stained else [10, 11])
         assert not result.tables
         assert not result.points
-        assert json_object(result.attrs, "spatialdata_io")["format_version"] == "37.10"
+        assert json_object(result.attrs, "spatialdata_io")["format_version"] == "1.10"
         assert json_object(result.attrs, "spatialdata_io", "dataset", "source") == {
-            "analysis_sw_version": "atera-example"
+            "analysis_sw_version": "atera-example",
+            "cells": {"archive_version": "6.3"},
         }
 
     def test_complete_native_bundle_round_trip(self, tmp_path: Path) -> None:
@@ -403,6 +412,12 @@ class TestAtera:
         assert set(result.images) == {"morphology_focus", "morphology_3d"}
         result.write(tmp_path / "out.zarr")
         restored = read_zarr(tmp_path / "out.zarr")
+        provenance = json_object(restored.attrs, "spatialdata_io")
+        source = json_object(provenance, "dataset", "source")
+        assert source["count_matrix"] == {"format_version": "0.1"}
+        assert "csc_count_matrix" not in source
+        assert source["cells"] == {"archive_version": "6.3"}
+        assert json_object(provenance, "elements", "transcripts", "source") == {"archive_version": "6.0"}
         saved = restored.tables["table"].X
         assert isinstance(saved, (csr_array, csr_matrix))
         np.testing.assert_array_equal(saved.toarray(), COUNTS)
@@ -573,12 +588,22 @@ class TestAtera:
     def test_point_archive_is_independent_of_image_calibration(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
         data = json.loads(path.read_text())
+        data["major_version"] = 2
         del data["pixel_size"], data["z_step_size"], data["analysis_sw_version"]
         data["chemistry_version"] = "Atera"
         path.write_text(json.dumps(data))
-        write_transcripts(tmp_path / "transcripts.zarr.zip")
-        result = atera(tmp_path, elements=["transcripts"])
+
+        def future_version(root: Group) -> None:
+            root.attrs["major_version"] = 8
+
+        write_transcripts(tmp_path / "transcripts.zarr.zip", configure=future_version)
+        with pytest.warns(UserWarning, match="unfamiliar format version") as warnings:
+            result = atera(tmp_path, elements=["transcripts"])
+        assert len(warnings) == 2
         for dataset in before_and_after(result, tmp_path / "transcripts.zarr"):
+            record = json_object(dataset.attrs, "spatialdata_io")
+            assert record["format_version"] == "2.2"
+            assert json_object(record, "elements", "transcripts", "source")["archive_version"] == "8.0"
             points = dataset.points["transcripts"]
             events = points.compute()
             assert len(events) == 7
@@ -638,7 +663,12 @@ class TestAtera:
 @pytest.mark.cli
 def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: CliRunner) -> None:
     write_manifest(tmp_path)
-    write_matrices(tmp_path)
+    _, csc = write_matrices(tmp_path)
+    assert csc is not None
+    with ZipFile(csc) as archive:
+        attrs = json.loads(archive.read(".zattrs"))
+    attrs["version"]["minor"] = 2
+    rewrite_member(csc, ".zattrs", json.dumps(attrs))
     tifffile.imwrite(tmp_path / "sample_he_image.ome.tif", np.zeros((16, 16), dtype=np.uint8))
     (tmp_path / "sample_he_imagealignment.csv").write_text("1,0,0\n0,1,0\n0,0,1\n")
     (tmp_path / "sample_keypoints.csv").write_text(
@@ -668,6 +698,10 @@ def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: C
     assert result.exit_code == 0, result.output
     restored = read_zarr(output)
     assert {"atera", "atera_analysis_sw_version"}.isdisjoint(restored.attrs)
+    source = json_object(restored.attrs, "spatialdata_io", "dataset", "source")
+    assert source["count_matrix"] == {"format_version": "0.1"}
+    assert source["csc_count_matrix"] == {"format_version": "0.2"}
+    assert "cells" not in source
     assert json_object(restored.attrs, "spatialdata_io")["reader"] == "atera"
     assert json_object(restored.attrs, "spatialdata_io", "elements", "he_image", "registration") == {
         "transform_source": "keypoints",

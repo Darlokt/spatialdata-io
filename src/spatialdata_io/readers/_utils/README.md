@@ -30,7 +30,7 @@ and exceptions, see the docstring in the defining module.
 
 | Module | Responsibility |
 | --- | --- |
-| [elements.py](elements.py) | Validate explicit product names and preserve the default and discovery modes |
+| [elements.py](elements.py) | Validate element and feature selections, preserving defaults, exact names and scalar `"all"` |
 | [errors.py](errors.py) | Define format errors, attach source notes and attribute warnings to the caller |
 | [names.py](names.py) | Validate element names and repair individual headers and top-level `uns` keys |
 | [centroids.py](centroids.py) | Shift zero-based regionprops XY indices to pixel centres and scale to micrometres |

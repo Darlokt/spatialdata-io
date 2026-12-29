@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.merscope._layout import BoundarySource
 
 _SPATIAL_DIMENSIONS = 2
 _BOUNDARY_BATCH_ROWS = 4096
@@ -146,9 +146,7 @@ def _selected_batches(
         raise ReaderFormatError(message)
 
 
-def _read_slices(
-    path: ArtifactFile, *, include_footprints: bool, boundary_z_layers: tuple[int, ...] | None
-) -> gpd.GeoDataFrame:
+def _read_slices(boundary: BoundarySource) -> gpd.GeoDataFrame:
     """Decode projected batches once into an eager geometry frame in source row order.
 
     A footprint scan needs every source geometry. Plane-only reads
@@ -160,18 +158,20 @@ def _read_slices(
     level_batches: list[pa.Array] = []
     geometry_batches: list[NDArray[np.object_]] = []
 
-    with pq.ParquetFile(path) as source:
-        columns = boundary_columns(source.schema_arrow, include_z_level=boundary_z_layers != ())
+    with pq.ParquetFile(boundary.path) as source:
+        columns = boundary_columns(
+            source.schema_arrow, include_z_level=boundary.layers != (), vpt_method=boundary.vpt_method
+        )
         if not source.metadata.num_rows:
             message = "Expected a nonempty cell footprint population. Found no cell boundaries."
             raise ReaderFormatError(message)
         # Only the footprint read needs space for every row in the source.
-        geometry = np.empty(source.metadata.num_rows, dtype=object) if include_footprints else None
+        geometry = np.empty(source.metadata.num_rows, dtype=object) if boundary.footprints else None
         start = 0
         for batch, planes in _selected_batches(
-            source, columns, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers
+            source, columns, include_footprints=boundary.footprints, boundary_z_layers=boundary.layers
         ):
-            if boundary_z_layers != ():
+            if boundary.layers != ():
                 plane_batches.append(planes)
             if "ZLevel" in columns:
                 level_batches.append(normalize_boundary_levels(batch.column("ZLevel")))
@@ -343,21 +343,16 @@ def _footprint_owners(
 
 
 def read_boundaries(
-    path: ArtifactFile,
-    *,
-    include_footprints: bool,
-    boundary_z_layers: tuple[int, ...] | None,
-    policy: InvalidGeometryPolicy,
-    table_ids: pd.Index | None = None,
+    boundary: BoundarySource, *, policy: InvalidGeometryPolicy, table_ids: pd.Index | None = None
 ) -> BoundaryProducts:
     """Reconcile owners before discarding empty or invalid slices.
 
     With a table, footprints must cover its complete population. Selected
     planes may contain a subset. Plane filtering never removes a table row.
     """
-    with reading(BOUNDARIES, path):
-        slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
-        source_ids = _footprint_owners(slices, include_footprints=include_footprints, table_ids=table_ids)
+    with reading(BOUNDARIES, boundary.path):
+        slices = _read_slices(boundary)
+        source_ids = _footprint_owners(slices, include_footprints=boundary.footprints, table_ids=table_ids)
 
         empty = shapely.is_empty(slices.geometry.to_numpy())
         if empty.any():
@@ -380,8 +375,8 @@ def read_boundaries(
             raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]))
 
         planes = (
-            _plane_shapes(slices, invalid, boundary_z_layers=boundary_z_layers, policy=policy)
-            if boundary_z_layers != ()
+            _plane_shapes(slices, invalid, boundary_z_layers=boundary.layers, policy=policy)
+            if boundary.layers != ()
             else {}
         )
         return BoundaryProducts(footprints, planes)

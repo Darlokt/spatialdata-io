@@ -147,6 +147,18 @@ class TestProfiles:
         assert str(materialized["z_raw"].dtype) == "double[pyarrow]"
         np.testing.assert_array_equal(materialized["z_raw"], [0.0, 2.0, 2.0, 0.0])
 
+    def test_vpt_plugin_requires_cell_identity(self, tmp_path: Path) -> None:
+        fixture = write_merscope_dataset(tmp_path, profile="cellpose2", reassigned_transcripts=True)
+        path = fixture.boundaries.rename(fixture.analysis / "instanseg_micron_space.parquet")
+        result = merscope(fixture.root, vpt_directory="vpt", elements="all", scale_factors=())
+        assert json_object(result.attrs, "spatialdata_io", "dataset", "source")["segmentation"] == "instanseg"
+        assert result.shapes["cell_boundaries"].index.tolist() == list(fixture.cell_ids)
+        _assert_table(result.tables["table"], fixture)
+
+        gpd.read_parquet(path).drop(columns="Type").to_parquet(path)
+        with pytest.raises(ReaderFormatError, match="Type"):
+            merscope(fixture.root, vpt_directory="vpt", elements=["cell_boundaries"])
+
     def test_default_read_publishes_sources_without_computing_pixels_or_events(self, tmp_path: Path) -> None:
         fixture = write_merscope_dataset(tmp_path)
         tasks: list[object] = []

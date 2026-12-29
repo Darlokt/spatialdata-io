@@ -106,11 +106,11 @@ See [decoded transcripts](#decoded-transcripts) for unassigned molecules.
 
 ## Selecting elements
 
-Omit `elements` for just the focus image and cell mask. An
-[explicit sequence](../user-guide/spatialdata/selection.md) requires every
-named product. `elements="all"` discovers declared archives and images,
-available masks and polygon sets, and matching post-run stains.
-Missing required references fail.
+The default returns the focus image and cell mask. An
+[explicit selection](../user-guide/spatialdata/selection.md) replaces
+those defaults. Use `elements="all"` to read available
+images, masks, outlines, counts and transcripts. Keep the files that
+`experiment.spatial` lists for those products.
 
 | Task | Selection | Files besides `experiment.spatial` |
 | --- | --- | --- |
@@ -186,23 +186,20 @@ their masks. Use the shape transform for overlays.
 
 :::{dropdown} Check pixel calibration
 
-If the manifest omits `pixel_size`, select a morphology image with isotropic
-OME spacing or a calibrated mask alongside any registered stain. OME takes
-precedence over rounded mask gains. Masks retain their exact inverse gains.
-Invalid declarations or disagreements beyond float32 rounding fail.
-
-On recovery, the reader warns and records `pixel_size_um` and
-`calibration_source` (`morphology_ome` or `mask_transform`) in
+If `experiment.spatial` lacks `pixel_size`, include a morphology image
+with equal X and Y spacing or a calibrated mask when registering a stain.
+Check the recovered `pixel_size_um` and `calibration_source` under
 `sdata.attrs["spatialdata_io"]["dataset"]["pixel_calibration"]`.
+
 :::
 
 ### Register a volume to transcript coordinates
 
-`morphology_focus_level` and `morphology_3d_level` independently select
-stored XY grids starting at zero. Each step needs one common integer XY
-reduction with floor-rounded edges. The volume keeps every Z plane and
-the exported Z step in `morphology_3d_um`. To place it in `global`, measure
-the first plane centre in transcript Z. The focus image has no single Z position.
+Use `morphology_focus_level` and `morphology_3d_level` to select stored XY
+resolutions independently. Level 0 is full resolution. The volume keeps
+every Z plane and its original Z spacing in `morphology_3d_um`. To place
+it in `global`, measure the first plane centre in transcript Z. The focus
+image has no single Z position.
 
 First verify the XY grids share an origin and orientation and Z increases
 in the same direction. The first voxel centre is half a step from the origin.
@@ -239,45 +236,31 @@ The original transform remains available and pixels stay lazy.
 
 ### Post-run H&E and IF
 
-Select `he_image` or `if_image` for `*he_image.ome.tif` or `*if_image.ome.tif`.
-After removing `.ome.tif`, append `alignment.csv` for a matrix or
-`_keypoints.csv` for landmarks. H&E also recognizes `<sample>_keypoints.csv`.
-Competing H&E landmark files are ambiguous.
+Select `he_image` or `if_image` for a stain in the ROI directory.
+Use the same [filenames and alignment options as Xenium](xenium_alignment.md#use-a-stain-in-the-bundle).
+A matrix maps stain pixels to full-resolution DAPI pixels, even if you
+selected a coarser focus image. With only landmarks, automatic alignment
+fits a similarity transform.
 
-In automatic mode a matrix maps stain pixels to full-resolution DAPI pixels.
-The reader applies the native pitch once, regardless of selected level.
-With landmarks alone, it warns and fits a similarity (uniform scale,
-rotation or reflection, and translation). Without registration, it warns
-and uses `he_image_pixels` or `if_image_pixels`.
-
-**Only H&E** checks a matrix against paired landmarks. An unreadable
-check or a median residual above ten full-resolution DAPI pixels warns.
-The matrix remains in use. IF with a matrix skips keypoints.
-For H&E use `he_alignment="similarity"` or `"affine"` to fit landmarks
-directly, bypassing any matrix. Affine allows shear and unequal axis scales.
-
-For a separate TIFF use {func}`spatialdata_io.xenium_aligned_image` with
-the ROI's native `pixel_size` and a matrix or keypoints. See the
-[standalone alignment examples](xenium_alignment.md#register-a-separate-image).
+Before overlaying cells, [check the registration](xenium_alignment.md#check-the-alignment).
+Without alignment, each stain stays in its own pixel frame.
+For a [separate TIFF](xenium_alignment.md#register-a-separate-image), use
+{func}`spatialdata_io.xenium_aligned_image` with the ROI's native pixel size.
 
 ## How counts and transcripts relate to cells
 
 ### Expression and segmentation
 
-Keep the primary CSR archive for counts and annotations. For all cells,
-a feature-ID or control-only selection may also use the optional CSC copy.
-An invalid copy fails if selected. Gene Expression, mixed types, `"all"`
-and row filters use the primary archive.
+Use `cell_feature_matrix.zarr.zip` for counts. Keep it even if you have
+the optional `csc_cell_feature_matrix.zarr.zip`. Expression and segmentation
+must cover the same cells before selection. Some cells have no outline,
+and gridded outlines can cover only a subset.
 
-Expression and segmentation must cover the same cells before selection.
-Zero vertices indicate an absent outline. Gridded outlines may cover only
-a subset. Nuclei use full-resolution records to distinguish individual nuclei.
-
-`invalid_geometries="keep"` retains representable invalid shapes.
-Use `"raise"` to reject them or `"drop"` to remove them. Only `"drop"`
-can skip gridded rings with too few vertices. Malformed full rings fail.
-**Only a boundary-linked table loses rows** when outlines disappear.
-Dropping a nucleus leaves its cell intact.
+By default, invalid polygons are kept when possible. Choose
+`invalid_geometries="raise"` to reject them or `"drop"` to skip them.
+Dropping a cell outline removes its table row only when the table links
+to outlines. Dropping a nucleus leaves its cell intact. Malformed
+full-resolution rings always raise an error.
 
 ### Decoded transcripts
 
@@ -291,22 +274,20 @@ points = atera("ROI", elements=("transcripts",)).points["transcripts"]
 unassigned = points[points["cell_id"].isna()]
 ```
 
-Each point retains its tile-order row ordinal, float32 XYZ and `qv`,
-uint32 `codeword` and `feature_index`, categorical `feature_name`,
-nullable int64 `cell_id` and boolean `overlaps_nucleus`. Feature indices
-refer to the molecule vocabulary and can differ from table column positions.
-A known feature with no molecules returns empty points. Parquet readback
-can lose unused categories on empty points.
+Points include XYZ in µm, quality (`qv`), `codeword`, `feature_index`,
+`feature_name`, `cell_id` and `overlaps_nucleus`. Use the feature name to
+look up a molecule. Its `feature_index` can differ from the corresponding
+table column number. A known feature with no molecules returns empty points.
 
 ## Performance and memory
 
-Allow memory for counts, annotations, embeddings, selected shapes and the
-complete cell index when matching sources. A gridded window limits vertex
-reads. The reader still checks owners outside it.
+Counts, annotations, embeddings and selected polygons load into memory.
+A gridded window reduces the number of vertices loaded, but you still
+need memory for the full cell index.
 
 Images, masks and transcripts load on demand. Keep files available until
-computation or writing finishes. Bad codewords, missing data or mismatched
-cell assignments can fail then. Feature selection requires tile offsets.
+computation or writing finishes. Missing data or mismatched transcript
+assignments can surface at that point.
 
 Use the [raster options](../user-guide/spatialdata/rasters.md) to choose chunks and pyramid
 levels. Explicit scale factors reduce Z as well as Y and X and must fit
@@ -314,9 +295,13 @@ every selected raster. Use `scale_factors=()` for native resolution only.
 
 ## Supported layouts
 
-The manifest identifies the native files for an ROI. Keep the inner Zarr v2
-ZIPs intact. This example includes the four-channel profile, the optional
-column index and post-run images. The two-channel profile has DAPI and 18S.
+Each file has its own format version. Common combinations include
+`experiment.spatial` **1.x**, cell and transcript archives **6.x** and
+count matrices **0.x**. Other major versions trigger a warning. You can
+still read the selected elements if their fields and encodings match.
+
+This example shows four focus channels. Two-channel exports contain DAPI
+and 18S.
 
 ```text
 ROI/
@@ -339,48 +324,26 @@ ROI/
   sample_if_imagealignment.csv
 ```
 
-The tested native bundle uses manifest 1.2, cells 6.3, transcripts 6.0 and
-matrix 0.1. Each declares its own version. Other version numbers are accepted
-when the selected fields, encodings and coordinate contracts agree.
-
-The default `path_policy="strict"` confines manifest references to the ROI.
-Use `"relaxed"` for staged symlinks to external files. OME-linked peers
-must resolve alongside the entry TIFF. Each selected stain requires exactly
-one matching sibling TIFF. Unselected images and their sidecars are ignored.
+Keep the files named in `experiment.spatial` inside the ROI directory.
+For trusted symlinks to external files, use
+[`path_policy="relaxed"`](../user-guide/spatialdata/paths.md).
+Keep linked OME-TIFF channels together.
 
 ### Import metadata
 
-`sdata.attrs["spatialdata_io"]` records the reader, package version and manifest
-`format_version`. If the manifest supplies a single-token producer release,
-look under `dataset["source"]["analysis_sw_version"]`. A recovered XY pitch
-belongs to `dataset["pixel_calibration"]`. Each selected post-run image has
-its own `elements[image_key]["registration"]` record.
+In `sdata.attrs["spatialdata_io"]`, `format_version` identifies the manifest.
+For the files used in this import, look under the following keys.
 
-See the [shared registration fields](xenium_alignment.md#check-the-alignment)
-for the frame, fit model and H&E landmark diagnostics.
+| To check | Look under |
+| --- | --- |
+| Analysis software | `dataset["source"]["analysis_sw_version"]` |
+| Cell archive | `dataset["source"]["cells"]["archive_version"]` |
+| Count matrix | `dataset["source"]["count_matrix"]["format_version"]` |
+| Optional column index | `dataset["source"]["csc_count_matrix"]["format_version"]` |
+| Transcript archive | `elements["transcripts"]["source"]["archive_version"]` |
 
-:::{dropdown} Matrix annotations and archive checks
-
-The primary archive retains extra columns in declared order, categorical
-vocabularies, RGBA palettes, differential expression statistics and embeddings.
-Storage-name collisions fail. `uns["atera"]` holds `clusterings` and
-`cell_annotations` as JSON strings. Supported fields include names, prefixes,
-methods, counts, resolution, annotation levels, categories and differential
-expression methods. Unrecognized fields are discarded, including inside
-encoded hyperparameters. Malformed supported fields fail.
-
-The optional CSC copy must match primary barcodes, packed cell IDs,
-feature IDs, order and count dtype. Control types are Deprecated Codeword,
-Genomic Control, Negative Control Codeword, Negative Control Probe and
-Unassigned Codeword.
-
-The low 32 bits of a packed ID hold the unsigned prefix and the high bits
-hold the dataset suffix. Two all-ones words encode an unassigned molecule
-(−1), invalid for a cell. The transcript archive's `number_rnas` gives
-the total, which can differ from the manifest. Dask reserves
-`__UNKNOWN_CATEGORIES__` even for a feature subset. Missing chunks fail
-on access unless the archive specifies a fill value, which can mask data loss.
-:::
+The table keeps available clustering and cell annotation details in
+`table.uns["atera"]`.
 
 ## Select counts, molecules or stains on the command line
 

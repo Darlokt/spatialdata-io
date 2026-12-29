@@ -87,9 +87,10 @@ class FeatureIndex:
     barcodes: pd.Index
     barcode_path: Path
     feature_path: Path
+    matrix_version: int | None
 
 
-def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource) -> FeatureIndex:
+def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, version: int | None) -> FeatureIndex:
     """Check both full axes before filtering or building a points graph."""
     if isinstance(source, MtxFiles):
         feature_path, barcode_path = source.features.file, source.barcodes.file
@@ -102,7 +103,7 @@ def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource) -> Featur
             if isinstance(source, MtxFiles):
                 failure.add_note(f"Checking {path}")
             raise failure
-    return FeatureIndex(features, barcodes, barcode_path, feature_path)
+    return FeatureIndex(features, barcodes, barcode_path, feature_path, version)
 
 
 def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bool = False) -> dict[str, MtxMember]:
@@ -146,15 +147,16 @@ def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bo
 
 def _read_matrix(
     source: CountSource,
-) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame]:
+) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame, int | None]:
     """Read the count matrix and aligned frames into owned memory."""
     if isinstance(source, H5Counts):
         return read_10x_h5(source.file)
     if isinstance(source, MtxFiles):
-        return read_10x_mtx(source)
+        return (*read_10x_mtx(source), None)
     with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
         members = _extract_archive(source.file, Path(temporary))
-        return read_10x_mtx(MtxFiles(members["matrix.mtx.gz"], members["barcodes.tsv.gz"], members["features.tsv.gz"]))
+        files = MtxFiles(members["matrix.mtx.gz"], members["barcodes.tsv.gz"], members["features.tsv.gz"])
+        return (*read_10x_mtx(files), None)
 
 
 def _protein_scaling(source: CountSource) -> int:
@@ -271,8 +273,8 @@ def read_counts(
         or source columns conflict with the added panel annotations.
     """
     with reading(context, None if isinstance(source, MtxFiles) else source.file):
-        matrix, source_obs, var = _read_matrix(source)
-        axes = _axes(var.index, source_obs.index, source)
+        matrix, source_obs, var, version = _read_matrix(source)
+        axes = _axes(var.index, source_obs.index, source, version)
     path = axes.feature_path
     feature_ids = pd.Index(var["gene_ids"])
     selected_types = var["feature_types"].to_numpy(dtype=np.str_)
@@ -338,12 +340,13 @@ def read_feature_index(source: CountSource) -> FeatureIndex:
     archived MEX, read the feature and barcode members before removing
     the temporary directory.
     """
+    version = None
     if isinstance(source, H5Counts):
-        names, barcodes = read_10x_h5_axes(source.file)
+        names, barcodes, version = read_10x_h5_axes(source.file)
     elif isinstance(source, MtxFiles):
         names, barcodes = _mtx_feature_index(source.features, source.barcodes)
     else:
         with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
             members = _extract_archive(source.file, Path(temporary), metadata_only=True)
             names, barcodes = _mtx_feature_index(members["features.tsv.gz"], members["barcodes.tsv.gz"])
-    return _axes(names, barcodes, source)
+    return _axes(names, barcodes, source, version)

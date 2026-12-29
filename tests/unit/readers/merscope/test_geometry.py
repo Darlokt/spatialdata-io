@@ -17,6 +17,7 @@ import spatialdata_io.readers.merscope._geometry as geometry_module
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import CellFootprints, read_boundaries
+from spatialdata_io.readers.merscope._layout import BoundarySource
 from spatialdata_io.readers.merscope._schemas import STRING_DTYPE
 
 if TYPE_CHECKING:
@@ -43,7 +44,7 @@ def _write_boundaries(path: Path, geometries: list[BaseGeometry | None], ids: li
 
 
 def _read_footprints(path: ArtifactFile, *, policy: Literal["keep", "drop", "raise"]) -> CellFootprints:
-    footprints = read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy=policy).footprints
+    footprints = read_boundaries(BoundarySource(path, footprints=True, layers=()), policy=policy).footprints
     assert footprints is not None
     return footprints
 
@@ -164,7 +165,7 @@ class TestReadBoundaries:
         source = pq.read_table(path).set_column(1, "ZIndex", pa.array([0, 0, 2, 2]))
         pq.write_table(source.append_column("ZLevel", pa.array([1.5, 1.5, 4.5, 4.5])), path)
 
-        result = read_boundaries(path, include_footprints=True, boundary_z_layers=(2, 0), policy=policy)
+        result = read_boundaries(BoundarySource(path, footprints=True, layers=(2, 0)), policy=policy)
 
         assert result.footprints is not None
         assert result.footprints.source_ids.tolist() == result.footprints.shapes.index.tolist() == ["001", "002"]
@@ -200,7 +201,7 @@ class TestReadBoundaries:
         pq.write_table(pq.read_table(path).set_column(1, "ZIndex", pa.array([0, 2])), path)
 
         with pytest.raises(ReaderFormatError, match="no occupied outlines at polygon z layer 0") as caught:
-            read_boundaries(path, include_footprints=include_footprints, boundary_z_layers=(0,), policy="keep")
+            read_boundaries(BoundarySource(path, footprints=include_footprints, layers=(0,)), policy="keep")
 
         assert any(str(path) in note for note in caught.value.__notes__)
 
@@ -257,7 +258,7 @@ class TestReadBoundaries:
         batches = mocker.spy(pq.ParquetFile, "iter_batches")
         decode = mocker.spy(shapely, "from_wkb")
 
-        result = read_boundaries(path, include_footprints=True, boundary_z_layers=(maximum,), policy="keep")
+        result = read_boundaries(BoundarySource(path, footprints=True, layers=(maximum,)), policy="keep")
 
         assert batches.call_count == 1
         assert sum(len(call.args[0]) for call in decode.call_args_list) == 3
@@ -278,7 +279,7 @@ class TestReadBoundaries:
         table = pq.read_table(path).set_column(1, "ZIndex", pa.array([None, 1, 1]))
         pq.write_table(table, path)
 
-        result = read_boundaries(path, include_footprints=False, boundary_z_layers=(1,), policy="keep")
+        result = read_boundaries(BoundarySource(path, footprints=False, layers=(1,)), policy="keep")
 
         assert result.footprints is None
         assert list(result.planes) == [1]
@@ -287,7 +288,7 @@ class TestReadBoundaries:
         assert "ZLevel" not in frame
         assert shapely.equals_exact(frame.geometry.iloc[0], shape, 0)
         with pytest.raises(ReaderFormatError, match=r"polygon z layers \[0\].*available polygon z layers \[1\]"):
-            read_boundaries(path, include_footprints=False, boundary_z_layers=(0,), policy="keep")
+            read_boundaries(BoundarySource(path, footprints=False, layers=(0,)), policy="keep")
 
     def test_plane_policy_and_whole_cell_policy_apply_to_their_own_products(self, tmp_path: Path) -> None:
         valid = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)])
@@ -297,28 +298,28 @@ class TestReadBoundaries:
         )
         pq.write_table(pq.read_table(path).set_column(1, "ZIndex", pa.array([2, 1, 2, 1])), path)
 
-        complete = read_boundaries(path, include_footprints=True, boundary_z_layers=(2,), policy="keep")
+        complete = read_boundaries(BoundarySource(path, footprints=True, layers=(2,)), policy="keep")
         assert complete.footprints is not None
         footprint = complete.footprints.shapes.geometry.iloc[0]
         assert shapely.equals_exact(footprint, MultiPolygon([valid, invalid]), tolerance=0)
 
-        result = read_boundaries(path, include_footprints=True, boundary_z_layers=(1,), policy="drop")
+        result = read_boundaries(BoundarySource(path, footprints=True, layers=(1,)), policy="drop")
         assert result.footprints is not None
         assert result.footprints.shapes.index.tolist() == ["b"]
         assert result.planes[1]["EntityID"].tolist() == ["a", "b"]
 
-        kept = read_boundaries(path, include_footprints=False, boundary_z_layers=(2,), policy="keep")
+        kept = read_boundaries(BoundarySource(path, footprints=False, layers=(2,)), policy="keep")
         assert shapely.equals_exact(kept.planes[2].geometry.iloc[0], invalid, 0)
         with pytest.raises(ReaderFormatError, match="all slices dropped at polygon z layer 2"):
-            read_boundaries(path, include_footprints=False, boundary_z_layers=(2,), policy="drop")
+            read_boundaries(BoundarySource(path, footprints=False, layers=(2,)), policy="drop")
         with pytest.raises(ReaderFormatError, match="invalid geometries"):
-            read_boundaries(path, include_footprints=False, boundary_z_layers=(2,), policy="raise")
+            read_boundaries(BoundarySource(path, footprints=False, layers=(2,)), policy="raise")
 
     def test_drop_removes_only_invalid_rows_from_a_plane_with_valid_slices(self, tmp_path: Path) -> None:
         shape = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)])
         invalid = Polygon([(0, 0), (4, 4), (0, 4), (4, 0)])
         path = _write_boundaries(tmp_path / "boundaries.parquet", [shape, invalid, shape], ["a", "a", "b"])
-        plane = read_boundaries(path, include_footprints=False, boundary_z_layers=(0,), policy="drop").planes[0]
+        plane = read_boundaries(BoundarySource(path, footprints=False, layers=(0,)), policy="drop").planes[0]
         assert plane["EntityID"].tolist() == ["a", "b"]
 
     def test_decoding_batches_preserve_order(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -455,11 +456,11 @@ def test_heights_stay_with_selected_rows_across_batches(
         path,
     )
     for combined in (False, True):
-        result = read_boundaries(path, include_footprints=combined, boundary_z_layers=(0,), policy="keep")
+        result = read_boundaries(BoundarySource(path, footprints=combined, layers=(0,)), policy="keep")
         plane = result.planes[0]
         assert plane["EntityID"].tolist() == ["b", "a", "b"]
         assert plane["ZIndex"].tolist() == [0, 0, 0]
         assert pa.array(plane["ZLevel"]).to_pylist() == [3.0, None, 9.0]
         assert plane.geometry.to_wkb().tolist() == [shapes[i].wkb for i in (1, 4, 5)]
         with pytest.raises(ReaderFormatError, match="ZLevel"):
-            read_boundaries(path, include_footprints=combined, boundary_z_layers=(2,), policy="keep")
+            read_boundaries(BoundarySource(path, footprints=combined, layers=(2,)), policy="keep")

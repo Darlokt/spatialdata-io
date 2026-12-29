@@ -12,7 +12,7 @@ The filenames do not establish an instrument or software release.
 
 References
 ----------
-https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_u2os_new_plugins.html
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ _COUNTS_FILE = "cell_by_gene.csv"
 _METADATA_FILE = "cell_metadata.csv"
 _TRANSCRIPTS_FILE = "detected_transcripts.csv"
 _BOUNDARIES_FILE = "cell_boundaries.parquet"
-_VPT_FILES = {f"{method}_micron_space.parquet": method for method in ("cellpose", "cellpose2", "watershed")}
+_VPT_SUFFIX = "_micron_space.parquet"
 
 _ROOT_CONTEXT = SourceIdentity("merscope", "region root")
 _VPT_CONTEXT = SourceIdentity("merscope", "VPT directory")
@@ -72,9 +72,9 @@ class BoundarySource:
     """One segmentation for all-plane footprints, selected slices or both."""
 
     path: ArtifactFile
-    segmentation: str
     footprints: bool
     layers: tuple[int, ...] | None
+    vpt_method: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,15 +124,6 @@ class MerscopeLayout:
     transcripts: TranscriptSource | None
 
 
-def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
-    """Use the logical filename to identify the segmentation even for staged files."""
-    candidates: dict[Path, ArtifactFile] = {
-        analysis.path / name: path for name in _VPT_FILES if (path := analysis.optional_file(name)) is not None
-    }
-    selected = require_unique_path(candidates, search_path=analysis.path)
-    return candidates[selected], _VPT_FILES[selected.name]
-
-
 def _mosaics(
     root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None, *, optional: bool
 ) -> Mosaics | None:
@@ -180,17 +171,12 @@ def _mosaics(
     return Mosaics(channels, layers, transform)
 
 
-def _available(root: DatasetRoot, vpt: DatasetRoot | None) -> frozenset[Element]:
+def _available(root: DatasetRoot, vpt_names: set[str] | None, *, vpt_polygons: bool) -> frozenset[Element]:
     """Require both table filenames since the count header can serve transcripts alone."""
     with reading(_ROOT_CONTEXT, root.path):
         instrument = {path.name for path in list_directory(root.path)}
-    if vpt is None:
-        names = instrument
-        polygons = _BOUNDARIES_FILE in names
-    else:
-        with reading(_VPT_CONTEXT, vpt.path):
-            names = {path.name for path in list_directory(vpt.path)}
-        polygons = not names.isdisjoint(_VPT_FILES)
+    names = instrument if vpt_names is None else vpt_names
+    polygons = _BOUNDARIES_FILE in instrument if vpt_names is None else vpt_polygons
 
     products: set[Element] = set()
     if {_COUNTS_FILE, _METADATA_FILE} <= names:
@@ -242,7 +228,14 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     with reading(_VPT_CONTEXT):
         vpt = None if vpt_directory is None else root.caller_root(vpt_directory)
     analysis = vpt or root
-    selected = _available(root, vpt) if elements == "all" else elements
+    names = None
+    candidates: list[Path] = []
+    if vpt is not None and (elements == "all" or "cell_boundaries" in elements or boundary_z_layers):
+        with reading(_VPT_CONTEXT, vpt.path):
+            entries = list_directory(vpt.path)
+        names = {path.name for path in entries}
+        candidates = [path for path in entries if path.name.endswith(_VPT_SUFFIX) and path.name != _VPT_SUFFIX]
+    selected = _available(root, names, vpt_polygons=bool(candidates)) if elements == "all" else elements
 
     tables = None
     if "table" in selected:
@@ -254,9 +247,13 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     boundaries = None
     if "cell_boundaries" in selected or boundary_z_layers:
         with reading(BOUNDARIES):
-            file, method = (root.file(_BOUNDARIES_FILE), "instrument") if vpt is None else _vpt_boundaries(vpt)
+            if vpt is None:
+                file, method = root.file(_BOUNDARIES_FILE), None
+            else:
+                logical = require_unique_path(candidates, search_path=vpt.path)
+                file, method = vpt.file(logical), logical.name.removesuffix(_VPT_SUFFIX)
         layers = None if elements == "all" and not boundary_z_layers else boundary_z_layers
-        boundaries = BoundarySource(file, method, "cell_boundaries" in selected, layers)
+        boundaries = BoundarySource(file, footprints="cell_boundaries" in selected, layers=layers, vpt_method=method)
 
     transcripts = _transcripts(root, vpt, tables) if "transcripts" in selected else None
     images = _mosaics(root, mosaic_z_layers, stains, optional=elements == "all") if "mosaics" in selected else None

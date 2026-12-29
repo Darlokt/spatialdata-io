@@ -19,11 +19,11 @@ remain exact text. Semantic validation follows typed ingestion.
     Empty fields denote missing values, for example when a merged cell
     has no FOV. Other fields stay text.
 
-``cell_boundaries.parquet``, ``{cellpose,cellpose2,watershed}_micron_space.parquet``
+``cell_boundaries.parquet``, ``<method>_micron_space.parquet``
     Each row gives ``EntityID`` (integer or text), ``ZIndex`` (nullable
     stack index) and ``Geometry`` (WKB Polygon or MultiPolygon in µm).
-    A cell can have several rows at the same plane. Optional ``Type``
-    identifies cell boundaries.
+    A cell can have several rows at the same plane. ``Type`` identifies
+    cells and is required for unfamiliar VPT methods.
     Plane shapes also preserve the optional nullable ``ZLevel`` in micrometres.
 
 ``detected_transcripts.csv``
@@ -210,12 +210,12 @@ def validate_output_annotations(frame: pd.DataFrame, expected: Mapping[str, str]
             raise ReaderFormatError(message)
 
 
-def boundary_columns(schema: pa.Schema, *, include_z_level: bool) -> tuple[str, ...]:
+def boundary_columns(schema: pa.Schema, *, include_z_level: bool, vpt_method: str | None = None) -> tuple[str, ...]:
     """Validate boundary footer fields and choose the projected physical columns.
 
-    Always require cell identity, stack index and WKB geometry. Optional
-    ``Type`` identifies cell boundaries. Only plane shapes consume the
-    physical height ``ZLevel``, which is independent of the stack index.
+    Always require cell identity, stack index and WKB geometry.
+    Only plane shapes consume the physical height ``ZLevel``, which
+    is independent of the stack index.
     """
     names = schema.names
     _validate_columns(names)
@@ -229,6 +229,10 @@ def boundary_columns(schema: pa.Schema, *, include_z_level: bool) -> tuple[str, 
         message = f"Expected EntityID, ZIndex and Geometry fields. Found columns {list(names)!r}."
         raise ReaderFormatError(message)
 
+    # Legacy cell exports may lack Type. A plugin name alone cannot identify the entity.
+    if "Type" not in names and vpt_method not in (None, "cellpose", "cellpose2", "watershed"):
+        message = f"Expected a Type column identifying cell boundaries for VPT method {vpt_method!r}."
+        raise ReaderFormatError(message)
     projection = (*columns, "Type") if "Type" in names else columns
     if include_z_level and "ZLevel" in names:
         projection = (*projection, "ZLevel")
@@ -257,11 +261,10 @@ def boundary_columns(schema: pa.Schema, *, include_z_level: bool) -> tuple[str, 
     if "Type" in types and types["Type"] not in text:
         message = f"Expected text entity types. Found Type dtype {types['Type']}."
         raise ReaderFormatError(message)
-    if "ZLevel" in types:
-        level = types["ZLevel"]
-        if not (pa.types.is_floating(level) or pa.types.is_integer(level) or pa.types.is_null(level)):
-            message = f"Expected nullable numeric heights in micrometres. Found ZLevel dtype {level}."
-            raise ReaderFormatError(message)
+    level = types.get("ZLevel", pa.null())
+    if not (pa.types.is_floating(level) or pa.types.is_integer(level) or pa.types.is_null(level)):
+        message = f"Expected nullable numeric heights in micrometres. Found ZLevel dtype {level}."
+        raise ReaderFormatError(message)
     return projection
 
 

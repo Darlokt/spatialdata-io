@@ -14,9 +14,9 @@ use [Atera](atera.md).
 
 For the default read, keep the cells, cell and nucleus boundaries,
 transcripts, count matrix, `cells.zarr.zip` and focus TIFFs together.
-The reader prefers `cell_feature_matrix.h5`, then `cell_feature_matrix/`,
-then `cell_feature_matrix.tar.gz`. See [bundle families](#bundle-families)
-for filenames or [select fewer elements](#selecting-elements) for partial exports.
+See [bundle families](#bundle-families) for filenames or
+[select fewer elements](#selecting-elements) for partial exports.
+
 To try a public bundle, [convert a sample dataset](../getting-started/first-conversion.md).
 
 ## Quick conversion
@@ -93,10 +93,10 @@ at its default or use `None`.
 | `"cell_circles"` | `cell_id` | `cell_circles` |
 | `None` | none | an unlinked table |
 
-Use `elements="all"` to discover available products, including circles and
-declared maximum-intensity projections. Cells supply circles. Cells plus a
-matrix also select the table. **Discovery still requires its target** and
-every declared image. With only a transcript ZIP, select
+Use `elements="all"` to include available extras such as circles and
+maximum-intensity projections. If the bundle contains cells and counts,
+also keep the table target or choose `table_target=None`. All declared
+images must be present. With only a transcript ZIP, select
 [Explorer events](#explorer-archives) explicitly.
 
 ```python
@@ -165,14 +165,19 @@ across the cells file, matrix and native store when used.
 The default keeps Gene Expression counts and any Protein Expression
 intensities. Use `feature_types="all"` to include controls and codewords,
 or select exact types with `feature_types=("Gene Expression",)`.
-Each requested type must exist. Filter individual genes afterward by
-`var_names` or `var["gene_ids"]`. Table filters leave transcripts unchanged.
+Filter individual genes afterward by `var_names` or `var["gene_ids"]`.
+Table filters leave transcripts unchanged.
 
-**Protein Expression** (XOA 4.0) is mean stain intensity per cell after
-removal of the 100-count offset. Use HDF5 for proteins. Matrix Market lacks
-the positive integer `protein_scaling_factor`. The reader divides once by
-this factor, retaining fractions. The required metric is `MEAN_PER_CELL_STAIN`.
-Transcript points cannot recover protein intensities.
+**Protein Expression** (XOA 4.0) measures mean stain intensity per cell.
+Use `cell_feature_matrix.h5` for proteins. It includes the scaling factor
+needed to recover fractional intensities. The returned values already
+account for scaling and the 100-count offset. Transcript points cannot
+recover protein intensities.
+
+Panel files can add `long_name`, `clone` and `codeword_index` for proteins
+and `gene_coverage_base` and `gene_coverage_current` for
+[boosted genes](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/boosted-gene-outputs)
+in `table.var`. Unmatched annotations stay missing.
 
 ### Include secondary analysis
 
@@ -199,7 +204,7 @@ A protein clustering can report gene statistics.
 (xenium-transcripts)=
 ### Transcripts
 
-To compare assigned points with **Gene Expression** counts, keep rows
+To compare transcript points with **Gene Expression** counts, keep rows
 meeting all three conditions.
 
 1. `qv >= 20`.
@@ -208,9 +213,7 @@ meeting all three conditions.
    `table.var_names`.
 
 Count rows by cell and feature in table order, in batches for large data.
-The default `transcripts_source="auto"` uses Parquet, then plain CSV, then
-[bounded gzip CSV](#image-and-transcript-files). Points keep all decoded calls,
-including low-quality, control and unassigned molecules.
+The point set also contains low-quality, control and unassigned molecules.
 
 Points contain float32 XYZ in µm, categorical `feature_name` in full matrix
 order, `cell_id` (`UNASSIGNED` or integer −1 for unassigned), `transcript_id`,
@@ -236,11 +239,13 @@ archive = events.attrs["spatialdata_io"]["elements"]["transcripts"]["source"]
 python -m spatialdata_io xenium -i outs -o explorer.zarr --elements transcripts --transcripts-source explorer
 ```
 
-Archives 4.2, 5.0 and 5.2 supply level-zero events in tile and stored row
-order. They include float32 XYZ in `global` µm and `qv`, uint64 `transcript_id`,
-text `fov_name`, uint32 `codeword_index` and categorical `feature_name` in
-archive order. When selecting a table too, every name must occur in the
-full matrix vocabulary.
+Explorer transcripts use `transcripts.zarr.zip` formats **4.x and 5.x**.
+If the archive layout has changed, select [Parquet or CSV](#image-and-transcript-files)
+with `transcripts_source="auto"` when available.
+
+Explorer points include XYZ in `global` µm, `qv`, `transcript_id`, `fov_name`,
+`codeword_index` and `feature_name` in tile order. If you also select a
+table, the full matrix must contain every feature name in the archive.
 
 ## Coordinates and transformations
 
@@ -260,12 +265,10 @@ in float64, round down and index the native grid (`scale0` for a pyramid)
 in YX order. Rounding the gains to the nominal morphology pitch can change
 edge pixels. Use the supplied `cell_id` for transcript assignment.
 
-If `experiment.xenium` omits `pixel_size`, select a morphology image with
-complete isotropic OME spacing or a calibrated mask. A post-run registration
-or polygon translation needs that pitch. Transcripts alone need none.
-The reader warns on recovery and prefers OME over rounded mask gains.
-Both sources must agree within float32 rounding. Invalid declarations fail.
-See [how to use recovered calibration](xenium_alignment.md#register-a-separate-image).
+If `experiment.xenium` omits `pixel_size`, include a morphology image
+with equal X and Y spacing or a calibrated mask when reading polygons
+or registering a stain. Transcripts alone need no pixel size. See
+[how to use recovered calibration](xenium_alignment.md#register-a-separate-image).
 
 ## How invalid boundaries affect linked cells
 
@@ -275,10 +278,8 @@ representable invalid polygons. `"raise"` identifies invalid elements.
 polygons and table row. An invalid nucleus polygon alone removes only
 that polygon. Rings with fewer than four coordinates require `"drop"`.
 
-Without `cell_boundaries` no cell drops. **Labels and transcripts stay
-unchanged.** Before filtering, owners must belong to the known population.
-Cell polygons require unique owners and nucleus polygons unique labels.
-A linked table requires a matching target for every surviving row.
+Without `cell_boundaries` no cells are dropped. **Labels and transcripts
+stay unchanged.** Each remaining table row must still match its target.
 
 ## Performance and memory
 
@@ -298,15 +299,21 @@ Keep multi-file OME channel files together at their real location.
 
 ### Bundle families
 
-The [experiment format version](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/experiment-file)
-in `experiment.xenium` selects the family, including for Xenium Ranger.
-XOA 1.0 and 1.1 omit it and use their software version. Other families fail.
+Check the [format version](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/experiment-file)
+in `experiment.xenium`, including for Xenium Ranger. Formats 1 through 6
+accept any minor and patch release with the corresponding layout.
+Only XOA 1.0 and 1.1 can omit the version fields. An unknown experiment
+major version stops the read because it determines how cells map to masks.
 
 | Family | Format version | XOA | Cell IDs | Mask label of a cell |
 | --- | --- | --- | --- | --- |
 | Integer IDs | absent or 1.x | 1.0–1.2 | integers | the cell ID |
 | Hexadecimal IDs | 2.x–3.x | 1.3–1.9 | `aaaaaaab-1`, ... | `seg_mask_value` |
 | Polygon sets | 4.x–6.x | 2.0–4.x | `aaaaaaab-1`, ... | polygon index + 1 |
+
+Cell and transcript archives have their own versions. The reader warns
+outside 4.x–6.x for `cells.zarr.zip` and 4.x–5.x for `transcripts.zarr.zip`.
+Compatible archives remain readable.
 
 In the first two families a nucleus carries the cell's mask label. Polygon
 sets index nuclei separately, allowing several per cell or none.
@@ -348,145 +355,45 @@ outs/
 
 ### Image and transcript files
 
-Keep the focus channel files together. The reader skips the 3D
-`morphology.ome.tif` stack. Cells and boundaries prefer Parquet, otherwise
-supply exactly one corresponding plain or gzip CSV.
+Keep the focus channel files together. The 3D `morphology.ome.tif` stack
+is skipped. For cells and boundaries, supply Parquet or, if unavailable,
+one plain or gzipped CSV per file.
 
-[XOA 3.0 removed gzip transcripts](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/release-notes/release-notes-for-xoa).
-A legacy `transcripts.csv.gz` loads as one partition with a 64 KiB header
-limit and a 128 MiB decompressed limit including the header. Larger streams
-fail at computation. For large inputs or repeated queries run
-`python -m gzip -d transcripts.csv.gz` in a staging directory to create a
-seekable CSV alongside the archive.
-
-## Import metadata
-
-`sdata.attrs["spatialdata_io"]` records the reader, package version and
-experiment `format_version` when available.
-
-- `dataset["source"]["experiment"]` contains selected run IDs, software
-  and format versions, calibration, panels, summaries and Ranger version,
-  run ID and original analysis UUID. Paths, commands and arbitrary fields
-  are excluded. `gene_panel`, `protein_panel` and `metrics_summary` sit
-  beside `experiment` when available.
-- `dataset["pixel_calibration"]` holds recovered `pixel_size_um` and
-  `calibration_source` (`morphology_ome` or `mask_transform`).
-- `elements[image_key]["registration"]` describes each selected post-run image.
-  `elements["table"]["source"]["protein"]` gives `scaling_factor` and `metric`.
-- Explorer `elements["transcripts"]["source"]` includes `encoding="explorer"`,
-  `archive_version`, optional `dataset_uuid`, `coordinate_space`,
-  `spatial_units` and `number_rnas`. Other archive fields are omitted.
-
-## Input reference
+For transcripts with cell assignment fields, `transcripts_source="auto"` prefers Parquet,
+then plain CSV, then gzipped CSV. For a legacy `transcripts.csv.gz` larger
+than 128 MiB **after decompression**, extract it before reading. Run
+`python -m gzip -d transcripts.csv.gz` in a staging directory and use
+the resulting `transcripts.csv`.
 
 ### Count sources
 
-1. `cell_feature_matrix.h5`
-2. A Matrix Market directory named `cell_feature_matrix/` containing `matrix.mtx.gz`, `barcodes.tsv.gz` and `features.tsv.gz`
-3. `cell_feature_matrix.tar.gz` containing those same three files under `cell_feature_matrix/`
+The default is the first available source in this list.
 
-Matrix Market archives require one regular copy of each member at the root
-or under a single common top-level directory. A transcript-only read uses
-unique nonempty matrix barcodes and feature names without extracting the
-matrix. A Zarr count matrix alone cannot supply these axes.
+1. `cell_feature_matrix.h5` (required for protein intensities)
+2. `cell_feature_matrix/` with `matrix.mtx.gz`, `barcodes.tsv.gz` and `features.tsv.gz`
+3. `cell_feature_matrix.tar.gz` with the same three files together
 
-:::{dropdown} Count precision, feature tags and panel annotations
+Even for a transcript-only read from Parquet or CSV, keep one of these sources
+for cell barcodes and feature names. A Zarr count matrix alone is insufficient.
+For [Explorer events](#explorer-archives) you can omit the count matrix.
 
-[Count precision](../user-guide/spatialdata/tables.md#raw-count-precision)
-applies before protein division. Integer Matrix Market records at repeated
-coordinates add. Duplicate HDF5 entries fail. Protein divisors must be
-exactly representable in float64.
+## Import metadata
 
-Barcodes and feature annotations in either format must be free of NUL
-characters, except for trailing padding in fixed-width HDF5 strings.
-HDF5 reserves `gene_ids`, `probe_ids` and `feature_types`. Extra datasets
-with those names fail before filtering. Extra text tags may be empty.
-Unusable names in tags or cell annotations gain unique spellings with
-a warning. Exact conflicts with reader columns fail.
+Look under `sdata.attrs["spatialdata_io"]` for the experiment `format_version`
+and the following details when available.
 
-`protein_panel.json` adds `long_name`, `clone` and nullable uint64
-`codeword_index` for selected proteins. Version 0.1.0 `gene_panel.json`
-can add nullable uint64 `gene_coverage_base` and `gene_coverage_current`
-by gene ID and name. Standalone coverage goes under current. Unmatched
-values stay missing. Existing columns and conflicting records fail.
-[10x boosted genes](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/boosted-gene-outputs)
-:::
-
-:::{dropdown} Cell annotations and mask labels
-
-| `obs` column | Type and meaning |
+| To check | Look under |
 | --- | --- |
-| `cell_id` | Positive uint64 in early integer-ID bundles, text otherwise. |
-| `x_centroid`, `y_centroid` | Float64 XY micrometres. These values also appear in `obsm["spatial"]`. |
-| `cell_area`, `nucleus_area` | Float64 square micrometres. Cells without a nucleus have NaN nucleus area. |
-| `transcript_counts`, `control_probe_counts`, `control_codeword_counts`, `total_counts` | Required uint64 summaries. |
-| `unassigned_codeword_counts`, `deprecated_codeword_counts`, `genomic_control_counts`, `nucleus_count` | Optional nullable uint64 summaries. |
-| `label_id` | uint32 mask label, added when the cells store is used. |
-| `z_level` | Optional float64 cell Z level from the native summary or cells file. Zero is a valid measurement. |
-| `nucleus_centroid_x`, `nucleus_centroid_y` | Float64 XY micrometres when the cells store is used. |
-| `segmentation_method` | Source cell annotation when available, including in the XOA 2.0 cells store. |
-| `region` | The linked element name when a table target is selected. |
+| Run ID, software version and pixel size | `dataset["source"]["experiment"]` |
+| Cell archive | `dataset["source"]["cells"]["archive_version"]` |
+| HDF5 matrix, even if used only for barcodes and features | `dataset["source"]["count_matrix"]["format_version"]` |
+| Panels and run metrics | `gene_panel`, `protein_panel` and `metrics_summary` under `dataset["source"]` |
+| Recovered pixel size and its source | `dataset["pixel_calibration"]` |
+| [Stain registration](xenium_alignment.md#check-the-alignment) | `elements[image_key]["registration"]` |
+| Protein scaling factor and metric | `elements["table"]["source"]["protein"]` |
+| Explorer transcript archive | `elements["transcripts"]["source"]["archive_version"]` |
 
-[10x documents cell Z in µm](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/1.9/tutorials/outputs/xoa-output-zarr).
-Early exports keep native values without inferred units. Finite `z_level`
-values must match the native summary exactly when available. Missing
-entries require a native value. Zero is valid. Nullable nucleus counts
-must agree with native ownership when present. A missing column can come
-from the store. Existing null counts stay missing.
-
-Mask-only reads check grids and calibration. Polygon reads also check
-ownership. Native store cell IDs in the integer family and mask-linked
-boundaries must fit positive uint32. Circles retain full uint64 IDs.
-Use canonical decimal barcodes. Text IDs retain leading zeros.
-:::
-
-:::{dropdown} Transcript, CSV and Parquet fields
-
-Transcript IDs use uint64 and `overlaps_nucleus` uses uint8 (0 or 1).
-`codeword_index` uses zero-based uint32 with the maximum value meaning
-unknown. Integer-family transcript cell IDs require decimal int64 digits
-or `-1`. Dask reserves `__UNKNOWN_CATEGORIES__`.
-
-Parquet text accepts UTF-8 strings or binary. Use integers for numeric
-cell IDs, booleans for `is_gene` and numeric types for other numbers.
-Additional cells CSV columns stay text.
-
-For cell, boundary, transcript and analysis CSVs, use unique headers
-and the same number of fields in every row. Each transcript needs one
-physical line with balanced quotes.
-
-- Numeric fields allow surrounding spaces and tabs. Integer fields accept
-  hexadecimal values such as `0x10` (16), except for the transcript cell
-  IDs described above. They reject `2.0`, `2e0`, `+2` and overflow.
-- Vertices and transcript coordinates use float32. Very small numbers
-  such as `1e-400` can round to zero.
-- In `cells.csv(.gz)`, empty optional counts remain missing and empty
-  `nucleus_area` becomes NaN. Boundary, transcript, analysis, alignment
-  and selection files require every numeric value.
-
-`metrics_summary.csv` must contain one data record and fit within 1 MiB.
-Known counts such as `num_cells_detected` use uint64. Measurements and
-fractions such as `region_area` and `fraction_transcripts_assigned` use
-finite float64 values. Other fields, including new metrics, remain literal
-text, preserving values like `007`. Empty fields become `None`. Quoted
-text may contain newlines. Alignment matrices contain exactly three records.
-:::
-
-:::{dropdown} Secondary analysis files
-
-Supply one CSV per kind and method under `analysis/`, also within archives.
-Methods differing only in case conflict. A clustering name matching a
-cells column fails. Report method names allow ASCII letters, digits,
-underscores, hyphens and periods.
-
-Each report must have nonempty feature IDs and names, unique IDs drawn
-from the full matrix and complete groups of `Cluster N Mean Counts`,
-`Cluster N Log2 fold change` and `Cluster N Adjusted p value` for positive
-cluster numbers. Fields may be reordered. Unknown or repeated columns,
-missing statistics and nonfinite numbers fail. Values use float64 with
-nonnegative means and adjusted probabilities in [0, 1]. A valid header
-alone yields an empty report. Malformed reports fail when analysis is enabled.
-:::
+Unrecognized summary metrics stay as text. Empty metrics are missing.
 
 ## Link expression to cell polygons
 

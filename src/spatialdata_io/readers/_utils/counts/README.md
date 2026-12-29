@@ -25,8 +25,12 @@ diagnostic because the entry must be a hard link in the count file.
 Even a local dataset must store its own data. Virtual datasets and
 external data storage are rejected.
 
-Visium and Visium HD use `decode_matrix_version()` to check a declared
-positive integer schema version independently of the Space Ranger release.
+Both reads return the optional integer matrix version. As in the
+[Space Ranger loader](https://github.com/10XGenomics/spaceranger/blob/main/lib/python/cellranger/matrix.py#L1239-L1270),
+version 1 uses a legacy genome and version 2 uses `matrix`. For unversioned
+files the group layout determines which fields to read. An unfamiliar positive
+version uses the same layout checks and warns once after decoding. Visium and Visium HD
+also check the declaration when inspecting run identity before loading counts.
 
 In a modern matrix, `features/id` supplies `gene_ids` unless `features/gene_id`
 is present. In that case `gene_id` supplies the target genes and `id` supplies

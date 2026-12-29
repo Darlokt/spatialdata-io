@@ -54,7 +54,8 @@ def _read(
 ) -> AnnData:
     query = TableQuery(None, feature_types=feature_types, feature_ids=feature_ids)
     with open_counts(CountSource(csr, csc if query.use_csc(None) else None, query)) as counts:
-        return read_table(counts, Cells())
+        table, _ = read_table(counts, Cells())
+        return table
 
 
 class TestReadTable:
@@ -194,14 +195,21 @@ class TestReadTable:
         with pytest.raises(ReaderFormatError, match=r"(?:matrix version mapping|nonnegative integer major and minor)"):
             _read(require_file(csr), None, feature_types="all", feature_ids=None)
 
+    def test_unfamiliar_matrix_major(self, tmp_path: Path) -> None:
+        csr, _ = write_matrices(tmp_path, include_csc=False, major_minor=(1, 0))
+        with pytest.warns(UserWarning, match="cell_feature_matrix.zarr.zip.*1.0"):
+            table = _read(require_file(csr), None, feature_types="all", feature_ids=None)
+        assert isinstance(table.X, csr_array)
+        np.testing.assert_array_equal(table.X.toarray(), COUNTS)
+
     def test_reads_structurally_compatible_matrix(self, tmp_path: Path) -> None:
-        csr, _ = write_matrices(tmp_path, include_csc=False, major_minor=(114, 0), include_optional_annotations=False)
+        csr, _ = write_matrices(tmp_path, include_csc=False, major_minor=(0, 114), include_optional_annotations=False)
         table = _read(require_file(csr), None, feature_types="all", feature_ids=None)
         assert isinstance(table.X, csr_array)
         np.testing.assert_array_equal(table.X.toarray(), COUNTS)
 
     @pytest.mark.parametrize(("member", "match"), [(".zattrs", "matrix encoding"), ("X/.zattrs", "X encoding")])
-    @pytest.mark.parametrize("version", [(0, 1), (105, 72)])
+    @pytest.mark.parametrize("version", [(0, 1), (0, 72)])
     def test_rejects_incompatible_matrix_encoding_with_its_version(
         self, tmp_path: Path, version: tuple[int, int], member: str, match: str
     ) -> None:

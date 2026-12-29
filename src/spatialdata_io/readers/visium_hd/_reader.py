@@ -506,6 +506,7 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     Warns
     -----
     UserWarning
+        If a selected HDF5 matrix declares an unfamiliar format version.
         For automatic pixel-only output, registration fitted from native
         or coarse positions, repaired annotation names and ambiguous or repeated feature names.
 

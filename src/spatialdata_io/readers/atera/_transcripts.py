@@ -572,8 +572,8 @@ def _read_partition(
 
 def read_transcripts(
     artifact: ArtifactFile, *, features: tuple[str, ...] | None, cell_ids: pd.Index | None = None
-) -> dd.DataFrame:
-    """Return lazy points in global micrometres with source-order row ordinals.
+) -> tuple[dd.DataFrame, str]:
+    """Return lazy points in global micrometres and the archive version.
 
     Parameters
     ----------
@@ -591,6 +591,8 @@ def read_transcripts(
         feature index, categorical feature name, nullable packed int64 cell ID
         and boolean nucleus overlap. The index is the ordinal in the archive's
         tile order and stays stable under feature projection.
+    str
+        Format version declared by the transcript archive.
 
     Notes
     -----
@@ -621,13 +623,14 @@ def read_transcripts(
         frame = dd.from_pandas(meta, npartitions=1)
 
     with reading(SourceIdentity("atera", "transcripts", version), artifact):
-        return parse_transcript_points(
+        points = parse_transcript_points(
             frame,
             axes="xyz",
             feature_key=_FEATURE_NAME,
             instance_key=_CELL_ID,
             transformations={"global": Identity()},
         )
+    return points, version
 
 
 def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFrame]]:

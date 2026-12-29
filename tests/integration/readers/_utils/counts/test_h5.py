@@ -76,14 +76,49 @@ def _open_hdf5_sources() -> set[Path]:
     return paths
 
 
+@pytest.mark.parametrize(("group", "version"), [("matrix", 1), ("GRCh38", 2)])
+def test_matrix_version_must_match_layout(tmp_path: Path, group: str, version: int) -> None:
+    path = ArtifactFile(tmp_path / "version.h5")
+    with h5py.File(path, "w") as source:
+        source.attrs["version"] = version
+        source.create_group(group)
+    for read in (read_10x_h5_axes, read_10x_h5):
+        with pytest.raises(ReaderFormatError, match=f"matrix format version {version}"):
+            read(path)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unfamiliar_matrix_version_uses_recognizable_layout(tmp_path: Path, *, legacy: bool) -> None:
+    path = ArtifactFile(tmp_path / "custom.h5")
+    if legacy:
+        _write_h5_legacy(path, genomes=("GRCh38",))
+    else:
+        _write_h5_v3(path)
+    with h5py.File(path, "r+") as source:
+        source.attrs["version"] = 12
+    with pytest.warns(UserWarning, match="custom.h5.*version 12"):
+        names, barcodes, version = read_10x_h5_axes(path)
+    with pytest.warns(UserWarning, match="custom.h5.*version 12"):
+        _, obs, var, declared = read_10x_h5(path)
+    assert version == declared == 12
+    assert names.equals(var.index)
+    assert barcodes.equals(obs.index)
+    with h5py.File(path, "r+") as source:
+        del source["GRCh38/barcodes" if legacy else "matrix/barcodes"]
+    with pytest.raises(ReaderFormatError, match="barcodes"):
+        read_10x_h5_axes(path)
+
+
 class TestRead10xH5Axes:
     def test_legacy_metadata_only_source(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "axes.h5")
         with h5py.File(path, "w") as source:
+            source.attrs["version"] = 1
             group = source.create_group("GRCh38")
             group["gene_names"] = [b"001", b"NA"]
             group["barcodes"] = [b"007"]
-        names, barcodes = read_10x_h5_axes(path)
+        names, barcodes, version = read_10x_h5_axes(path)
+        assert version == 1
         assert names.tolist() == ["001", "NA"]
         assert barcodes.tolist() == ["007"]
 
@@ -110,7 +145,7 @@ class TestRead10xH5:
         path = ArtifactFile(tmp_path / "source.h5")
         _write_h5_v3(path)
         mocker.patch.object(sparse.csr_array, "toarray", side_effect=AssertionError("dense expression"))
-        counts, obs, var = read_10x_h5(path)
+        counts, obs, var, _ = read_10x_h5(path)
         path.unlink()
         assert_sparse_equal(counts, COUNTS)
         assert counts.has_canonical_format
@@ -193,7 +228,7 @@ class TestRead10xH5:
         assert isinstance(caught.value.__cause__, ValueError)
         assert path.resolve() not in _open_hdf5_sources()
 
-        names, barcodes = read_10x_h5_axes(path)
+        names, barcodes, _ = read_10x_h5_axes(path)
         assert tuple(names) == FEATURE_NAMES
         assert tuple(barcodes) == BARCODES
 
@@ -232,7 +267,7 @@ class TestRead10xH5:
         with h5py.File(path, "r+") as handle:
             handle["matrix/features/target_sets/name"] = [b"unrelated"]
             handle["matrix/features/target_sets/data"] = [99]
-        counts, _, var = read_10x_h5(path)
+        counts, _, var, _ = read_10x_h5(path)
         assert tuple(var.index) == FEATURE_NAMES
         assert_sparse_equal(counts, COUNTS)
 
@@ -246,7 +281,7 @@ class TestRead10xH5:
             handle["matrix/barcodes"] = np.array(["007", "NA", "样本", "NULL"], dtype=h5py.string_dtype("utf-8"))
             # An entirely padded vector has no UTF-8 bytes after decoding.
             handle["matrix/features/note"] = np.zeros(4, dtype="S8")
-        expression, obs, var = read_10x_h5(path)
+        expression, obs, var, _ = read_10x_h5(path)
         table = ad.AnnData(expression, obs=obs, var=var)
         dest = tmp_path / f"table.{kind}"
         if kind == "h5ad":
@@ -268,7 +303,7 @@ class TestRead10xH5:
         _write_h5_v3(path)
         with h5py.File(path, "r+") as handle:
             handle.create_dataset("matrix/features/gene_id", data=np.array([b"007", b"002", b"004", b"003"]))
-        _, _, var = read_10x_h5(path)
+        _, _, var, _ = read_10x_h5(path)
         assert var["probe_ids"].tolist() == list(FEATURE_IDS)
         assert var["gene_ids"].tolist() == ["007", "002", "004", "003"]
 
@@ -277,7 +312,7 @@ class TestRead10xH5:
         _write_h5_v3(path)
         with h5py.File(path, "r+") as handle:
             handle["matrix/data"][0] = 2**24 + 1
-        expression, _, _ = read_10x_h5(require_file(path))
+        expression, _, _, _ = read_10x_h5(require_file(path))
         assert int(assert_canonical_sparse(expression)[0, 0]) == 2**24 + 1
 
     def test_rejects_repeated_barcode_feature_entries(self, tmp_path: Path) -> None:
@@ -311,7 +346,7 @@ class TestRead10xH5:
             handle["matrix/features/probe_code"] = np.asarray([0, 7, 2**53 + 1, 21], dtype=np.uint64)
         path = require_file(source)
 
-        expression, obs, var = read_10x_h5(path)
+        expression, obs, var, _ = read_10x_h5(path)
 
         assert_canonical_sparse(expression)
         assert_sparse_equal(expression, COUNTS)
@@ -331,7 +366,7 @@ class TestRead10xH5:
         _write_h5_v3(source)
         path = require_file(source)
 
-        expression, obs, _ = read_10x_h5(path)
+        expression, obs, _, _ = read_10x_h5(path)
         source.unlink()
 
         assert_canonical_sparse(expression)
@@ -343,7 +378,7 @@ class TestRead10xH5:
         _write_h5_legacy(source, genomes=("GRCh38",))
         path = require_file(source)
 
-        expression, obs, var = read_10x_h5(path)
+        expression, obs, var, _ = read_10x_h5(path)
 
         assert_canonical_sparse(expression)
         expected = sparse.csr_array(np.asarray([[1, 2], [3, 0]], dtype=np.int64))

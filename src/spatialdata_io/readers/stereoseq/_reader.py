@@ -242,7 +242,7 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     UserWarning
         If selected rasters have no matching calibration and remain in pixels.
         For repaired annotation or stain names, duplicate analysis sparse
-        entries and inconsistent declared GEF versions.
+        entries and unfamiliar or inconsistent GEF versions.
 
     Notes
     -----

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
+from spatialdata_io.readers._spaceranger import require_in_tissue
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
@@ -55,7 +56,7 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
     probe_counts = role == "raw_probe"
     context = SourceIdentity("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
     with reading(context, path):
-        counts, obs, var = read_10x_h5(path)
+        counts, obs, var, _ = read_10x_h5(path)
         if not len(obs) or not len(var):
             message = f"Expected positive observation and feature dimensions. Found matrix dimensions {counts.shape}."
             raise ReaderFormatError(message)
@@ -82,15 +83,8 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
 def validate_population(positions: pd.DataFrame, source: BinMatrix, path: ArtifactFile, *, version: str | None) -> None:
     """Reject off-tissue bins in a filtered population."""
     if source.role == "filtered":
-        outside = positions["in_tissue"] == 0
-        if outside.any():
-            message = (
-                f"Expected in_tissue=1 for every filtered feature barcode. "
-                f"Found off-tissue barcodes {positions.index[outside][:5].tolist()} in {path}."
-            )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, SourceIdentity("visium_hd", "filtered bin counts", version), source.path)
-            raise failure
+        with reading(SourceIdentity("visium_hd", "filtered bin counts", version), source.path):
+            require_in_tissue(positions, path)
 
 
 def validate_nucleus_features(population: Counts, raw: Counts, *, version: str | None) -> None:

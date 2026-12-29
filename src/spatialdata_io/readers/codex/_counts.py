@@ -25,6 +25,7 @@ References
 ----------
 - `Akoya, Processor cell measurements
   <https://help.codex.bio/codex/processor/technical-notes/fcs-format>`_
+- `FlowIO data offsets <https://flowio.readthedocs.io/en/latest/api.html#flowio.FlowData>`_
 - `ISAC, FCS 3.1 file format
   <https://www.citometriagic.it/wp-content/uploads/2025/02/FCS_3_1.pdf>`_
 """
@@ -43,7 +44,7 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading, warn_user
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.codex._schemas import (
@@ -178,12 +179,20 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
         handle.seek(0)
         try:
             source = read_fcs(handle)
+        except KeyError as error:
+            if error.args not in (("begindata",), ("enddata",)):
+                raise
+            message = f"Expected an FCS TEXT offset. Missing {error.args[0]}."
+            raise ReaderFormatError(message) from error
         except ValueError as error:
             # FlowIO can fail while advancing to a second advertised dataset.
             message = f"Expected one readable list-mode FCS dataset. Found {error!s}."
             raise ReaderFormatError(message) from error
 
     version = source.header["version"]
+    # FlowIO uses HEADER alone for 2.0 and requires compatible TEXT offsets otherwise.
+    if version != "2.0" and not version.startswith("3."):
+        warn_user(f"{path.name} declares unfamiliar FCS version {version}. Used FCS 3.x offset rules.")
     frame = source.data
     columns = fcs_columns(source.meta, source.channels, frame.shape)
     features, metadata = cell_columns(columns, native=True)

@@ -274,7 +274,7 @@ class TestDiscoverLayout:
             second = tmp_path / "synthetic_keypoints.csv"
         second.write_bytes(canonical.read_bytes())
 
-        with pytest.raises(ReaderFormatError, match=f"two H&E (alignment )?{conflict}") as caught:
+        with pytest.raises(ReaderFormatError, match=f"competing H&E (alignment )?{conflict}") as caught:
             discover_layout(tmp_path, frozenset({"he_image"}))
 
         assert canonical.name in str(caught.value)

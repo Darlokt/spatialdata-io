@@ -34,9 +34,12 @@ def _read(path: Path) -> tuple[dd.DataFrame, dict[str, JsonValue]]:
     )
 
 
-@pytest.mark.parametrize("version", ["4.2", "5.0", "5.2"])
-def test_declared_order_and_native_precision(tmp_path: Path, version: str) -> None:
-    path = fx.write_explorer(tmp_path, version)
+@pytest.mark.parametrize(
+    ("version", "codeword_dtype"),
+    [("4.2", "<u2"), ("4.3", "<u2"), ("5.0", "<u2"), ("5.1", "<u2"), ("5.2", "<u4"), ("5.3", "<u4"), ("5.3", "<u2")],
+)
+def test_declared_order_and_native_precision(tmp_path: Path, version: str, codeword_dtype: str) -> None:
+    path = fx.write_explorer(tmp_path, version, codeword_dtype=codeword_dtype)
     tasks = []
     with Callback(pretask=lambda *_: tasks.append(1)):
         points, facts = _read(path)
@@ -66,6 +69,36 @@ def test_declared_order_and_native_precision(tmp_path: Path, version: str) -> No
         np.array([[1, 2, 3], [4, 5, 6], [2, 2, 3], [4, 5, 6]], np.float32),
         strict=True,
     )
+
+
+def test_unfamiliar_archive_preserves_versions_and_lazy_validation(tmp_path: Path) -> None:
+    path = fx.write_explorer(tmp_path, "6.1", defect="mapping")
+    with pytest.warns(UserWarning, match="transcripts.zarr.zip.*6.1") as caught:
+        points, facts = _read(path)
+    assert len(caught) == 1
+    assert facts["archive_version"] == "6.1"
+    with pytest.raises(ReaderFormatError, match="codeword and gene disagree"):
+        points.compute(scheduler="synchronous")
+
+
+def test_wide_codeword_survives_an_unfamiliar_minor_version(tmp_path: Path) -> None:
+    original = fx.write_explorer(tmp_path, "5.3", codeword_dtype="<u4")
+    path = tmp_path / "wide.zip"
+    code = 2**16
+    with zipfile.ZipFile(original) as src, zipfile.ZipFile(path, "w") as out:
+        for key in src.namelist():
+            value = src.read(key)
+            if key == ".zattrs":
+                attrs = json.loads(value)
+                attrs["codeword_count"] = code + 1
+                attrs["codeword_gene_mapping"] += [1] * (code + 1 - len(attrs["codeword_gene_mapping"]))
+                value = json.dumps(attrs).encode()
+            elif key == "grids/0/10,2/codeword_identity/0.0":
+                value = np.array([code, 1], dtype="<u4").tobytes()
+            out.writestr(key, value)
+
+    points, _ = _read(path)
+    assert points.compute()["codeword_index"].tolist() == [code, 1, 2, 1]
 
 
 def test_late_revision_and_chunk_locality(
@@ -114,8 +147,9 @@ def test_bad_declarations(tmp_path: Path, defect: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("member", "change", "expected"),
     [
-        (".zattrs", {"major_version": 7}, "unsupported archive version"),
-        (".zattrs", {"minor_version": True}, "integer minor_version"),
+        (".zattrs", {"major_version": False}, "nonnegative integer"),
+        (".zattrs", {"minor_version": -1}, "nonnegative integer"),
+        (".zattrs", {"minor_version": True}, "nonnegative integer"),
         (".zattrs", {"codeword_count": 1}, "codeword_count"),
         (".zattrs", {"codeword_gene_mapping": [2, 1, 1]}, "codeword_gene_mapping"),
         (".zattrs", {"fov_names": ["a", "a"]}, "fov_names"),
@@ -124,7 +158,9 @@ def test_bad_declarations(tmp_path: Path, defect: str, expected: str) -> None:
         ("grids/.zattrs", {"grid_keys": [["2,1", "2,1"]]}, "distinct"),
         ("grids/.zattrs", {"grid_keys": [["./0", "2,1"]]}, "numeric"),
         ("grids/.zattrs", {"grid_keys": [["0,0", "2,1"]]}, "stored tiles"),
-        ("grids/0/10,2/codeword_identity/.zarray", {"dtype": "<u2"}, "dtype"),
+        ("grids/0/10,2/codeword_identity/.zarray", {"dtype": "<u2"}, "codeword_identity.*dtype"),
+        ("grids/0/10,2/codeword_identity/.zarray", {"dtype": "<i4"}, "codeword_identity.*dtype"),
+        ("grids/0/10,2/gene_identity/.zarray", {"dtype": "<u4"}, "gene_identity.*dtype"),
     ],
 )
 def test_invalid_metadata(tmp_path: Path, member: str, change: dict[str, object], expected: str) -> None:

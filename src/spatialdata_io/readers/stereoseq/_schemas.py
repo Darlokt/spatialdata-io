@@ -300,11 +300,11 @@ def integer_attribute(attributes: h5py.AttributeManager, name: str, artifact: st
     return result
 
 
-def format_version(attributes: h5py.AttributeManager) -> str | None:
-    """Read the optional root GEF schema ``version`` as ``gef-<n>``; ``None`` when absent."""
+def format_version(attributes: h5py.AttributeManager) -> int | None:
+    """Read the optional positive GEF schema version."""
     if "version" not in attributes:
         return None
-    return f"gef-{integer_attribute(attributes, 'version', 'GEF version', positive=True)}"
+    return integer_attribute(attributes, "version", "GEF version", positive=True)
 
 
 def text_attribute(attributes: h5py.AttributeManager, name: str) -> str:

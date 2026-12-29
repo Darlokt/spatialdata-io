@@ -166,28 +166,19 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> Mtx
     be compressed independently. Reject multiple complete prefixes or
     both compressed and plain copies of the same selected member.
     """
-    names = frozenset(entry.name for entry in list_directory(path))
-
-    # Only modern families declare feature types. The decoder reads exactly
-    # the three selected files, so extra legacy gene tables cannot relabel them.
+    names = {entry.name for entry in list_directory(path)}
     stems = {name.removesuffix(".gz") for name in names}
-    prefixes = []
-    for stem in stems:
-        if stem.endswith("matrix.mtx"):
-            prefix = stem.removesuffix("matrix.mtx")
-            if f"{prefix}barcodes.tsv" in stems and f"{prefix}features.tsv" in stems:
-                prefixes.append(prefix)
+    prefixes = {stem.removesuffix("matrix.mtx") for stem in stems if stem.endswith("matrix.mtx")}
+    prefixes = {prefix for prefix in prefixes if {f"{prefix}barcodes.tsv", f"{prefix}features.tsv"} <= stems}
 
     if len(prefixes) != 1:
         found = (
             "no complete MEX triplet" if not prefixes else f"multiple MEX triplets with prefixes {sorted(prefixes)!r}"
         )
         message = f"Expected exactly one matrix/barcodes/features triplet with a common prefix. Found {found}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _COUNTS, path)
-        raise failure
+        raise ReaderFormatError(message)
 
-    prefix = prefixes[0]
+    (prefix,) = prefixes
 
     def member(kind: str) -> MtxMember:
         """Resolve the sole plain or compressed spelling of this triplet member."""
@@ -198,14 +189,11 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> Mtx
                 f"Expected one plain or gzip-compressed file per MEX member. "
                 f"Found ambiguous MEX member spellings {plain!r} and {gzip_name!r}."
             )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _COUNTS, path)
-            raise failure
+            raise ReaderFormatError(message)
 
         compressed = gzip_name in names
         candidate = path / (gzip_name if compressed else plain)
-        with reading(_COUNTS):
-            return MtxMember(root.file(candidate), compressed=compressed)
+        return MtxMember(root.file(candidate), compressed=compressed)
 
     return MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
 
@@ -223,44 +211,38 @@ def _count_source(
     link points to a different matrix name. An absolute MEX override supplies
     its own root for resolving the three members.
     """
-    owner = root
-    if source is not None:
-        path = Path(source).expanduser()
-        if path.suffix.lower() in _H5_SUFFIXES:
-            with reading(_COUNTS):
+    with reading(_COUNTS):
+        owner = root
+        if source is not None:
+            path = Path(source).expanduser()
+            if path.suffix.lower() in _H5_SUFFIXES:
                 return path.stem, root.caller_file(path)
-        with reading(_COUNTS):
             owner, directory = root.caller_directory(path)
-        stem = path.name
-    elif (file := root.optional_file(FILTERED_H5)) is not None:
-        return FILTERED_STEM, file
-    elif (directory := root.optional_directory(FILTERED_STEM)) is not None:
-        stem = FILTERED_STEM
-    else:
-        suffixes = (f"_{FILTERED_H5}", f"_{FILTERED_STEM}")
-        with reading(_COUNTS):
-            entries = list_directory(root.path)
+            stem = path.name
+        elif (file := root.optional_file(FILTERED_H5)) is not None:
+            return FILTERED_STEM, file
+        elif (directory := root.optional_directory(FILTERED_STEM)) is not None:
+            stem = FILTERED_STEM
+        else:
+            suffixes = (f"_{FILTERED_H5}", f"_{FILTERED_STEM}")
             candidate = optional_unique_path(
-                (entry for entry in entries if entry.name.endswith(suffixes)), search_path=root.path
+                (entry for entry in list_directory(root.path) if entry.name.endswith(suffixes)), search_path=root.path
             )
-        if candidate is None:
-            if optional:
-                return None
-            message = (
-                "Expected a filtered HDF5 file or MEX directory, or an explicit counts_source. "
-                "Found no filtered count matrix."
-            )
-            failure = FileNotFoundError(errno.ENOENT, message, str(root.path / FILTERED_H5))
-            add_source_note(failure, _COUNTS, root.path / FILTERED_H5)
-            raise failure
-        if candidate.name.endswith(FILTERED_H5):
-            with reading(_COUNTS):
+            if candidate is None:
+                if optional:
+                    return None
+                message = (
+                    "Expected a filtered HDF5 file or MEX directory, or an explicit counts_source. "
+                    "Found no filtered count matrix."
+                )
+                raise FileNotFoundError(errno.ENOENT, message, str(root.path / FILTERED_H5))
+            if candidate.name.endswith(FILTERED_H5):
                 return candidate.stem, root.file(candidate)
-        with reading(_COUNTS):
             directory = root.directory(candidate)
-        stem = candidate.name
+            stem = candidate.name
 
-    return stem, _inspect_mtx_directory(directory, root=owner)
+    with reading(_COUNTS, directory):
+        return stem, _inspect_mtx_directory(directory, root=owner)
 
 
 def _matrix_identity(stem: str) -> tuple[MatrixRole, str | None]:
@@ -325,8 +307,7 @@ def _discover_spots(
     context = SourceIdentity("visium", "tissue positions", version)
     with reading(context):
         positions = root.optional_file(f"spatial/{POSITIONS_V2}")
-    if positions is None:
-        with reading(context):
+        if positions is None:
             positions = root.file(f"spatial/{POSITIONS_V1}")
     with reading(context, positions):
         return SpotSource(counts, role, positions, _position_format(positions)), dataset_id

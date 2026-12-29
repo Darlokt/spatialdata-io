@@ -56,9 +56,9 @@ first_spot = sdata.shapes["spot_circles"].loc[table.obs["spot_id"].iloc[0]]
 print(table.obs_names[0], first_spot.geometry.x, first_spot.geometry.y)
 ```
 
-The matrix determines spot membership and order. The reader checks that
-every spot in a known filtered matrix has `in_tissue=1`. Raw and custom
-matrices can include spots outside tissue. The flag never removes rows.
+Spots follow matrix order. Every spot in a `filtered_feature_bc_matrix`
+must have `in_tissue=1`. Raw and custom matrices can include off-tissue
+spots. Use `table.obs["in_tissue"]` to identify them.
 
 Even with only a preview, the printed XY coordinates use **full-resolution
 pixels**. Check [calibration](#coordinates-and-transformations) before measuring
@@ -87,9 +87,9 @@ physical distances.
 
 ## Selecting elements
 
-The default requires `spots` and includes available previews and any supplied
-original. Use `elements="all"` to discover each product independently. A matrix
-still requires positions even if you have both previews. An
+By default you get spots, available previews and any original image you
+supply. Use `elements="all"` to read whatever is available, even if you
+only have images. A matrix still requires spot positions. An
 [explicit selection](../user-guide/spatialdata/selection.md) replaces the defaults.
 
 | Product | Required inputs | Returned keys |
@@ -116,30 +116,33 @@ point elsewhere. See [staged files and symlinks](../user-guide/spatialdata/paths
 
 ### Library identity
 
-Spot reads use `dataset_id`, then a single HDF5 `library_ids` entry, then
-the matrix filename prefix. If none applies, supply `dataset_id`.
-Use letters, digits, underscores, dots or hyphens. Avoid `.`, `..`, `_` and
-names beginning with `__`. The reader repairs derived names with a warning.
-Image-only reads use local frames unless you supply a name.
+Set `dataset_id` to name the library and its pixel coordinate systems.
+If omitted, the name comes from a single HDF5 `library_ids` entry or
+the matrix filename prefix. For an unprefixed MEX directory, supply
+`dataset_id` yourself. Use letters, digits, underscores, dots or hyphens.
+Avoid `.`, `..`, `_` and names beginning with `__`.
 
 ## Coordinates and transformations
 
-Use the original Space Ranger image with the same level-zero grid and
-orientation. A matching OME-TIFF with equal XY spacing adds `global` in µm.
-Ordinary Space Ranger outputs use only pixel frames.
+Spot centres and radii use **full-resolution pixels**. To overlay a preview,
+use its coordinate system or multiply full-resolution XY by the corresponding
+Space Ranger scale factor.
 
-| Coordinate system | Unit | Elements by identity | Other elements |
-| --- | --- | --- | --- |
-| `<dataset_id>_pixels` | full-resolution pixel | circles, full-resolution image | PNGs by `Scale(1 / tissue_*_scalef)` |
-| `<dataset_id>_hires_pixels` | hires pixel | hires image | circles by `Scale(tissue_hires_scalef)` |
-| `<dataset_id>_lowres_pixels` | lowres pixel | lowres image | circles by `Scale(tissue_lowres_scalef)` |
-| `global` with calibration | micrometre | | Circles and full-resolution image by the OME pixel size, PNGs by that size divided by their Space Ranger scale factors |
+| Coordinate system | How to convert full-resolution XY |
+| --- | --- |
+| `<dataset_id>_pixels` | Use the original coordinates. |
+| `<dataset_id>_hires_pixels` | Multiply by `tissue_hires_scalef`. |
+| `<dataset_id>_lowres_pixels` | Multiply by `tissue_lowres_scalef`. |
+| `global` (when calibrated) | Multiply by the pixel size in µm. |
 
-Circles carry all three pixel transforms even when both previews are omitted. For an image-only read without a `dataset_id`, omit the prefix and its separator from the frame names.
+Circles have all three pixel transforms even without the previews.
+Image-only reads without `dataset_id` use `pixels`, `hires_pixels` and
+`lowres_pixels`.
 
-Missing or unequal OME spacing, or reassigning a spatial axis, leaves the
-result in pixels with a warning. A malformed length or unit on a retained
-XY grid raises an error. Anisotropic spacing would stretch circles into ellipses.
+For automatic calibration, supply the original OME-TIFF with the same
+orientation and full-resolution grid used by Space Ranger. X and Y must
+have equal physical spacing to preserve circular spots. Missing or unequal
+spacing leaves the result in pixels.
 
 ### Apply a known calibration
 
@@ -167,7 +170,10 @@ for element in [*sdata.images.values(), *sdata.shapes.values()]:
 
 ## Supported layouts
 
-Space Ranger 2.0 and later use named fields in `tissue_positions.csv`.
+Use the position filename to identify your layout. The Space Ranger
+versions below are examples. Other releases can use the same layouts.
+
+Space Ranger 2.0 introduced named fields in `tissue_positions.csv`.
 
 ```text
 outs/
@@ -207,107 +213,53 @@ V1_Adult_Mouse_Brain/
 └── spatial/                                            # extracted V1_Adult_Mouse_Brain_spatial.tar.gz
 ```
 
-The reader prefers standard filtered HDF5, then standard MEX, then a
-single prefixed source. Resolve ambiguity with `counts_source` pointing
-to an HDF5 file (`.h5` or `.hdf5`) or MEX directory. An invalid preferred
-source fails. QC images, CytAssist images and enrichment tables are ignored.
+The default count source is the standard filtered HDF5 file, followed
+by the standard MEX directory, then a single prefixed source. To choose
+among several matrices, set `counts_source` to the HDF5 file or MEX
+directory. QC images, CytAssist images and enrichment tables are skipped.
+
+For Matrix Market (MEX), keep one set of `matrix.mtx`, `barcodes.tsv` and
+`features.tsv` together. They can share a sample prefix and each can be
+gzipped. Repeated counts for the same spot and feature are summed in MEX
+and rejected in HDF5.
 
 ### Import metadata
 
 The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
-stores the resolved `dataset_id` under `dataset`. A changed HDF5 library
-name survives as `library_id` unless it was a rooted path or URL.
-An unnamed image-only read omits `dataset`.
-
-For HDF5, `dataset["source"]` can include `spaceranger_version` (the nonblank
-suffix after `spaceranger-`) and `count_matrix["format_version"]` (the file's
-positive integer version). Neither identifies the dataset format.
-MEX and image-only reads omit `source`.
-
-## Spot positions and image inputs
+includes the resolved `dataset_id` and, when available from HDF5, the
+Space Ranger version under `dataset["source"]["spaceranger_version"]`.
+The matrix file's own version appears under
+`dataset["source"]["count_matrix"]["format_version"]` when declared.
+Unfamiliar HDF5 matrix versions trigger a warning if the layout is readable.
 
 ### Spot positions and scale factors
 
-The position file covers all capture spots, including those outside tissue.
+Check that the matrix, positions and images come from the same slide.
+Barcodes can recur across slides. Each matrix barcode needs a unique
+position, and the positions file also includes spots outside the tissue.
 
 ```text
 barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres
 ACGCCTGACACGCGCT-1,0,0,0,1234.5,2345.6
 ```
 
-Headerless rows require these six fields in order. Named fields can be
-reordered with extras. Use unique, nonempty names, barcodes and grid
-positions. Every matrix barcode needs a position. A mismatch can indicate
-different slides. Matching barcodes alone cannot verify the pairing.
+Headerless files use this order. With a header, columns may be reordered.
+The example gives **X = 2345.6, Y = 1234.5**. [Negative coordinates](https://www.10xgenomics.com/support/software/space-ranger/3.1/analysis/spatial-outputs)
+can be valid when the microscope image covers only part of the capture area.
 
-Spots can lie outside the microscope image and have negative coordinates
-when the microscope covers less of the capture area than the CytAssist image.
-The reader preserves those centres. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/3.1/analysis/spatial-outputs)
-
-:::{dropdown} Position CSV and scale-factor requirements
-
-- Barcodes preserve leading zeros, spaces, `NA` and `NULL`. NUL is invalid.
-  A lone header name in field one of six counts as a barcode.
-- Require `in_tissue` of 0 or 1 and uint64 array indices. Integers allow
-  hexadecimal, excluding signs, decimals, exponents, separators and overflow.
-  Numeric fields allow surrounding spaces and tabs but cannot be empty.
-- Pixel row (Y) and column (X) must be finite float64. Fractions and negative
-  zero survive. `9007199254740993` rounds to `9007199254740992` and `1e-400` to zero.
-- Quoted fields can contain commas or newlines. The first record needs strict
-  quoting within Python's CSV field limit. Later rows must match its width.
-  Malformed quotes can silently change values.
-- `scalefactors_json.json` requires positive `tissue_hires_scalef`,
-  `tissue_lowres_scalef` and `spot_diameter_fullres`. Use flat UTF-8 JSON
-  up to 64 KiB with string, boolean, signed 64-bit integer or finite float
-  values. Avoid NUL and empty keys, `/` in keys, and keys `.` or `..`.
-  Inverse scales, radii and transformed extents must be representable.
-:::
-
-:::{dropdown} Matrix naming and validation
-
-The tissue check uses the directory name or HDF5 stem
-`filtered_feature_bc_matrix`, optionally prefixed by `<sample>_`.
-MEX requires one `matrix.mtx`, `barcodes.tsv` and `features.tsv` triplet
-with a common optional prefix. Each member can be plain or gzipped.
-`genes.tsv` cannot replace `features.tsv`. Strict mode confines members
-to the dataset for relative overrides or to the chosen directory for absolute ones.
-
-MEX requires an integer coordinate matrix and sums repeated entries. Duplicate
-HDF5 barcode-feature pairs fail. Additional HDF5 tags appear in `var`.
-Extra datasets named `gene_ids`, `probe_ids` or `feature_types` fail.
-Other conflicting or invalid names gain unique spellings with a warning.
-Trailing fixed-width NUL padding is stripped. Embedded NULs fail.
-Extra text tags can be empty.
-:::
+`scalefactors_json.json` must give positive values for `tissue_hires_scalef`,
+`tissue_lowres_scalef` and `spot_diameter_fullres`. If a preview has the
+wrong dimensions, check for cropping or resizing after Space Ranger ran.
 
 ### Images and channels
 
-Use TIFF, OME-TIFF, BigTIFF (`.tif`, `.tiff`, `.btf`), PNG or JPEG
-(`.jpg`, `.jpeg`) for the original. For multiple TIFF series, select
-`tiff_series`. Use `data_axes="CYX"` to identify a channel stack when needed.
-These options apply to TIFF only.
+Use TIFF, OME-TIFF, BigTIFF (including BTF), PNG or JPEG for the original.
+For a TIFF with multiple series, choose `tiff_series`. Use `data_axes="CYX"`
+for a channel stack if the TIFF axes are ambiguous.
 
-Images keep source dtype and channel order in `c, y, x`. Colour samples
-use colour names. Scientific channels use OME names, IDs or positions.
-A four-channel fluorescence TIFF can therefore retain its four marker names.
-
-:::{dropdown} Preview checks and channel naming
-
-The preview dimensions must match the declared scales within one pixel
-per axis for rounding or padding. Without an original, the tolerance is
-`1 + lowres_scale / hires_scale` lowres pixels. Even a single preview
-requires finite full-resolution extents. OME XY spacing must agree to a
-relative tolerance of `1e-12` in µm.
-
-TIFF axes use distinct letters including X and Y, case-insensitive.
-S or C denotes channels. Extra axes must be singletons.
-
-| Source | Channels |
-| --- | --- |
-| TIFF `PhotometricInterpretation` RGB or JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, or three-component JPEG | `r, g, b`, or `r, g, b, a` with declared alpha |
-| OME-TIFF whose channel axis is the OME channel axis, or with a single channel | OME channel names when all are nonempty and unique, else OME IDs. Use `<name or ID>:sample:<k>` for an OME channel with several non-RGB samples |
-| anything else, including a `data_axes` reinterpretation of another axis | positions `0, 1, ...` |
-:::
+Images keep their original dtype and channel order in `c, y, x`. Colour
+images use `r, g, b` and, when present, `a`. Fluorescence channels use OME
+names, IDs or numbered positions.
 
 ## Performance and memory
 

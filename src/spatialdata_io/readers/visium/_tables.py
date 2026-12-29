@@ -51,10 +51,11 @@ from anndata import AnnData
 from anndata.utils import make_index_unique
 
 from spatialdata_io._positions import PositionDescriptions, set_position_metadata
+from spatialdata_io.readers._spaceranger import require_in_tissue
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5
 from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -143,7 +144,7 @@ def _read_counts(matrix: H5Counts | MtxFiles) -> _Counts:
     if isinstance(matrix, H5Counts):
         path = barcode_path = matrix.path
         with reading(SourceIdentity("visium", "count matrix", matrix.metadata.spaceranger_version), path):
-            counts, obs, var = read_10x_h5(path)
+            counts, obs, var, _ = read_10x_h5(path)
             validate_features(var)
             var.columns = sanitize_column_names(
                 list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
@@ -237,15 +238,8 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
 
     # Raw and custom matrices may include spots outside tissue.
     if source.role == "filtered":
-        outside = aligned["in_tissue"] == 0
-        if outside.any():
-            message = (
-                f"Expected in_tissue=1 for every filtered count barcode. Found filtered barcodes outside tissue "
-                f"{aligned.index[outside][:5].tolist()!r} in {source.positions}."
-            )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, count_identity, counts.barcode_path)
-            raise failure
+        with reading(count_identity, counts.barcode_path):
+            require_in_tissue(aligned, source.positions)
 
     # Assign position values in gathered order without a second index alignment.
     for column in OBS_POSITION_COLUMNS:

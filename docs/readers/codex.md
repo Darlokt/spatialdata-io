@@ -315,9 +315,9 @@ mask. Multiple unnumbered scans get `scan_001_`, `scan_002_`, etc. in
 lexical stem order before selection. Direct files and external overrides
 have a one-file inventory.
 
-The tested layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
-CIM, Fusion 1 and 2 references, and experiments declaring `version` values
-`1.5.0.38` and `1.7.0.6`. The files and their fields identify the layout.
+The files and their fields identify the layout. FCS 2.0 uses the event
+offsets in the header. FCS 3.x also requires offsets in the TEXT segment.
+Other versions trigger a warning and must meet the 3.x offset rules.
 
 ## File selection and measurement columns
 

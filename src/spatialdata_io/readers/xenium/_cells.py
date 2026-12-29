@@ -42,6 +42,7 @@ from zarr.errors import GroupNotFoundError
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
+from spatialdata_io.readers._explorer.version import format_version
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
@@ -98,6 +99,7 @@ class Segmentation:
 
     masks: MaskGrid | None
     cells: CellStore | None
+    archive_version: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,8 +109,12 @@ class _Store:
     group: zarr.Group
     path: ArtifactFile
 
-    def validate_family(self, family: Family) -> None:
+    def validate_family(self, family: Family) -> str:
         """Cross-check the native identity layout with experiment.xenium."""
+        attrs = self.group.attrs
+        version = format_version(
+            attrs.get("major_version"), attrs.get("minor_version"), source=self.path.name, known_majors=(4, 5, 6)
+        )
         markers = ("seg_mask_value" in self.group, "polygon_sets" in self.group)
         if markers != (family == "hex_ids", family == "polygon_sets"):
             message = (
@@ -116,6 +122,7 @@ class _Store:
                 f"Found seg_mask_value/polygon_sets presence {markers}."
             )
             raise ReaderFormatError(message)
+        return version
 
     def array(self, key: str) -> zarr.Array[ArrayMetadata]:
         """Require a Zarr array at the given store key."""
@@ -365,14 +372,14 @@ def read_cells_store(
         try:
             with ZipStore(path, mode="r") as zip_store:
                 store = _Store(zarr.open_group(store=zip_store, mode="r", zarr_format=2), path)
-                store.validate_family(family)
+                version = store.validate_family(family)
                 roles = _polygon_set_roles(store) if family == "polygon_sets" else {}
                 masks = _masks(store, pixel_size)
                 if roles and "nucleus" not in roles:
                     masks = None
 
                 cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
-                return Segmentation(masks, cells)
+                return Segmentation(masks, cells, version)
         except (BadZipFile, GroupNotFoundError) as error:
             message = f"Expected a readable cells.zarr.zip group. Found {error!s}."
             raise ReaderFormatError(message) from error

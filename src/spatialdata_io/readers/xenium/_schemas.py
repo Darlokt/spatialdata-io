@@ -488,13 +488,13 @@ def require_no_nulls(table: pa.Table) -> None:
         raise ReaderFormatError(message)
 
 
-def explorer_arrays(version: str) -> dict[str, tuple[int, str]]:
-    """Return column counts and on-disk dtypes for level-zero event arrays."""
-    return {
-        "location": (3, "<f4"),
-        "quality_score": (1, "<f4"),
-        "gene_identity": (1, "<u2"),
-        "codeword_identity": (2, "<u4" if version == "5.2" else "<u2"),
-        "id": (2, "<u4"),
-        "uuid": (2, "<u4"),
-    }
+# Level-zero column counts and storage types. XOA widened codewords within
+# archive major 5. The tile metadata declares the width used by this archive.
+EXPLORER_ARRAYS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "location": (3, ("<f4",)),
+    "quality_score": (1, ("<f4",)),
+    "gene_identity": (1, ("<u2",)),
+    "codeword_identity": (2, ("<u2", "<u4")),
+    "id": (2, ("<u4",)),
+    "uuid": (2, ("<u4",)),
+}

@@ -78,6 +78,7 @@ class TestCountEncodings:
                 matrix.move("features/name", "gene_names")
                 del matrix["features"]
                 file.move("matrix", "genome")
+                file.attrs["version"] = 1
             else:
                 matrix["features/gene_id"] = np.asarray([b"a", b"b", b"c"])
                 matrix["features/genome"] = np.asarray([b"human"] * 3)

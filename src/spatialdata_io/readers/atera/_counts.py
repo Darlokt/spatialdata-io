@@ -359,7 +359,7 @@ def read_expression(
 
 
 @contextmanager
-def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, SourceIdentity]]:
+def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, str, SourceIdentity]]:
     """Own the matrix ZIP while checking AnnData encoding and adding artifact context."""
     with open_group(artifact, version=matrix_version) as (root, version):
         context = SourceIdentity("atera", artifact.name, version)
@@ -368,7 +368,7 @@ def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, SourceId
             if encoding != ANNDATA_ENCODING:
                 message = f"Expected AnnData encoding {ANNDATA_ENCODING!r}. Found matrix encoding {encoding!r}."
                 raise ReaderFormatError(message)
-        yield root, context
+        yield root, version, context
 
 
 def read_column(
@@ -443,6 +443,7 @@ class Counts:
     """Primary axes and sparse buffers valid only inside the matrix ZIP scope."""
 
     root: zarr.Group
+    version: str
     context: SourceIdentity
     obs: Axis
     var: Axis
@@ -481,7 +482,7 @@ def open_counts(source: CountSource) -> Generator[Counts]:
     complete cell index can be retained for later transcript validation.
     """
     query = source.query
-    with _open_matrix(source.csr) as (root, context):
+    with _open_matrix(source.csr) as (root, version, context):
         with reading_arrays(context, source.csr):
             obs = _axis(root, "obs", TABLE_OBS_REQUIRED)
             var = _axis(root, "var", TABLE_VAR_REQUIRED)
@@ -490,17 +491,17 @@ def open_counts(source: CountSource) -> Generator[Counts]:
                 validate_strings(pd.Index(var.required[name]), name, unique=False)
             columns = _select_features(var.required, feature_types=query.feature_types, feature_ids=query.feature_ids)
             csr = read_matrix_source(root, (len(cells), len(var.required)), axis="cell")
-        yield Counts(root, context, obs, var, cells, columns, csr, source)
+        yield Counts(root, version, context, obs, var, cells, columns, csr, source)
 
 
-def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
-    """Read selected counts, requiring the optional CSC to match the primary axes and dtype."""
+def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> tuple[csr_array, str | None]:
+    """Return selected counts and the version of the optional CSC copy when used."""
     artifact = counts.source.csc
     if artifact is None:
         with reading_arrays(counts.context, counts.source.csr):
-            return read_expression(counts.csr, counts.columns, rows=rows)
+            return read_expression(counts.csr, counts.columns, rows=rows), None
 
-    with _open_matrix(artifact) as (root, context), reading_arrays(context, artifact):
+    with _open_matrix(artifact) as (root, version, context), reading_arrays(context, artifact):
         obs = _axis(root, "obs", TABLE_OBS_REQUIRED)
         var = _axis(root, "var", ("feature_id",))
         for name, actual, expected in (
@@ -518,4 +519,4 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
         if source.dtype != counts.csr.dtype:
             message = f"Expected the CSR count dtype {counts.csr.dtype}. Found CSC count dtype {source.dtype}."
             raise ReaderFormatError(message)
-        return read_expression(source, counts.columns, rows=rows)
+        return read_expression(source, counts.columns, rows=rows), version

@@ -129,12 +129,15 @@ class TestSourceIdentity:
 
     def test_consumed_matrix_versions_are_scoped_by_artifact_kind(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
-        with h5py.File(tmp_path / "binned_outputs/square_008um/filtered_feature_bc_matrix.h5", "r+") as source:
+        matrix = tmp_path / "binned_outputs/square_008um/filtered_feature_bc_matrix.h5"
+        with h5py.File(matrix, "r+") as source:
             source.attrs["version"] = 12
         with h5py.File(tmp_path / "feature_slice.h5", "r+") as source:
             source.attrs["version"] = "12.0.0-rc2"
 
-        result = visium_hd(tmp_path, bin_sizes=(2, 8))
+        with pytest.warns(UserWarning, match="square_008um.*matrix format version 12") as caught:
+            result = visium_hd(tmp_path, bin_sizes=(2, 8))
+        assert len(caught) == 1
 
         metadata = json_object(result.attrs, "spatialdata_io", "dataset", "source")
         assert json_object(metadata, "count_matrix")["format_versions"] == [2, 12]

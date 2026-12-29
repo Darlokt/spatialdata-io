@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     import zarr
     from numpy.typing import NDArray
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._cells import Cells
     from spatialdata_io.readers.atera._counts import Axis, Counts
@@ -234,8 +235,8 @@ def _table_rows(counts: Counts, cells: Cells) -> tuple[NDArray[np.intp] | None, 
     return rows, expected
 
 
-def read_table(counts: Counts, cells: Cells) -> AnnData:
-    """Build the projected table in matrix order and link it only when a target is selected.
+def read_table(counts: Counts, cells: Cells) -> tuple[AnnData, dict[str, JsonValue]]:
+    """Return the projected table in matrix order and the declarations for its matrix sources.
 
     Apply the same row and feature selections to counts, annotations
     and embeddings. Cell boundaries use packed cell IDs as instance keys.
@@ -270,7 +271,7 @@ def read_table(counts: Counts, cells: Cells) -> AnnData:
         prepare_anndata_dataframe(obs)
         prepare_anndata_dataframe(var)
 
-    expression = project_counts(counts, rows)
+    expression, csc_version = project_counts(counts, rows)
     with reading(counts.context, csr):
         table = AnnData(X=expression, obs=obs, var=var, uns={**obs_colors, **var_colors})
         table.obsm.update(obsm)
@@ -280,10 +281,13 @@ def read_table(counts: Counts, cells: Cells) -> AnnData:
         if coords is not None:
             _add_centroids(table, coords)
 
-        if target is None or expected is None:
-            return table
-        return parse_linked_table(
-            table,
-            TableLinkage((target,), "region", instance),
-            expected_instance_ids={target: expected},
-        )
+        if target is not None and expected is not None:
+            table = parse_linked_table(
+                table,
+                TableLinkage((target,), "region", instance),
+                expected_instance_ids={target: expected},
+            )
+    sources: dict[str, JsonValue] = {"count_matrix": {"format_version": counts.version}}
+    if csc_version is not None:
+        sources["csc_count_matrix"] = {"format_version": csc_version}
+    return table, sources

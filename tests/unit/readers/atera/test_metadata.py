@@ -36,12 +36,12 @@ class TestReadManifest:
     def test_literal_release_and_unfamiliar_format_version(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
         data = json.loads(path.read_text())
-        data.update(major_version=73, minor_version=12, analysis_sw_version="atera-new-build")
+        data.update(minor_version=12, analysis_sw_version="atera-new-build")
         path.write_text(json.dumps(data))
 
         manifest = read_manifest(ArtifactFile(path))
 
-        assert manifest.version == "73.12"
+        assert manifest.version == "1.12"
         assert manifest.analysis_version == "atera-new-build"
 
     @pytest.mark.parametrize(
@@ -96,7 +96,10 @@ class TestRequiredReference:
         assert context.artifact == "images.morphology_2d_filepath"
         assert context.version == "1.2"
 
-    @pytest.mark.parametrize("explorer", [None, {}, {"cells_zarr_filepath": 10}, {"cells_zarr_filepath": " "}])
+    @pytest.mark.parametrize(
+        "explorer",
+        [None, {}, {"cells_zarr_filepath": 10}, {"cells_zarr_filepath": " "}, {"cells_zarr_filepath": "cells\x00.zip"}],
+    )
     def test_rejects_nontext_or_missing_reference(self, tmp_path: Path, explorer: object) -> None:
         path = write_manifest(tmp_path)
         data = json.loads(path.read_text())
@@ -104,7 +107,8 @@ class TestRequiredReference:
         path.write_text(json.dumps(data))
         manifest = read_manifest(ArtifactFile(path))
 
-        with pytest.raises(ReaderFormatError, match="nonempty native artifact path") as error:
+        reason = "manifest object" if explorer is None else "nonempty native artifact path"
+        with pytest.raises(ReaderFormatError, match=reason) as error:
             manifest.required_reference("explorer_files", "cells_zarr_filepath")
         assert any(str(path) in note for note in error.value.__notes__)
 
@@ -122,8 +126,9 @@ class TestCscReference:
         data = json.loads(path.read_text())
         data["explorer_files"]["cell_feature_viz_zarr_filepath"] = 42
         path.write_text(json.dumps(data))
-        with pytest.raises(ReaderFormatError, match="nonempty CSC archive path"):
+        with pytest.raises(ReaderFormatError, match="nonempty native artifact path") as error:
             read_manifest(ArtifactFile(path)).csc_reference()
+        assert any("cell_feature_viz_zarr_filepath" in note and str(path) in note for note in error.value.__notes__)
 
 
 class TestSpacing:

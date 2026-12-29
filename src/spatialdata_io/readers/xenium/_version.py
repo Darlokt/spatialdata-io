@@ -40,18 +40,6 @@ _FIELDS = ("major_version", "minor_version", "patch_version")
 _UNVERSIONED_SOFTWARE = re.compile(r"[Xx]enium-1\.[01](?:\.\d+)*(?:-.*)?")
 
 
-def _field(experiment: Mapping[str, object], name: str) -> int | None:
-    """Read one optional nonnegative version component from experiment metadata."""
-    value = experiment.get(name)
-    if value is None:
-        return None
-    # bool is an int subclass but never a version number.
-    if type(value) is not int or value < 0:
-        message = f"Expected a non-negative integer format version field. Found {name} = {value!r}."
-        raise ReaderFormatError(message)
-    return value
-
-
 def detect_version(experiment: Mapping[str, object], software: str) -> tuple[str | None, Family]:
     """Return the dotted format version and bundle family of one parsed ``experiment.xenium``.
 
@@ -77,9 +65,17 @@ def detect_version(experiment: Mapping[str, object], software: str) -> tuple[str
         If the fields are malformed, partially present, absent for software other
         than XOA 1.0/1.1, or name an unsupported major version (0 or 7+).
     """
-    major, minor, patch = (_field(experiment, name) for name in _FIELDS)
+    components: dict[str, int] = {}
+    for name in _FIELDS:
+        if name not in experiment:
+            continue
+        value = experiment[name]
+        if type(value) is not int or value < 0:
+            message = f"Expected a non-negative integer format version field. Found {name} = {value!r}."
+            raise ReaderFormatError(message)
+        components[name] = value
 
-    if major is None and minor is None and patch is None:
+    if not components:
         if _UNVERSIONED_SOFTWARE.fullmatch(software) is None:
             message = (
                 f"Expected major_version and minor_version, which only XOA 1.0/1.1 bundles omit. "
@@ -88,14 +84,12 @@ def detect_version(experiment: Mapping[str, object], software: str) -> tuple[str
             raise ReaderFormatError(message)
         return None, "integer_ids"
 
-    if major is None or minor is None:
-        message = (
-            f"Expected both major_version and minor_version. "
-            f"Found partial format version {dict(zip(_FIELDS, (major, minor, patch), strict=True))}."
-        )
+    if "major_version" not in components or "minor_version" not in components:
+        message = f"Expected both major_version and minor_version. Found partial format version {components}."
         raise ReaderFormatError(message)
 
-    version = ".".join(str(field) for field in (major, minor, patch) if field is not None)
+    major = components["major_version"]
+    version = ".".join(map(str, components.values()))
     family = _FAMILIES.get(major)
     if family is None:
         message = (

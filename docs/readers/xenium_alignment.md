@@ -6,30 +6,36 @@ An image's OME spacing alone cannot register it to the tissue.
 
 ## Use a stain in the bundle
 
-At the bundle root, `*he_image.ome.tif` and `*if_image.ome.tif` become
-`he_image` and `if_image`. Each can have a matching `*imagealignment.csv`.
-The matrix maps stain pixels to full-resolution morphology pixels.
-The reader then applies the morphology pitch once. The image pixels
-stay on their native grid.
+Keep one TIFF per stain at the top level of the Xenium bundle or
+[Atera ROI](atera.md#post-run-h-e-and-if). Place the matching alignment
+files beside it. Replace `sample` with your own prefix.
 
-For `<sample>_he_image.ome.tif`, match files by sample name.
+| Stain | Image | Example matrix | Example landmarks |
+| --- | --- | --- | --- |
+| H&E | `sample_he_image.ome.tif` | `sample_he_imagealignment.csv` | `sample_keypoints.csv` |
+| IF | `sample_if_image.ome.tif` | `sample_if_imagealignment.csv` | `sample_if_image_keypoints.csv` |
 
-| File | H&E registration input |
-| --- | --- |
-| `<sample>_he_imagealignment.csv` | A headerless 3 × 3 matrix or a keypoint CSV with named landmark columns, as in the Xenium ccRCC release. |
-| `<sample>_he_alignment.csv` | A headerless 3 × 3 matrix, as in 10x preview exports. |
-| `<sample>_keypoints.csv` | A keypoint CSV with named landmark columns. |
+- **Matrix available** — The matrix maps stain pixels to full-resolution
+  morphology pixels. H&E landmarks, if present, [check the alignment](#check-the-alignment).
+  IF uses the matrix alone.
+- **Landmarks only** — Automatic alignment fits an [Explorer similarity transform](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm)
+  with uniform scaling and possible reflection.
+- **Neither** — The image stays in `he_image_pixels` or `if_image_pixels`.
+  Register it before overlaying cells.
 
-With `he_alignment="auto"` the matrix takes priority. With landmarks alone,
-the reader warns and fits an [Explorer similarity](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm)
-with uniform scale, allowing reflection. Competing matrices or competing
-keypoint files fail. Without registration, the reader warns and uses a
-separate `he_image_pixels` or `if_image_pixels` frame.
+:::{dropdown} Other alignment filenames
 
-To fit landmarks even when a matrix exists, choose `he_alignment="similarity"`
-or `"affine"`. Affine allows unequal scales and shear. Both require
-`he_image` and usable landmarks in `<sample>_keypoints.csv` or, if absent,
-`<sample>_he_imagealignment.csv`.
+For [Explorer exports](https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment),
+replace `.ome.tif` with `_imagealignment.csv` or `_keypoints.csv`, for
+example `sample_he_image_imagealignment.csv` or `sample_he_image_keypoints.csv`.
+H&E also accepts `sample_he_alignment.csv` for a matrix. Some H&E downloads
+use `sample_he_imagealignment.csv` for landmarks instead of a matrix.
+Keep just one matrix and one landmark file per stain.
+:::
+
+To refit H&E from landmarks even when a matrix exists, choose
+`he_alignment="similarity"` or `"affine"`. Affine allows unequal scales
+and shear. This command fits a similarity transform.
 
 ```bash
 python -m spatialdata_io xenium -i outs -o xenium.zarr --he-alignment similarity
@@ -55,29 +61,21 @@ print(
 For the similarity fit above, expect `global keypoints not_applicable`.
 The landmarks determined the fit, so they cannot independently check it.
 
-If you used **automatic alignment** with both H&E inputs, the reader checks
-the supplied matrix against the landmarks. An unreadable check or a median
-residual above ten full-resolution morphology pixels triggers a warning.
-The matrix remains in use. Verify alignment before measuring cell positions.
+With **automatic H&E alignment**, the landmarks provide an independent
+check of the supplied matrix. If the check fails or the median error
+exceeds ten full-resolution morphology pixels, you get a warning and
+the matrix stays in use. Verify the overlay before measuring positions.
 
-:::{dropdown} Registration fields and landmark requirements
+:::{dropdown} How to check a matrix against landmarks
 
-The `transform_source` is `matrix`, `keypoints` or `unregistered`.
-Registered images use `frame="global"` and `units="micrometer"`. An unregistered
-image uses its own frame (`he_image_pixels` or `if_image_pixels`) and
-`units="pixel"`. Only a keypoint fit records `fit_model`.
+Use a headerless 3 × 3 matrix and at least three noncollinear pairs of
+landmarks. In the landmark CSV, `alignmentX` and `alignmentY` give stain
+pixels. `fixedX` and `fixedY` give full-resolution morphology pixels.
 
-The `landmark_check` field distinguishes `passed` and `high_residual` from
-`unavailable` (the check failed), `not_supplied` (matrix alone) and
-`not_applicable` (fitted or unregistered). A completed matrix check also stores
-`landmark_count`, `median_residual_px` and `max_residual_px` in full-resolution
-morphology pixels. The image retains its actual transform.
-
-Matrices require three headerless records and a finite invertible mapping.
-Use at least three finite, noncollinear float64 landmark pairs that constrain
-an invertible fit. `alignmentX` and `alignmentY` give stain pixels.
-`fixedX` and `fixedY` give full-resolution morphology pixels. Columns may
-appear in any order.
+For a completed H&E check, inspect `landmark_count`, `median_residual_px`
+and `max_residual_px`. Residuals are distances in full-resolution morphology
+pixels. A `landmark_check` of `unavailable` means the check failed.
+`not_supplied` means there were no landmarks to check.
 :::
 
 ## Register a separate image
@@ -131,15 +129,10 @@ source dtype. Keep files available until computation or writing finishes.
 [Raster options](../user-guide/spatialdata/rasters.md) match `xenium`.
 
 Use `data_axes` to override TIFF metadata, for example `"YXS"` or `"SYX"`.
-Use distinct letters including X and Y, case-insensitive, with S or C for
-channels. Axes must reduce to `c, y, x`.
+X and Y are spatial axes. S or C denotes channels. Colour samples use
+`r, g, b` and, when present, `a`. Scientific channels use OME names, IDs
+or numbered positions.
 
-Declared RGB or JPEG-compressed YCbCr samples use `r, g, b` and `a` for
-declared alpha. Scientific channels retain OME names or IDs, including
-Hematoxylin, Eosin and Residual in the Breast IDC example. Multiple samples
-use `<name or ID>:sample:<index>`. Without OME metadata or when reinterpreting
-another axis as channels, use numbered positions. An inconsistent OME
-channel count fails.
 :::
 
 ## Import Explorer selections
