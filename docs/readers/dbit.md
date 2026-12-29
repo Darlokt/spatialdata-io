@@ -9,7 +9,9 @@ separate pixel frame until you [align the grid](#overlay-the-grid-on-a-tissue-im
 Use one prepared acquisition. Place its H5AD beside a headerless
 `barcode_list.txt` [mapping each axis position to a barcode](#supported-layouts).
 Each observation name must start with the eight bases of B followed by
-the eight bases of A.
+the eight bases of A. Use the complete map for the acquisition, even
+if the table contains only a few spots. Omitting the last positions on
+both axes can look like a valid smaller grid and change the image scale.
 
 The published E10 coordinate-indexed H5AD, the authors' three-column paired
 map and AtlasXBrowser directories need separate preparation. The reader
@@ -90,7 +92,9 @@ moves unchanged to `obsm["spatial_source"]` because its units are unknown.
 | `"all"` | Available products. A discovered H5AD still requires the map. |
 
 An image override, `grid_extent` alignment or nondefault image options
-require the image even with the default selection.
+require the image even with the default selection. With `elements="all"`,
+options still require their products. For example, `grid_extent` needs
+both the spots and the image.
 
 ## Coordinates and transformations
 
@@ -106,7 +110,8 @@ and less than 0.5. Square size has no measured physical meaning.
 ### Overlay the grid on a tissue image
 
 Use `image_alignment="grid_extent"` **only when the entire grid fills
-the image edge to edge in the correct orientation**. Rotation, flips,
+the image edge to edge in the correct orientation**. Check the stored
+pixels before applying any viewer rotation or reflection. Rotation, flips,
 padding or a partial crop require separate registration.
 
 This example uses `dataset/crop.tif`. Choose one method to write the
@@ -166,11 +171,12 @@ B1	GGGGTTTT
 B2	CCCCAAAA
 ```
 
-List positions 1 through N exactly once per axis, with uppercase A or B
-and no leading zeros. The study used 50 positions per axis. The reader
-also accepts smaller square grids. Each sequence needs eight A, C, G or T
-bases and must be unique within its axis, ignoring case. Each 16-base
-observation prefix must be unique even if suffixes differ.
+List positions 1 through N exactly once per axis, in any row order.
+Use uppercase A or B and no leading zeros. The study used 50 positions
+per axis. The reader also accepts smaller square grids. Each sequence
+needs eight A, C, G or T bases and must be unique within its axis,
+ignoring case. Each 16-base observation prefix must be unique even
+if suffixes differ.
 
 ### Import metadata
 
@@ -182,7 +188,9 @@ The `tissue_image` record gives the native width, height and pixel frame.
 :::{dropdown} Check input fields and frame names
 
 - Supply a headerless UTF-8 TSV with two nonempty fields per record.
-  Blank lines are ignored. The map can contain up to 100 records of 4 KiB each.
+  Double quotes may enclose a whole field, as in `"A1"`. Partial quotes
+  are invalid. Blank lines are ignored. The map can contain up to 100
+  records of 4 KiB each.
 - The H5AD needs finite, nonempty expression and unique, nonempty
   observation and feature IDs. Keep generated annotation names free.
 - Choose distinct `dataset_id` values when combining acquisitions. The

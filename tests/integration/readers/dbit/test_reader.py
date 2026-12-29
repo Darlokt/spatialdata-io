@@ -338,7 +338,7 @@ class TestDbitImages:
                 assert json_object(elements, "spot_squares")["image_alignment"] == "grid_extent"
                 image = data.images["tissue_image"]
                 assert isinstance(image, DataTree)
-                assert set(get_transformation(image, get_all=True)) == {frame}
+                assert get_transformation(image, get_all=True) == {frame: Identity()}
                 check_grid(image, frame, first=(0.5, 0.5), spacing=(1, 1))
                 native = next(iter(image["scale0"].data_vars.values()))
                 np.testing.assert_array_equal(
@@ -346,6 +346,7 @@ class TestDbitImages:
                 )
                 squares = data.shapes["spot_squares"]
                 transform = get_transformation(squares, to_coordinate_system=frame)
+                assert isinstance(transform, Scale)
                 xy = squares.centroid.get_coordinates().to_numpy()
                 check_mapping(transform, xy, [landmark, [width * 0.75, height * 0.25]])
             image_only = dbit(
@@ -374,7 +375,7 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
         assert set(data.coordinate_systems) == {"dbit___grid", "dbit___image_pixels"}
         assert get_transformation(data.shapes["spot_squares"], get_all=True) == {"dbit___grid": Identity()}
         image = data.images["tissue_image"]
-        assert set(get_transformation(image, get_all=True)) == {"dbit___image_pixels"}
+        assert get_transformation(image, get_all=True) == {"dbit___image_pixels": Identity()}
         check_grid(image, "dbit___image_pixels", first=(0.5, 0.5), spacing=(1, 1))
         squares = json_object(data.attrs, "spatialdata_io", "elements", "spot_squares")
         assert squares["image_alignment"] == "unregistered"
@@ -609,6 +610,8 @@ def test_all_available_products(tmp_path: Path) -> None:
     write_layout(root)
     expected = dbit(root, elements=("spots",))
     check_all_products("dbit", root, tmp_path / "available.zarr", expected)
+    with pytest.raises(ValueError, match="tissue_image"):
+        dbit(root, elements="all", image_alignment="grid_extent")
 
 
 def test_all_image_only_and_missing_positions(tmp_path: Path) -> None:
@@ -618,11 +621,17 @@ def test_all_image_only_and_missing_positions(tmp_path: Path) -> None:
         dbit(tmp_path, elements="all")
     assert caught.value.filename == str(tmp_path / "barcode_list.txt")
     (tmp_path / "sample.h5ad").unlink()
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        dbit(tmp_path, elements="all")
     (tmp_path / "tissue_lowres_image.png").write_bytes(imagecodecs.png_encode(np.zeros((8, 8), dtype=np.uint8)))
     result = dbit(tmp_path, elements="all")
     assert list(result.images) == ["tissue_image"]
     assert not result.tables
     assert not result.shapes
+    with pytest.raises(ValueError, match="spots"):
+        dbit(tmp_path, elements="all", spot_inset=0)
+    with pytest.raises(FileNotFoundError):
+        dbit(tmp_path, elements="all", barcode_positions_file="map.tsv")
 
 
 def test_docstring_dbit(tmp_path: Path, run_docstring: RunDocstring) -> None:

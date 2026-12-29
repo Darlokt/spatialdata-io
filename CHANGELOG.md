@@ -409,6 +409,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [DBiT](docs/readers/dbit.md#supported-layouts) rejects incomplete or
+  misplaced quotes in the axis map. Previously, a truncated field could
+  be read as a valid barcode.
+
 - [Steinbock](docs/readers/steinbock.md#image-and-mask-requirements)
   rejects flipped or rotated TIFF planes and detects impossible channel
   counts even when marker names are unavailable. Filtered images and

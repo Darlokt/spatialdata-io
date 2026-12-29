@@ -15,10 +15,11 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_image_options
+from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.dbit._images import read_image, validate_image_options
+from spatialdata_io.readers.dbit._images import read_image
 from spatialdata_io.readers.dbit._layout import Element, SpotsLayout, discover_layout, validate_overrides
 from spatialdata_io.readers.dbit._tables import SQUARES, read_spots
 
@@ -26,8 +27,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from spatialdata_io.readers._utils.image.options import ImageOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
-    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
+    from spatialdata_io.readers.dbit._layout import ImageOnlyLayout
 
 
 _DEFAULT_INSET = 0.125
@@ -53,16 +55,6 @@ def _validate_options(dataset_id: str | None, image_alignment: str, spot_inset: 
         message = "spot_inset must be finite and in [0, 0.5)."
         raise ValueError(message)
     return float(spot_inset)
-
-
-def _require_products(*, image: bool, spots: bool, image_requested: bool, spots_requested: bool) -> None:
-    """Reject options with no image or spot product to consume them."""
-    if image_requested and not image:
-        message = "Image options require tissue_image in elements."
-        raise ValueError(message)
-    if spots_requested and not spots:
-        message = "Table, barcode, spot_inset and grid_extent options require spots in elements."
-        raise ValueError(message)
 
 
 def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
@@ -188,28 +180,33 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     selected = select_elements(elements, get_args(Element))
     inset = _validate_options(dataset_id, image_alignment, spot_inset)
     override = validate_overrides(table_file, barcode_positions_file, tissue_image_file)
-    validate_image_options(data_axes, tiff_series, tiff_level, kind=override[1] if override else None)
-    raster = make_raster_options(scale_factors, chunks)
+    options = make_image_options(
+        data_axes=data_axes, tiff_series=tiff_series, scale_factors=scale_factors, chunks=chunks
+    )
+    validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
+    if (override is None or override[1] != "tiff") and (data_axes is not None or tiff_series is not None or tiff_level):
+        message = "data_axes, tiff_series and tiff_level require a TIFF-family tissue_image_file."
+        raise ValueError(message)
 
     align = image_alignment == "grid_extent"
-    image_requested = (
+    raster = options.raster
+    needs_image = (
         override is not None
         or align
         or raster.scale_factors != DEFAULT_SCALE_FACTORS
         or raster.chunks != DEFAULT_CHUNKS
     )
-    spots_requested = table_file is not None or barcode_positions_file is not None or inset != _DEFAULT_INSET or align
+    needs_spots = table_file is not None or barcode_positions_file is not None or align or inset != _DEFAULT_INSET
 
-    # An explicit image option makes the otherwise optional default image required.
-    if selected is None and image_requested:
-        selected = frozenset[Element](get_args(Element))
     if isinstance(selected, frozenset):
-        _require_products(
-            image="tissue_image" in selected,
-            spots="spots" in selected,
-            image_requested=image_requested,
-            spots_requested=spots_requested,
-        )
+        if needs_image and "tissue_image" not in selected:
+            message = "Image options require tissue_image in elements."
+            raise ValueError(message)
+        if needs_spots and "spots" not in selected:
+            message = "Table, barcode, spot_inset and grid_extent options require spots in elements."
+            raise ValueError(message)
+    elif selected is None and needs_image:
+        selected = frozenset[Element](get_args(Element))
 
     layout = discover_layout(
         path,
@@ -220,56 +217,53 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         image_override=override,
         path_policy=path_policy,
     )
-
     if selected == "all":
-        _require_products(
-            image=layout.image is not None,
-            spots=isinstance(layout, SpotsLayout),
-            image_requested=image_requested,
-            spots_requested=spots_requested,
-        )
+        if needs_image and layout.image is None:
+            message = "Image options require a tissue_image, but none was found."
+            raise ValueError(message)
+        if needs_spots and not isinstance(layout, SpotsLayout):
+            message = "Spot options require spots, but no H5AD was found."
+            raise ValueError(message)
+    return _read_products(layout, options, tiff_level=tiff_level, image_alignment=image_alignment, inset=inset)
 
+
+def _read_products(
+    layout: SpotsLayout | ImageOnlyLayout,
+    options: ImageOptions,
+    *,
+    tiff_level: int,
+    image_alignment: Literal["unregistered", "grid_extent"],
+    inset: float,
+) -> SpatialData:
+    """Establish the native image grid before loading expression and linking spots."""
     images = {}
     shapes = {}
     tables = {}
     records: dict[str, JsonValue] = {}
-
     grid = None
     if layout.image is not None:
         images["tissue_image"], grid = read_image(
-            layout.image,
-            layout.dataset_id,
-            data_axes=data_axes,
-            tiff_series=tiff_series,
-            tiff_level=tiff_level,
-            raster=raster,
+            layout.image, layout.dataset_id, options=options, tiff_level=tiff_level
         )
-        image: dict[str, JsonValue] = {
-            "frame": grid.frame,
-            "units": "pixel",
-            "width": grid.width,
-            "height": grid.height,
-        }
-        if grid.tiff is not None:
-            series, level = grid.tiff
-            image["source"] = {"tiff_series": series, "tiff_level": level}
-        records["tissue_image"] = image
+        records["tissue_image"] = grid.metadata()
 
-    duplicates: list[SparseDuplicateSummary] = []
+    warning = None
     if isinstance(layout, SpotsLayout):
         tables["table"], shapes[SQUARES], side, duplicates = read_spots(
-            layout, spot_inset=inset, aligned_image=grid if align else None
+            layout, spot_inset=inset, aligned_image=grid if image_alignment == "grid_extent" else None
         )
         squares: dict[str, JsonValue] = {"grid_side": side, "grid_axes": ["B", "A"], "spot_inset": inset}
         if grid is not None:
             squares["image_alignment"] = image_alignment
         records[SQUARES] = squares
+        if duplicates:
+            warning = f"dbit {layout.table.name}: " + "; ".join(map(str, duplicates))
 
     result = SpatialData(images=images, shapes=shapes, tables=tables)
     metadata = set_reader_provenance(result.attrs, reader="dbit")
     metadata["dataset"] = {"dataset_id": layout.dataset_id}
     metadata["elements"] = records
 
-    if duplicates and isinstance(layout, SpotsLayout):
-        warn_user(f"dbit {layout.table.name}: " + "; ".join(map(str, duplicates)))
+    if warning:
+        warn_user(warning)
     return result

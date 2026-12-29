@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
@@ -18,12 +18,11 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal, Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
     from spatialdata_io.readers.dbit._layout import Element
 
-    class _DbitOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _DbitOptions(TypedDict, closed=True):
         """Describe Click-converted source, grid, and image options."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -45,7 +44,7 @@ if TYPE_CHECKING:
 @dataset_io_options
 @elements_option(
     ("spots", "tissue_image"),
-    help_text=("Repeat to require selected products. Defaults to linked spots and tissue_image when present."),
+    help_text="Repeat to require selected products. Defaults to linked spots and tissue_image when present.",
 )
 @click.option(
     "--dataset-id", type=str, default=None, help="Frame identifier. Defaults to the sanitized dataset directory name."
@@ -94,29 +93,16 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def dbit_command(input_path: Path, output_path: Path, **options: Unpack[_DbitOptions]) -> None:
+def dbit_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    **options: Unpack[_DbitOptions],
+) -> None:
     """Read prepared DBiT data. Relative overrides resolve under the input directory."""
     from spatialdata_io.readers.dbit import dbit  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = dbit(
-        input_path,
-        elements=options["elements"],
-        dataset_id=options["dataset_id"],
-        table_file=options["table_file"],
-        barcode_positions_file=options["barcode_positions_file"],
-        tissue_image_file=options["tissue_image_file"],
-        image_alignment=options["image_alignment"],
-        spot_inset=options["spot_inset"],
-        data_axes=options["data_axes"],
-        tiff_series=options["tiff_series"],
-        tiff_level=options["tiff_level"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = dbit(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

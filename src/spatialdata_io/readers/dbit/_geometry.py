@@ -42,11 +42,11 @@ def make_grid(  # noqa: PLR0913 - Independent native grid and representation par
     Subtract half a cell from each one-based ordinal. The display inset
     changes the edges only and must leave the centre strictly inside.
     """
-    centres = np.column_stack(ordinals).astype(np.float64) - 0.5
+    centres = np.stack(ordinals, axis=1, dtype=np.float64) - 0.5
     radius = 0.5 - spot_inset
     lower, upper = centres - radius, centres + radius
     # Positive width alone can still leave a centre on a rounded edge.
-    invalid = (lower >= centres) | (centres >= upper)
+    invalid = np.greater_equal(lower, centres) | np.greater_equal(centres, upper)
     if invalid.any():
         row = np.nonzero(invalid)[0][0]
         message = f"spot_inset={spot_inset} leaves no strict interior at {centres[row].tolist()} for {ids[row]!r}."

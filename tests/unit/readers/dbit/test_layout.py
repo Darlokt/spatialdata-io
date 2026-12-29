@@ -14,15 +14,7 @@ if TYPE_CHECKING:
 
 
 def _discover(root: Path, table: str | Path | None = None, positions: str | Path | None = None) -> SpotsLayout:
-    layout = discover_layout(
-        root,
-        elements=None,
-        dataset_id=None,
-        table_file=table,
-        barcode_positions_file=positions,
-        image_override=None,
-        path_policy="strict",
-    )
+    layout = discover_layout(root, table_file=table, barcode_positions_file=positions)
     assert isinstance(layout, SpotsLayout)
     return layout
 

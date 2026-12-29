@@ -79,69 +79,60 @@ def validate_overrides(
 
 def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) -> ArtifactFile | None:
     """Choose one H5AD independently of barcode and image files."""
-    if table_file is None:
-        candidates = [p for p in list_directory(root.path) if p.suffix.lower() == ".h5ad"]
-        if optional and not candidates:
-            return None
-        with reading(TABLE_CONTEXT):
-            return root.unique_file(candidates)
-
     with reading(TABLE_CONTEXT):
+        if table_file is None:
+            candidates = [p for p in list_directory(root.path) if p.suffix.lower() == ".h5ad"]
+            return None if optional and not candidates else root.unique_file(candidates)
         table = root.caller_file(table_file)
-    if table.suffix.lower() != ".h5ad":
-        message = f"Expected an .h5ad expression table. Found {table_file!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, TABLE_CONTEXT, table)
-        raise failure
-    return table
+        if table.suffix.lower() != ".h5ad":
+            message = f"Expected an .h5ad expression table. Found {table}."
+            raise ReaderFormatError(message)
+        return table
 
 
 def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery policy.
     path: str | Path,
     *,
-    elements: frozenset[Element] | Literal["all"] | None,
-    dataset_id: str | None,
-    table_file: str | Path | None,
-    barcode_positions_file: str | Path | None,
-    image_override: tuple[str | Path, ImageFormat] | None,
-    path_policy: PathPolicy,
+    elements: frozenset[Element] | Literal["all"] | None = None,
+    dataset_id: str | None = None,
+    table_file: str | Path | None = None,
+    barcode_positions_file: str | Path | None = None,
+    image_override: tuple[str | Path, ImageFormat] | None = None,
+    path_policy: PathPolicy = "strict",
 ) -> SpotsLayout | ImageOnlyLayout:
-    """Resolve required products and use the canonical directory name as the default frame ID.
+    """Resolve just the selected files, including optional products in discovery modes.
 
-    Default and all-product discovery allow a missing tissue image. An image-only
-    request bypasses table discovery, including the requirement for a
-    unique top-level H5AD when no table override is supplied.
+    Only the H5AD establishes spot availability. A map override requires
+    a table even during discovery, and any selected table requires a map.
     """
+    explicit = elements if isinstance(elements, frozenset) else None
+
     with reading(_LAYOUT_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
     if dataset_id is None:
         dataset_id = sanitize_element_name(root.path.name, source="dbit: dataset directory", parameter="dataset_id")
 
     image = None
-    if image_override is not None:
-        filename, kind = image_override
+    if explicit is None or "tissue_image" in explicit:
         with reading(IMAGE_CONTEXT):
-            image = ImageSource(root.caller_file(filename), kind)
-    elif elements is not None and "tissue_image" in elements:
-        with reading(IMAGE_CONTEXT):
-            image = ImageSource(root.file(_DEFAULT_IMAGE), "png")
-    elif elements is None or elements == "all":
-        with reading(IMAGE_CONTEXT):
-            optional = root.optional_file(_DEFAULT_IMAGE)
-        if optional is not None:
-            image = ImageSource(optional, "png")
+            if image_override is not None:
+                filename, kind = image_override
+                image = ImageSource(root.caller_file(filename), kind)
+            else:
+                png = root.optional_file(_DEFAULT_IMAGE) if explicit is None else root.file(_DEFAULT_IMAGE)
+                if png is not None:
+                    image = ImageSource(png, "png")
 
-    if isinstance(elements, frozenset) and "spots" not in elements and image is not None:
-        return ImageOnlyLayout(root, dataset_id, image)
-
-    table = _table(root, table_file, optional=elements == "all" and barcode_positions_file is None)
+    table = None
+    if explicit is None or "spots" in explicit:
+        table = _table(root, table_file, optional=elements == "all" and barcode_positions_file is None)
     if table is None:
-        if image is None:
-            message = "Expected an H5AD or tissue image. Found no available elements."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT_CONTEXT, root.path)
-            raise failure
-        return ImageOnlyLayout(root, dataset_id, image)
+        if image is not None:
+            return ImageOnlyLayout(root, dataset_id, image)
+        message = "Expected an H5AD or tissue image. Found no available elements."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT_CONTEXT, root.path)
+        raise failure
     with reading(BARCODE_CONTEXT):
         positions = (
             root.file("barcode_list.txt")

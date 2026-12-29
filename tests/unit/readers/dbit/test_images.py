@@ -11,7 +11,7 @@ import tifffile
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_image_options
 from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-DEFAULT_OPTIONS = make_raster_options()
+DEFAULT_OPTIONS = make_image_options()
 
 
 def _image(path: Path) -> ImageSource:
@@ -39,9 +39,7 @@ class TestReadImage:
         source = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
         tifffile.imwrite(path, source, metadata={"axes": "YX"})
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
@@ -57,10 +55,7 @@ class TestReadImage:
         image, _ = read_image(
             _image(path),
             "sample",
-            data_axes=None,
-            tiff_series=None,
-            tiff_level=0,
-            raster=make_raster_options((), chunks=2),
+            options=make_image_options(scale_factors=(), chunks=2),
         )
 
         assert isinstance(image, DataArray)
@@ -89,9 +84,7 @@ class TestReadImage:
         source = np.arange(30 * samples, dtype=np.uint8).reshape(5, 6, samples)
         tifffile.imwrite(path, source, photometric=photometric, planarconfig="contig", extrasamples=extrasamples)
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == expected
@@ -116,9 +109,7 @@ class TestReadImage:
         metadata = {"axes": "YXS"} if name is None else {"axes": "YXS", "Channel": {"Name": [name]}}
         tifffile.imwrite(path, source, photometric=photometric, planarconfig="contig", metadata=metadata)
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=data_axes, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=make_image_options(data_axes=data_axes))
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == expected
@@ -135,9 +126,7 @@ class TestReadImage:
             metadata={"axes": "TZCYX", "Channel": {"Name": names}},
         )
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == (
@@ -151,13 +140,11 @@ class TestReadImage:
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "QYX"})
 
         with pytest.raises(ReaderFormatError, match="Axis 'q'") as caught:
-            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
         assert any(str(path) in note for note in caught.value.__notes__)
         assert type(caught.value.__cause__) is ValueError
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=make_image_options(data_axes="CYX"))
 
         assert isinstance(image, DataArray)
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -167,7 +154,7 @@ class TestReadImage:
         tifffile.imwrite(path, np.ones((2, 5, 6), dtype=np.uint8), photometric="minisblack", metadata={"axes": "CYX"})
 
         with pytest.raises(ValueError, match="rank") as caught:
-            read_image(_image(path), "sample", data_axes="YX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", options=make_image_options(data_axes="YX"))
 
         assert type(caught.value) is ValueError
 
@@ -181,9 +168,7 @@ class TestReadImage:
             path, source, ome=True, photometric="minisblack", metadata={"axes": "ZYX", "Channel": {"Name": ["DAPI"]}}
         )
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=make_image_options(data_axes="CYX"))
 
         assert image.coords["c"].to_numpy().tolist() == [0, 1, 2]
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -193,9 +178,7 @@ class TestReadImage:
         source = np.arange(3 * 40 * 50, dtype=np.uint16).reshape(3, 40, 50)
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "CYX"}, tile=(16, 16))
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
-        )
+        image, _ = read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
         assert isinstance(image, DataArray)
         # Default tiles exceed the image, so each chunk is one whole channel.
@@ -207,9 +190,7 @@ class TestReadImage:
         source = np.arange(3 * 8 * 12, dtype=np.uint8).reshape(8, 12, 3)
         path.write_bytes(imagecodecs.png_encode(source))
 
-        image, _ = read_image(
-            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((2,), 4)
-        )
+        image, _ = read_image(_image(path), "sample", options=make_image_options(scale_factors=(2,), chunks=4))
 
         assert isinstance(image, DataTree)
         assert list(image.children) == ["scale0", "scale1"]
@@ -233,7 +214,7 @@ class TestReadImage:
         mocker.patch("spatialdata_io.readers.dbit._images.inspect_tiff", return_value=metadata)
 
         with pytest.raises(ReaderFormatError, match="1 OME channels for 2 raster channels"):
-            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
     @pytest.mark.parametrize(("series", "level"), [(1, 0), (0, 1)])
     def test_out_of_range_selection(self, tmp_path: Path, series: int, level: int) -> None:
@@ -241,9 +222,7 @@ class TestReadImage:
         tifffile.imwrite(path, np.ones((5, 6), dtype=np.uint8))
 
         with pytest.raises(IndexError, match="index") as caught:
-            read_image(
-                _image(path), "sample", data_axes=None, tiff_series=series, tiff_level=level, raster=DEFAULT_OPTIONS
-            )
+            read_image(_image(path), "sample", options=make_image_options(tiff_series=series), tiff_level=level)
 
         assert any(str(path) in note for note in caught.value.__notes__)
 
@@ -254,13 +233,11 @@ class TestReadImage:
             writer.write(np.full((3, 4), 9, dtype=np.uint16), metadata={"axes": "YX"})
 
         with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
-            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
         assert "one TIFF series or an explicit tiff_series selection" in str(caught.value)
 
         for series, expected in ((0, np.zeros((1, 5, 6), dtype=np.uint8)), (1, np.full((1, 3, 4), 9, np.uint16))):
-            image, _ = read_image(
-                _image(path), "sample", data_axes=None, tiff_series=series, tiff_level=0, raster=DEFAULT_OPTIONS
-            )
+            image, _ = read_image(_image(path), "sample", options=make_image_options(tiff_series=series))
             assert isinstance(image, DataArray)
             assert image.dtype == expected.dtype
             np.testing.assert_array_equal(image.data.compute(), expected)
@@ -273,10 +250,7 @@ class TestReadImage:
             read_image(
                 _image(path),
                 "sample",
-                data_axes=None,
-                tiff_series=None,
-                tiff_level=0,
-                raster=make_raster_options((2, 3)),
+                options=make_image_options(scale_factors=(2, 3)),
             )
 
     @pytest.mark.parametrize("suffix", [".tif", ".png", ".jpg"])
@@ -285,6 +259,6 @@ class TestReadImage:
         path.write_bytes(b"invalid image")
 
         with pytest.raises(ValueError, match=r"TIFF|PNG|JPEG") as caught:
-            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", options=DEFAULT_OPTIONS)
 
         assert any("dbit" in note and "tissue image" in note for note in caught.value.__notes__)

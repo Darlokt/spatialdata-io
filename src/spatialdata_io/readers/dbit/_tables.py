@@ -63,7 +63,8 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
         pacsv.open_csv(
             stream,
             read_options=pacsv.ReadOptions(column_names=BARCODE_TYPES.names, use_threads=False, block_size=4096),
-            parse_options=pacsv.ParseOptions(delimiter="\t", newlines_in_values=True),
+            # Keep quotes literal. Arrow can silently accept a truncated quoted sequence.
+            parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
             convert_options=pacsv.ConvertOptions(
                 column_types=BARCODE_TYPES,
                 include_columns=BARCODE_TYPES.names,
@@ -99,21 +100,17 @@ def read_spots(
     barcodes = read_barcodes(layout.barcode_positions)
     side = len(barcodes.a)
 
-    path = layout.table
-    with reading(TABLE_CONTEXT, path):
-        table = ad.read_h5ad(path)
-        obs, var = validate_table(table, side)
+    with reading(TABLE_CONTEXT, layout.table):
+        table = ad.read_h5ad(layout.table)
+        obs, var = validate_table(table)
+        with reading(BARCODE_CONTEXT, layout.barcode_positions):
+            ordinals = spot_ordinals(obs.index, barcodes)
 
         palettes = CategoricalPalettes.capture(table)
         obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
         var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
         sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
 
-        try:
-            ordinals = spot_ordinals(obs.index, barcodes)
-        except ReaderFormatError as error:
-            error.add_note(f"Matching observation IDs against {layout.barcode_positions}")
-            raise
         obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
         obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
         obs["region"] = constant_categorical(SQUARES, len(obs))

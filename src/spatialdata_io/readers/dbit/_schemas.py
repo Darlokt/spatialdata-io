@@ -30,13 +30,13 @@ if TYPE_CHECKING:
 
 
 BARCODE_TYPES = pa.schema([("position", pa.string()), ("sequence", pa.string())])
-MAX_ROWS = 100
+_MAX_SIDE = 50
+MAX_ROWS = 2 * _MAX_SIDE
 OBS_COLUMNS = ("array_A", "array_B", "spot_id", "region")
 UNS_KEYS = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 ORDINAL_DTYPE = pd.ArrowDtype(pa.uint16())
-_AXIS = re.compile(r"[AB](?:[1-9]|[1-4][0-9]|50)")
 _SEQUENCE = re.compile(r"[ACGTacgt]{8}")
-_PREFIX = re.compile(r"[ACGTacgt]{16}")
+_PREFIX = re.compile(rf"({_SEQUENCE.pattern})({_SEQUENCE.pattern})")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +47,11 @@ class Barcodes:
     a: Mapping[str, int]
 
 
+def _unquote(value: str) -> str:
+    """Remove only a matched pair of outer quotes. Neither field can contain quotes."""
+    return value[1:-1] if value.startswith('"') and value.endswith('"') else value
+
+
 def decode_barcodes(rows: pa.Table) -> Barcodes:
     """Decode two independent, complete axis vocabularies from at most 100 records.
 
@@ -54,33 +59,34 @@ def decode_barcodes(rows: pa.Table) -> Barcodes:
     axis after folding case and require both axes to cover the same range
     from one, even for an acquisition with only a few occupied squares.
     """
+    side, extra = divmod(rows.num_rows, 2)
+    if not side or extra:
+        message = f"Expected two equal nonempty axes. Found {rows.num_rows} position records."
+        raise ReaderFormatError(message)
+
+    # With exactly 2N records, consuming each admissible label once proves
+    # both axes are complete, regardless of row order or spot occupancy.
+    remaining = {f"{axis}{n}": n for axis in "AB" for n in range(1, side + 1)}
     a: dict[str, int] = {}
     b: dict[str, int] = {}
-    for label, sequence in zip(rows["position"].to_pylist(), rows["sequence"].to_pylist(), strict=True):
-        if not _AXIS.fullmatch(label) or not _SEQUENCE.fullmatch(sequence):
+    for position, bases in zip(rows["position"].to_pylist(), rows["sequence"].to_pylist(), strict=True):
+        label, sequence = _unquote(position), _unquote(bases)
+        ordinal = remaining.pop(label, None)
+        if ordinal is None:
             message = (
-                f"Expected A1-A50 or B1-B50 and eight ASCII DNA bases. "
-                f"Found position {label[:32]!r}, sequence {sequence[:32]!r}."
+                f"Expected each axis position A1-A{side} and B1-B{side} once. "
+                f"Found invalid or repeated position {position[:32]!r}."
             )
             raise ReaderFormatError(message)
-
+        if not _SEQUENCE.fullmatch(sequence):
+            message = f"Expected eight ASCII DNA bases at {label}. Found sequence {bases[:32]!r}."
+            raise ReaderFormatError(message)
         axis = a if label[0] == "A" else b
-        ordinal = int(label[1:])
         key = sequence.upper()
-        if ordinal in axis.values() or key in axis:
-            message = (
-                f"Expected unique positions and sequences within each axis. Found duplicate at {label} {sequence}."
-            )
+        if key in axis:
+            message = f"Expected unique sequences within each axis. Found duplicate {sequence} at {label}."
             raise ReaderFormatError(message)
         axis[key] = ordinal
-
-    expected = set(range(1, len(a) + 1))
-    if not a or set(a.values()) != expected or set(b.values()) != expected:
-        message = (
-            f"Expected equal nonempty, contiguous axes starting at 1. "
-            f"Found A={sorted(a.values())}, B={sorted(b.values())}."
-        )
-        raise ReaderFormatError(message)
     return Barcodes(b, a)
 
 
@@ -91,21 +97,25 @@ def spot_ordinals(names: pd.Index, barcodes: Barcodes) -> tuple[list[int], list[
     prefix. Two IDs that differ only by suffix or case would claim the
     same square, so the prefix itself must be unique.
     """
-    seen: set[str] = set()
+    capacity = len(barcodes.a) ** 2
+    if len(names) > capacity:
+        message = f"Expected at most {capacity} spots on this grid. Found {len(names)} observations."
+        raise ReaderFormatError(message)
+    seen: set[tuple[str, str]] = set()
     x: list[int] = []
     y: list[int] = []
     for name in names:
-        prefix = name[:16]
-        key = prefix.upper()
-        if not _PREFIX.fullmatch(prefix) or key in seen:
-            message = (
-                f"Expected a unique 16-base B-then-A DNA prefix per observation. "
-                f"Found invalid or repeated prefix in {name[:64]!r}."
-            )
+        prefix = _PREFIX.match(name)
+        if prefix is None:
+            message = f"Expected a 16-base B-then-A DNA prefix. Found observation {name[:64]!r}."
             raise ReaderFormatError(message)
-        seen.add(key)
+        b, a = prefix[1].upper(), prefix[2].upper()
+        if (b, a) in seen:
+            message = f"Expected a unique spot per observation. Found repeated prefix in {name[:64]!r}."
+            raise ReaderFormatError(message)
+        seen.add((b, a))
 
-        for label, bases, lookup, values in (("B", key[:8], barcodes.b, x), ("A", key[8:], barcodes.a, y)):
+        for label, bases, lookup, values in (("B", b, barcodes.b, x), ("A", a, barcodes.a, y)):
             if bases not in lookup:
                 message = (
                     f"Expected a sequence on axis {label} of the barcode map. "
@@ -116,18 +126,10 @@ def spot_ordinals(names: pd.Index, barcodes: Barcodes) -> tuple[list[int], list[
     return x, y
 
 
-def validate_table(table: ad.AnnData, side: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Check decoded axes and protect all destinations before mutating the table.
-
-    The full map limits the number of observations even if only part of
-    the grid is occupied. Return the table's own annotation frames after
-    checking identifiers and reserving space for imported coordinates.
-    """
-    if table.X is None or not table.n_vars or not 0 < table.n_obs <= side**2:
-        message = (
-            f"Expected nonempty expression X with at most {side**2} spots. "
-            f"Found shape {table.shape}, X present={table.X is not None}."
-        )
+def validate_table(table: ad.AnnData) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Check the H5AD axes and reserve annotation destinations before mutations."""
+    if table.X is None or not table.n_vars or not table.n_obs:
+        message = f"Expected nonempty expression X. Found shape {table.shape}, X present={table.X is not None}."
         raise ReaderFormatError(message)
     if not isinstance(table.obs, pd.DataFrame) or not isinstance(table.var, pd.DataFrame):
         message = "DBiT requires eager H5AD annotation frames."

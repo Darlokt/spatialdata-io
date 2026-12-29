@@ -23,9 +23,19 @@ if TYPE_CHECKING:
 
 def test_literal_fields_and_line_endings(tmp_path: Path) -> None:
     path = ArtifactFile(tmp_path / "map")
-    path.write_bytes(b'\xef\xbb\xbf"A1"\t"AAaaAAAA"\r\n\r\nB1\tAAAAAAAA')
+    path.write_bytes(b'\xef\xbb\xbf"A1"\t"AAaaAAAA"\r\n\r\nB2\tAAAAAAAA\nA2\tCCCCCCCC\nB1\tCCCCCCCC')
     barcodes = read_barcodes(path)
-    assert barcodes.a == barcodes.b == {"AAAAAAAA": 1}
+    assert barcodes.a == {"AAAAAAAA": 1, "CCCCCCCC": 2}
+    assert barcodes.b == {"CCCCCCCC": 1, "AAAAAAAA": 2}
+
+
+@pytest.mark.parametrize("field", ['"AAAAAAAA', '"AAAA"AAAA'])
+def test_partial_quotes_cannot_change_a_barcode(tmp_path: Path, field: str) -> None:
+    path = ArtifactFile(tmp_path / "map")
+    path.write_text(f"A1\tAAAAAAAA\nB1\t{field}", encoding="utf-8")
+    with pytest.raises(ReaderFormatError, match="sequence") as caught:
+        read_barcodes(path)
+    assert any(str(path) in note for note in caught.value.__notes__)
 
 
 @pytest.mark.parametrize("data", [b"", b"A1\tAAA\t1", b"B1", b"A1\t\xff", b"A1\t" + b"A" * 16384])
@@ -59,19 +69,19 @@ def test_excess_records_are_rejected_before_collection(tmp_path: Path, rows: int
         assert offsets[0] < path.stat().st_size
 
 
-def _layout(root: Path, table: ad.AnnData) -> SpotsLayout:
+def _layout(root: Path, table: ad.AnnData, ids: tuple[str, ...] = ("A" * 16,)) -> SpotsLayout:
     path = ArtifactFile(root / "sample.h5ad")
     positions = ArtifactFile(root / "map")
     positions.write_text("A1\tAAAAAAAA\nB1\tAAAAAAAA\n", encoding="utf-8")
-    table.obs.index = pd.Index(["A" * 16], name=table.obs.index.name)
+    table.obs.index = pd.Index(ids, name=table.obs.index.name)
     table.write_h5ad(path)
     return SpotsLayout(DatasetRoot.open(root, path_policy="strict"), "sample", path, positions, None)
 
 
-def test_unknown_barcode_identifies_both_sources(tmp_path: Path) -> None:
-    layout = _layout(tmp_path, ad.AnnData(np.ones((1, 1))))
-    layout.barcode_positions.write_text("A1\tAAAAAAAA\nB1\tTTTTTTTT\n")
-    with pytest.raises(ReaderFormatError, match="unknown B") as error:
+@pytest.mark.parametrize(("ids", "message"), [(("T" * 16,), "unknown B"), (("A" * 16, "C" * 16), "at most 1 spot")])
+def test_grid_mismatch_identifies_both_sources(tmp_path: Path, ids: tuple[str, ...], message: str) -> None:
+    layout = _layout(tmp_path, ad.AnnData(np.ones((len(ids), 1))), ids)
+    with pytest.raises(ReaderFormatError, match=message) as error:
         read_spots(layout, spot_inset=0, aligned_image=None)
     assert any(str(layout.barcode_positions) in note for note in error.value.__notes__)
     assert any(str(layout.table) in note for note in error.value.__notes__)
