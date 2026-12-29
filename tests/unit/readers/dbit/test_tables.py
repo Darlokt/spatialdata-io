@@ -53,13 +53,13 @@ def test_excess_records_are_rejected_before_collection(tmp_path: Path, rows: int
     path = ArtifactFile(tmp_path / "map")
     path.write_bytes(b"A1\tAAAAAAAA\n" * rows)
     offsets: list[int] = []
+    stream = path.open("rb")
+    close = stream.close
 
     def track_close() -> None:
         offsets.append(stream.tell())
         close()
 
-    stream = path.open("rb")
-    close = stream.close
     mocker.patch.object(stream, "close", side_effect=track_close)
     mocker.patch.object(Path, "open", return_value=stream)
     with pytest.raises(ReaderFormatError, match=r"at most 100"):
