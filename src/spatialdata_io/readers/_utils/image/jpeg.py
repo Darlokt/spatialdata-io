@@ -15,12 +15,13 @@ grayscale. EXIF orientation is never applied.
 
 from __future__ import annotations
 
+import struct
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, reading
-from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, read_exact
+from spatialdata_io.readers._utils.image._encoded import HEADER_BUFFER_SIZE, _EncodedHeader, encoded_result, read_exact
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -31,10 +32,11 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _SUPPORTED_SOF = frozenset({0xC0, 0xC1, 0xC2})
-_ALL_SOF = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+# DHT, JPG and DAC share the marker range with the start-of-frame markers.
+_ALL_SOF = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 _STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD8)})
 _SEGMENT_LENGTH_BYTES = 2
-_SOF_FIXED_BYTES = 6
+_SOF_HEADER = struct.Struct(">BHHB")
 _SUPPORTED_PRECISION = 8
 
 
@@ -52,33 +54,27 @@ def _next_marker(stream: BinaryIO) -> int:
     return marker[0]
 
 
-def _sof_metadata(marker: int, payload: bytes) -> _EncodedHeader:
-    """Predict the decoded array from a supported JPEG start-of-frame segment.
-
-    Accept one grayscale or three colour components at 8 bits per sample.
-    Describe the expected three-component output as interleaved RGB.
-    """
+def _read_sof(stream: BinaryIO, marker: int, size: int) -> _EncodedHeader:
+    """Read the fixed frame fields before trusting the declared component data size."""
     if marker not in _SUPPORTED_SOF:
         message = f"JPEG uses unsupported SOF marker 0xFF{marker:02X}."
         raise RasterFormatError(message)
-    if len(payload) < _SOF_FIXED_BYTES:
+    if size < _SOF_HEADER.size:
         message = "JPEG has a truncated SOF segment."
         raise RasterFormatError(message)
 
-    precision = payload[0]
-    height = int.from_bytes(payload[1:3], "big")
-    width = int.from_bytes(payload[3:5], "big")
-    components = payload[5]
-
+    header = read_exact(stream, _SOF_HEADER.size, field="JPEG SOF header")
+    precision, height, width, components = _SOF_HEADER.unpack(header)
     if precision != _SUPPORTED_PRECISION:
         message = f"JPEG has unsupported sample precision {precision}; expected {_SUPPORTED_PRECISION}."
         raise RasterFormatError(message)
     if components not in {1, 3}:
         message = f"JPEG has unsupported component count {components}; expected 1 or 3."
         raise RasterFormatError(message)
-    if len(payload) != _SOF_FIXED_BYTES + 3 * components:
+    if size != _SOF_HEADER.size + 3 * components:
         message = "JPEG has inconsistent SOF component metadata."
         raise RasterFormatError(message)
+    read_exact(stream, 3 * components, field="JPEG SOF components")
 
     if components == 1:
         return _EncodedHeader((height, width), np.dtype(np.uint8), None)
@@ -87,7 +83,7 @@ def _sof_metadata(marker: int, payload: bytes) -> _EncodedHeader:
 
 def inspect_jpeg_header(path: Path) -> _EncodedHeader:
     """Inspect JPEG frame metadata without decoding pixels or retaining ancillary data."""
-    with path.open("rb") as stream:
+    with path.open("rb", buffering=HEADER_BUFFER_SIZE) as stream:
         if read_exact(stream, 2, field="JPEG SOI") != b"\xff\xd8":
             message = "File does not contain a JPEG SOI marker."
             raise RasterFormatError(message)
@@ -105,8 +101,7 @@ def inspect_jpeg_header(path: Path) -> _EncodedHeader:
                 raise RasterFormatError(message)
             payload_size = length - _SEGMENT_LENGTH_BYTES
             if marker in _ALL_SOF:
-                payload = read_exact(stream, payload_size, field=f"JPEG 0xFF{marker:02X} segment")
-                return _sof_metadata(marker, payload)
+                return _read_sof(stream, marker, payload_size)
             stream.seek(payload_size, 1)
 
 

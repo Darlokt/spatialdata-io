@@ -31,6 +31,10 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
+# Limit read-ahead when skipping large metadata segments between small header fields.
+HEADER_BUFFER_SIZE = 4096
+
+
 @dataclass(frozen=True, slots=True)
 class _EncodedHeader:
     """Private decoder output facts established by bounded inspection."""

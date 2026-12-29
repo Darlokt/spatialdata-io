@@ -32,25 +32,25 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, reading
-from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, read_exact
+from spatialdata_io.readers._utils.image._encoded import HEADER_BUFFER_SIZE, _EncodedHeader, encoded_result, read_exact
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import BinaryIO
 
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.raster import LazyRaster, SampleColor
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_IHDR_SIZE = 13
-_MAX_PALETTE_SIZE = 768
+_CHUNK_HEADER = struct.Struct(">I4s")
+_IHDR = struct.Struct(">IIBBBBB")
 _GRAYSCALE = 0
 _RGB = 2
 _INDEXED = 3
 _GRAYSCALE_ALPHA = 4
 _RGBA = 6
 _UINT16_DEPTH = 16
-_ASCII_LETTERS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _VALID_DEPTHS = {
     _GRAYSCALE: frozenset({1, 2, 4, 8, _UINT16_DEPTH}),
     _RGB: frozenset({8, _UINT16_DEPTH}),
@@ -61,161 +61,109 @@ _VALID_DEPTHS = {
 _BASE_CHANNELS = {_GRAYSCALE: 1, _RGB: 3, _INDEXED: 3, _GRAYSCALE_ALPHA: 2, _RGBA: 4}
 
 
-def _validate_transparency(color_type: int, payload_size: int, palette_entries: int) -> None:
-    """Require the ``tRNS`` payload size to match the color type and palette length."""
-    expected = {0: 2, 2: 6}.get(color_type)
-    valid = (
-        payload_size == expected
-        if expected is not None
-        else color_type == _INDEXED and 0 < payload_size <= palette_entries
-    )
-    if not valid:
-        message = f"PNG has invalid tRNS length {payload_size} for color type {color_type}."
+def _read_ihdr(stream: BinaryIO) -> tuple[int, int, int, int]:
+    """Validate the PNG signature and image header before scanning optional chunks."""
+    if read_exact(stream, len(_PNG_SIGNATURE), field="PNG signature") != _PNG_SIGNATURE:
+        message = "File does not contain a PNG signature."
+        raise RasterFormatError(message)
+    header = read_exact(stream, _CHUNK_HEADER.size, field="PNG IHDR chunk header")
+    length, name = _CHUNK_HEADER.unpack(header)
+    if name != b"IHDR":
+        message = "PNG does not start with an IHDR chunk."
+        raise RasterFormatError(message)
+    if length != _IHDR.size:
+        message = f"PNG has an invalid IHDR chunk length {length}."
         raise RasterFormatError(message)
 
-
-def _png_output_metadata(
-    ihdr: tuple[int, int, int, int],
-    *,
-    has_palette: bool,
-    has_transparency: bool,
-) -> _EncodedHeader:
-    """Derive the decoded shape, dtype, axes and sample colours from validated ``IHDR`` fields.
-
-    ``ihdr`` holds width, height, bit depth and color type. A ``tRNS`` chunk adds an
-    alpha sample to grayscale, RGB and palette images.
-    """
-    width, height, bit_depth, color_type = ihdr
-    valid_depths = _VALID_DEPTHS.get(color_type)
-    if valid_depths is None or bit_depth not in valid_depths:
-        message = f"PNG has unsupported color type {color_type} and bit depth {bit_depth}."
-        raise RasterFormatError(message)
-    if color_type == _INDEXED and not has_palette:
-        message = "Indexed PNG has no PLTE chunk before image data."
-        raise RasterFormatError(message)
-
-    channels = _BASE_CHANNELS[color_type]
-    if has_transparency and color_type in {_GRAYSCALE, _RGB, _INDEXED}:
-        channels += 1
-    shape = (height, width) if channels == 1 else (height, width, channels)
-    color: SampleColor | None = None
-    if color_type in {_RGB, _INDEXED, _RGBA}:
-        color = "rgba" if color_type == _RGBA or has_transparency else "rgb"
-    dtype = np.dtype(np.uint16 if bit_depth == _UINT16_DEPTH else np.uint8)
-    return _EncodedHeader(shape, dtype, color)
-
-
-def _parse_ihdr(payload: bytes) -> tuple[int, int, int, int]:
-    """Unpack the ``IHDR`` payload into width, height, bit depth and color type.
-
-    The compression and filter methods must be 0 and the interlace method 0 or 1.
-    """
-    width, height, bit_depth, color_type, compression, filtering, interlace = struct.unpack(">IIBBBBB", payload)
+    payload = read_exact(stream, length, field="PNG IHDR payload")
+    width, height, bit_depth, color_type, compression, filtering, interlace = _IHDR.unpack(payload)
     if compression != 0 or filtering != 0 or interlace not in {0, 1}:
         message = "PNG uses unsupported IHDR methods."
+        raise RasterFormatError(message)
+    if bit_depth not in _VALID_DEPTHS.get(color_type, ()):
+        message = f"PNG has unsupported color type {color_type} and bit depth {bit_depth}."
         raise RasterFormatError(message)
     return width, height, bit_depth, color_type
 
 
-def _parse_optional_chunk(
-    chunk_type: bytes,
-    length: int,
-    ihdr: tuple[int, int, int, int],
-    state: tuple[int, bool],
-) -> tuple[int, bool]:
-    """Validate one chunk preceding the first ``IDAT``.
-
-    ``state`` and the return value are the palette entry count and whether ``tRNS`` was
-    seen. Unknown critical chunks and repeated ``IHDR``, ``PLTE`` or ``tRNS`` chunks are
-    rejected.
-    """
-    palette_entries, has_transparency = state
-    if any(byte not in _ASCII_LETTERS for byte in chunk_type):
-        message = f"PNG contains an invalid chunk type {chunk_type!r}."
+def _next_chunk(stream: BinaryIO) -> tuple[int, bytes]:
+    """Consume the previous CRC and read the next chunk header after IHDR."""
+    read_exact(stream, 4, field="PNG chunk CRC")
+    header = read_exact(stream, _CHUNK_HEADER.size, field="PNG chunk header")
+    length, name = _CHUNK_HEADER.unpack(header)
+    if not name.isalpha():
+        message = f"PNG contains an invalid chunk type {name!r}."
         raise RasterFormatError(message)
-    if chunk_type[2] & 0x20:
+    if name[2] & 0x20:
         message = "PNG contains a chunk with a lowercase reserved type byte."
         raise RasterFormatError(message)
-    if chunk_type == b"IHDR":
+    if name == b"IHDR":
         message = "PNG contains more than one IHDR chunk."
         raise RasterFormatError(message)
+    if name == b"IEND":
+        message = "PNG ended before its first IDAT chunk."
+        raise RasterFormatError(message)
+    return length, name
 
-    if chunk_type == b"PLTE":
-        color_type = ihdr[3]
-        maximum_palette_size = min(_MAX_PALETTE_SIZE, 3 * 2 ** ihdr[2])
-        if (
-            color_type in {_GRAYSCALE, _GRAYSCALE_ALPHA}
-            or palette_entries
-            or length == 0
-            or length % 3
-            or length > maximum_palette_size
-        ):
-            message = f"PNG has an invalid PLTE chunk length {length}."
-            raise RasterFormatError(message)
-        palette_entries = length // 3
-    elif chunk_type == b"tRNS":
-        if has_transparency:
-            message = "PNG contains more than one tRNS chunk."
-            raise RasterFormatError(message)
-        _validate_transparency(ihdr[3], length, palette_entries)
-        has_transparency = True
-    elif not chunk_type[0] & 0x20:
-        message = f"PNG contains unsupported critical chunk {chunk_type!r}."
+
+def _validate_transparency(color_type: int, length: int, palette_entries: int) -> None:
+    """Require one transparent sample value or at most one alpha byte per palette entry."""
+    if color_type == _INDEXED:
+        valid = 0 < length <= palette_entries
+    else:
+        valid = length == {_GRAYSCALE: 2, _RGB: 6}.get(color_type)
+    if not valid:
+        message = f"PNG has invalid tRNS length {length} for color type {color_type}."
         raise RasterFormatError(message)
 
-    return palette_entries, has_transparency
+
+def _has_transparency(stream: BinaryIO, color_type: int, bit_depth: int) -> bool:
+    """Validate palette and transparency declarations up to the first image data chunk."""
+    palette_entries = 0
+    transparent = False
+    while True:
+        length, name = _next_chunk(stream)
+        if name == b"IDAT":
+            if color_type == _INDEXED and not palette_entries:
+                message = "Indexed PNG has no PLTE chunk before image data."
+                raise RasterFormatError(message)
+            return transparent
+        if name == b"PLTE":
+            entries, remainder = divmod(length, 3)
+            if (
+                color_type in {_GRAYSCALE, _GRAYSCALE_ALPHA}
+                or palette_entries
+                or remainder
+                or not 1 <= entries <= min(256, 2**bit_depth)
+            ):
+                message = f"PNG has an invalid PLTE chunk length {length}."
+                raise RasterFormatError(message)
+            palette_entries = entries
+        elif name == b"tRNS":
+            if transparent:
+                message = "PNG contains more than one tRNS chunk."
+                raise RasterFormatError(message)
+            _validate_transparency(color_type, length, palette_entries)
+            transparent = True
+        elif not name[0] & 0x20:
+            message = f"PNG contains unsupported critical chunk {name!r}."
+            raise RasterFormatError(message)
+        stream.seek(length, 1)
 
 
 def inspect_png_header(path: Path) -> _EncodedHeader:
-    """Infer the decoded sample layout from the chunks before the first IDAT.
+    """Predict the expanded sample layout without decoding pixels or checking CRCs."""
+    with path.open("rb", buffering=HEADER_BUFFER_SIZE) as stream:
+        width, height, bit_depth, color_type = _read_ihdr(stream)
+        transparent = _has_transparency(stream, color_type, bit_depth)
 
-    Palette and transparency declarations can change the output channels.
-    Read their headers and skip the payloads. Pixel decoding and checksum
-    handling are left to the whole-frame decoder.
-    """
-    with path.open("rb") as stream:
-        if read_exact(stream, len(_PNG_SIGNATURE), field="PNG signature") != _PNG_SIGNATURE:
-            message = "File does not contain a PNG signature."
-            raise RasterFormatError(message)
-
-        header = read_exact(stream, 8, field="PNG IHDR chunk header")
-        length, chunk_type = struct.unpack(">I4s", header)
-        if chunk_type != b"IHDR":
-            message = "PNG does not start with an IHDR chunk."
-            raise RasterFormatError(message)
-        if length != _IHDR_SIZE:
-            message = f"PNG has an invalid IHDR chunk length {length}."
-            raise RasterFormatError(message)
-
-        payload = read_exact(stream, _IHDR_SIZE, field="PNG IHDR payload")
-        read_exact(stream, 4, field="PNG chunk CRC")
-        ihdr = _parse_ihdr(payload)
-
-        palette_entries = 0
-        has_transparency = False
-        while True:
-            header = read_exact(stream, 8, field="PNG chunk header")
-            length, chunk_type = struct.unpack(">I4s", header)
-            if chunk_type == b"IDAT":
-                break
-            if chunk_type == b"IEND":
-                message = "PNG ended before its first IDAT chunk."
-                raise RasterFormatError(message)
-
-            palette_entries, has_transparency = _parse_optional_chunk(
-                chunk_type,
-                length,
-                ihdr,
-                (palette_entries, has_transparency),
-            )
-            stream.seek(length, 1)
-            read_exact(stream, 4, field="PNG chunk CRC")
-
-    return _png_output_metadata(
-        ihdr,
-        has_palette=palette_entries > 0,
-        has_transparency=has_transparency,
-    )
+    channels = _BASE_CHANNELS[color_type] + transparent
+    shape = (height, width) if channels == 1 else (height, width, channels)
+    color: SampleColor | None = None
+    if color_type in {_RGB, _INDEXED, _RGBA}:
+        color = "rgba" if color_type == _RGBA or transparent else "rgb"
+    dtype = np.dtype(np.uint16 if bit_depth == _UINT16_DEPTH else np.uint8)
+    return _EncodedHeader(shape, dtype, color)
 
 
 def read_png(path: ArtifactFile, /, *, identity: SourceIdentity) -> LazyRaster:

@@ -104,6 +104,9 @@ class TestInspectPngHeader:
             (4, 2, b"", "unsupported color type"),
             (8, 3, b"", "no PLTE"),
             (8, 2, _png_chunk(b"PLTE", b""), "invalid PLTE"),
+            (8, 3, _png_chunk(b"PLTE", bytes(3)) * 2, "invalid PLTE"),
+            (8, 3, _png_chunk(b"tRNS", bytes(1)) + _png_chunk(b"PLTE", bytes(3)), "tRNS"),
+            (8, 6, _png_chunk(b"tRNS", bytes(6)), "tRNS"),
             (8, 0, _png_chunk(b"PLTE", b"\x00\x00\x00"), "invalid PLTE"),
             (1, 3, _png_chunk(b"PLTE", b"\x00" * 9), "invalid PLTE"),
             (8, 2, _png_chunk(b"IHDR", b"x" * 13), "more than one IHDR"),
@@ -179,7 +182,8 @@ class TestInspectPngHeader:
 
     def test_skips_ancillary_payloads(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "metadata.png"
-        _write_png_header(path, before_idat=_png_chunk(b"tEXt", b"x" * 4096))
+        extra = _png_chunk(b"PLTE", bytes(6)) + _png_chunk(b"tEXt", b"x" * 65536) + _png_chunk(b"tRNS", bytes(1))
+        _write_png_header(path, color_type=3, before_idat=extra)
         reads = mocker.spy(_png, "read_exact")
-        assert inspect_png_header(path).shape == (3, 5, 3)
+        assert inspect_png_header(path).shape == (3, 5, 4)
         assert max(call.args[1] for call in reads.call_args_list) <= 13

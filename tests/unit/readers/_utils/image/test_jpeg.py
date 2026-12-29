@@ -74,6 +74,7 @@ class TestInspectJpegHeader:
             (_jpeg_sof(precision=12), "precision"),
             (_jpeg_sof(components=4), "component count"),
             (_jpeg_sof(marker=0xC3), "unsupported SOF"),
+            (_jpeg_sof()[:-1], "Truncated"),
             (
                 b"\xff\xd8" + _jpeg_segment(0xC0, b"\x08\x00\x03\x00\x05\x03\x01\x11\x00"),
                 "inconsistent SOF",
@@ -103,6 +104,19 @@ class TestInspectJpegHeader:
         path.write_bytes(b"\xff\xd8" + _jpeg_segment(0xE1, b"x" * 4096) + _jpeg_sof()[2:])
         reads = mocker.spy(_jpeg, "read_exact")
         assert inspect_jpeg_header(path).shape == (3, 5, 3)
+        assert max(call.args[1] for call in reads.call_args_list) <= 15
+
+    def test_rejects_oversized_frame_without_reading_declared_payload(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        path = tmp_path / "oversized.jpg"
+        frame = _jpeg_sof()
+        path.write_bytes(frame[:4] + b"\xff\xff" + frame[6:].ljust(65533, b"\x00"))
+        reads = mocker.spy(_jpeg, "read_exact")
+
+        with pytest.raises(RasterFormatError, match="inconsistent SOF"):
+            inspect_jpeg_header(path)
+
         assert max(call.args[1] for call in reads.call_args_list) <= 15
 
     def test_rejects_truncated_marker_fill(self, tmp_path: Path) -> None:
