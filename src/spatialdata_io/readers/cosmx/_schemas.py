@@ -43,7 +43,6 @@ https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-fi
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -60,18 +59,14 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
 
-COUNTS = "count matrix"
-METADATA = "cell metadata"
-POSITIONS = "FOV positions"
-TRANSCRIPTS = "transcripts"
-LABELS = "cell labels"
 FOV = "fov"
 CELL_ID = "cell_ID"
 CELL = "cell"
 REGION_KEY = "region"
 FRAME_KEY = "spatial_pixel_frame"
 CENTERS = ("CenterX_local_px", "CenterY_local_px", "CenterX_global_px", "CenterY_global_px")
-_READER_OBS_COLUMNS = (FOV, CELL_ID, REGION_KEY, FRAME_KEY)
+_KEYS = (FOV, CELL_ID)
+_ADDED_COLUMNS = (REGION_KEY, FRAME_KEY)
 _TRANSCRIPT_REQUIRED = pa.schema(
     [
         ("x_global_px", pa.float64()),
@@ -86,10 +81,9 @@ _TRANSCRIPT_REQUIRED = pa.schema(
 _TRANSCRIPT_OPTIONAL = pa.schema([("z", pa.int64()), ("CellComp", pa.string()), (CELL, pa.string())])
 
 _MORPHOLOGY = {"Area", "Area.um2", "AspectRatio", "Width", "Height"}
-_INTENSITY = re.compile(r"(?:Mean|Max)\..+")
 _SLIDE = "slide_ID"
 _SEGMENTATION = "cellSegmentationSetId"
-_ANNOTATIONS = {
+_TEXT_ANNOTATIONS = {
     CELL,
     "cell_id",
     _SLIDE,
@@ -98,7 +92,6 @@ _ANNOTATIONS = {
     "Run_Tissue_name",
     "Panel",
     *CENTERS,
-    *_MORPHOLOGY,
 }
 _FOV_POSITION_PIXELS = (("x_px", "y_px"), ("x_global_px", "y_global_px"))
 _FOV_POSITION_STAGE = (("X_mm", "Y_mm"), ("x_global_mm", "y_global_mm"))
@@ -123,8 +116,11 @@ def validate_label_ids(cell_ids: pd.Index, dtype: np.dtype[np.generic]) -> None:
 
 def _validate_columns(columns: Sequence[str]) -> None:
     """Reject empty or NUL-containing names; ``csv_header`` already rejects repeated names."""
-    if not columns or any(not name or "\x00" in name for name in columns):
-        message = f"Expected nonempty field names. Found header {list(columns)!r}."
+    invalid = [i for i, name in enumerate(columns, start=1) if not name or "\x00" in name]
+    if not columns or invalid:
+        message = (
+            f"Expected nonempty field names without NUL. Found {len(columns)} fields, invalid positions {invalid[:5]}."
+        )
         raise ReaderFormatError(message)
 
 
@@ -137,12 +133,18 @@ def _require(columns: Sequence[str], required: Sequence[str]) -> None:
         raise ReaderFormatError(message)
 
 
+def _measurement(name: str) -> bool:
+    """Recognize the same quantitative annotations in metadata and matrix headers."""
+    statistic, _, channel = name.partition(".")
+    return name in _MORPHOLOGY or (statistic in {"Mean", "Max"} and bool(channel))
+
+
 def count_features(columns: Sequence[str]) -> tuple[str, ...]:
     """Reject known annotation fields and preserve all remaining non-ID columns as targets."""
-    _require(columns, (FOV, CELL_ID))
-    features = tuple(name for name in columns if name not in {FOV, CELL_ID})
+    _require(columns, _KEYS)
+    features = tuple(name for name in columns if name not in _KEYS)
     for name in features:
-        if name in _ANNOTATIONS or _INTENSITY.fullmatch(name):
+        if name in _TEXT_ANNOTATIONS or _measurement(name):
             message = f"Expected only fov, cell_ID and target columns. Found annotation {name!r}."
             raise ReaderFormatError(message)
     if not features:
@@ -153,28 +155,29 @@ def count_features(columns: Sequence[str]) -> tuple[str, ...]:
 
 def count_types(features: Sequence[str]) -> pa.Schema:
     """Declare exact unsigned keys and every count feature in source order."""
-    return pa.schema([(FOV, pa.uint64()), (CELL_ID, pa.uint64()), *((name, pa.uint64()) for name in features)])
+    return pa.schema([(name, pa.uint64()) for name in (*_KEYS, *features)])
 
 
 def metadata_types(columns: Sequence[str], *, table: bool = True, points: bool = False) -> pa.Schema:
     """Keep printed centres and text annotations literal while typing IDs and measurements."""
-    _require(columns, (FOV, CELL_ID, *CENTERS))
+    required = (*_KEYS, *CENTERS)
+    _require(columns, required)
     if not table:
-        common = {FOV, CELL_ID, *CENTERS, _SLIDE, _SEGMENTATION}
+        common = {*required, _SLIDE, _SEGMENTATION}
         if points:
             common.add(CELL)
         columns = [name for name in columns if name in common]
 
-    for name in (REGION_KEY, FRAME_KEY):
+    for name in _ADDED_COLUMNS:
         if name in columns:
             message = f"Expected no column the reader adds to obs. Found a source {name!r} column."
             raise ReaderFormatError(message)
 
     fields: list[pa.Field] = []
     for name in columns:
-        if name in {FOV, CELL_ID}:
+        if name in _KEYS:
             dtype = pa.uint64()
-        elif name in _MORPHOLOGY or _INTENSITY.fullmatch(name):
+        elif _measurement(name):
             dtype = pa.float64()
         else:
             # Placement uses the precision of the printed coordinates.
@@ -192,6 +195,18 @@ def cell_keys(fovs: pd.Index, identifiers: pd.Index) -> pd.MultiIndex:
     return keys
 
 
+def _validate_acquisition(obs: pd.DataFrame) -> None:
+    """Check declared slide IDs across all cells and segmentation IDs within each field."""
+    if _SLIDE in obs and len(obs.loc[obs[_SLIDE].ne(""), _SLIDE].unique()) > 1:
+        message = "Expected one slide per acquisition. Found conflicting slide_ID values."
+        raise ReaderFormatError(message)
+    if _SEGMENTATION in obs:
+        declared = obs.loc[obs[_SEGMENTATION].ne(""), [FOV, _SEGMENTATION]]
+        if declared.groupby(FOV, sort=False)[_SEGMENTATION].nunique().gt(1).any():
+            message = "Expected one segmentation per FOV. Found conflicting cellSegmentationSetId values."
+            raise ReaderFormatError(message)
+
+
 def normalize_cell_metadata(records: pa.Table) -> tuple[pd.DataFrame, pd.MultiIndex]:
     """Validate cell identities and return typed observation annotations and their exact keys.
 
@@ -200,7 +215,7 @@ def normalize_cell_metadata(records: pa.Table) -> tuple[pd.DataFrame, pd.MultiIn
     ``cell_id`` annotation may be discarded only when it exactly matches
     ``cell`` across the complete population.
     """
-    for name in (FOV, CELL_ID):
+    for name in _KEYS:
         require_positive(records[name], name)
 
     numeric = [field.name for field in records.schema if pa.types.is_floating(field.type)]
@@ -217,25 +232,19 @@ def normalize_cell_metadata(records: pa.Table) -> tuple[pd.DataFrame, pd.MultiIn
     for name in text:
         require_text(records[name], name)
 
-    obs = records.select([FOV, CELL_ID, *numeric, *text]).to_pandas(types_mapper=pd.ArrowDtype)
+    obs = records.select([*_KEYS, *numeric, *text]).to_pandas(types_mapper=pd.ArrowDtype)
     keys = cell_keys(pd.Index(obs[FOV].array), pd.Index(obs[CELL_ID].array))
 
-    if _SLIDE in obs and len(obs.loc[obs[_SLIDE].ne(""), _SLIDE].unique()) > 1:
-        message = "Expected one slide per acquisition. Found conflicting slide_ID values."
-        raise ReaderFormatError(message)
-    if _SEGMENTATION in obs:
-        declared = obs.loc[obs[_SEGMENTATION].ne("")]
-        if declared.groupby(FOV, sort=False)[_SEGMENTATION].nunique().gt(1).any():
-            message = "Expected one segmentation per FOV. Found conflicting cellSegmentationSetId values."
+    _validate_acquisition(obs)
+    reserved = [*_KEYS, *_ADDED_COLUMNS]
+    if CELL in obs:
+        if obs[CELL].eq("").any() or not obs[CELL].is_unique:
+            message = "Expected unique nonempty 'cell' values. Found missing or repeated vendor cell IDs."
             raise ReaderFormatError(message)
-    if CELL in obs and (obs[CELL].eq("").any() or not obs[CELL].is_unique):
-        message = "Expected unique nonempty 'cell' values. Found missing or repeated vendor cell IDs."
-        raise ReaderFormatError(message)
-
-    # AtoMx can repeat the exact vendor ID. Independent spellings remain annotations.
-    if "cell_id" in obs and CELL in obs and obs["cell_id"].equals(obs[CELL]):
-        obs = obs.drop(columns="cell_id")
-    reserved = (*_READER_OBS_COLUMNS, CELL) if CELL in obs else _READER_OBS_COLUMNS
+        # AtoMx can repeat the exact vendor ID. Independent spellings remain annotations.
+        if "cell_id" in obs and obs["cell_id"].equals(obs[CELL]):
+            obs = obs.drop(columns="cell_id")
+        reserved.append(CELL)
     obs.columns = sanitize_column_names(
         list(obs.columns), source="cosmx: the cell metadata CSV header", reserved=reserved
     )
@@ -252,30 +261,30 @@ def fov_position_types(columns: Sequence[str]) -> pa.Schema | None:
     _validate_columns(columns)
     identifiers = [name for name in (FOV, "FOV") if name in columns]
     if len(identifiers) != 1:
-        message = f"Expected exactly one 'fov' or 'FOV' field. Found columns {list(columns)!r}."
+        message = f"Expected exactly one 'fov' or 'FOV' field. Found columns {list(columns[:10])!r}."
         raise ReaderFormatError(message)
 
     names = set(columns)
-    pixels = [pair for pair in _FOV_POSITION_PIXELS if names.intersection(pair)]
-    stage = [pair for pair in _FOV_POSITION_STAGE if names.intersection(pair)]
-    for pair in (*pixels, *stage):
-        if not names.issuperset(pair):
-            message = f"Expected both x and y fields. Found incomplete position pair {pair!r}."
-            raise ReaderFormatError(message)
 
-    if len(pixels) > 1:
-        message = "Expected one x/y pixel pair. Found two pixel-position conventions."
-        raise ReaderFormatError(message)
-    if len(stage) > 1:
-        message = "Expected one x/y millimetre pair. Found two stage-position conventions."
-        raise ReaderFormatError(message)
+    def coordinate_pair(pairs: tuple[tuple[str, str], ...], unit: str) -> tuple[str, str] | None:
+        matches = [pair for pair in pairs if not names.isdisjoint(pair)]
+        if len(matches) > 1:
+            message = f"Expected one x/y {unit} pair. Found competing pairs {matches!r}."
+            raise ReaderFormatError(message)
+        if matches and not names.issuperset(matches[0]):
+            message = f"Expected both x and y fields. Found incomplete position pair {matches[0]!r}."
+            raise ReaderFormatError(message)
+        return matches[0] if matches else None
+
+    pixels = coordinate_pair(_FOV_POSITION_PIXELS, "pixel")
+    stage = coordinate_pair(_FOV_POSITION_STAGE, "millimetre")
     if not pixels and not stage:
         message = (
             f"Expected a complete pixel or millimetre x/y position pair. "
-            f"Found columns {list(columns)!r} without recognized coordinates."
+            f"Found columns {list(columns[:10])!r} without recognized coordinates."
         )
         raise ReaderFormatError(message)
-    return pa.schema([(identifiers[0], pa.uint64()), *((name, pa.string()) for name in pixels[0])]) if pixels else None
+    return pa.schema([(identifiers[0], pa.uint64()), *((name, pa.string()) for name in pixels)]) if pixels else None
 
 
 def transcript_types(columns: Sequence[str]) -> pa.Schema:

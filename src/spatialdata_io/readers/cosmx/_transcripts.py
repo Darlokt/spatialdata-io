@@ -50,14 +50,13 @@ from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
+from spatialdata_io.readers.cosmx._layout import COUNTS, TRANSCRIPTS
 from spatialdata_io.readers.cosmx._schemas import (
     CELL,
     CELL_ID,
-    COUNTS,
     FOV,
-    TRANSCRIPTS,
     validate_events,
 )
 from spatialdata_io.readers.cosmx._transforms import fov_frame, global_frame
@@ -69,13 +68,11 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.cosmx._layout import ProjectedCsv
-    from spatialdata_io.readers.cosmx._tables import CellMetadata
+    from spatialdata_io.readers.cosmx._layout import CountFile, ProjectedCsv
     from spatialdata_io.readers.cosmx._transforms import Placement
 
 _GZIP_RANGE_BYTES = 8 * 1024 * 1024
 _READ_BYTES = 1024 * 1024
-_CONTEXT = SourceIdentity("cosmx", TRANSCRIPTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,12 +84,6 @@ class Assignments:
     features: pd.Index
 
 
-def assignment_index(metadata: CellMetadata, features: tuple[str, ...]) -> Assignments:
-    """Detach immutable graph inputs from future changes to the caller's table."""
-    vendor = pd.Index(metadata.obs[CELL].array.copy()) if CELL in metadata.obs else None
-    return Assignments(metadata.keys, vendor, pd.Index(features))
-
-
 def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> pd.DataFrame:
     """Check each positive assignment against its FOV, cell ID and any shared vendor ID.
 
@@ -101,7 +92,7 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
     for unassigned events. Global pixels become XY coordinates and local
     pixels remain annotations.
     """
-    with reading(_CONTEXT, path):
+    with reading(TRANSCRIPTS, path):
         validate_events(frame)
         assigned = frame[CELL_ID].ne(0)
         pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
@@ -142,8 +133,6 @@ def _decode_member(handle: BinaryIO, offset: int, payload: bytearray, pending: b
     ahead by the length of ``pending``. Return the next exact offset and
     unused compressed bytes. Reject empty members and missing final newlines.
     """
-    # Reuse bounded compressed read-ahead across members within the same owned task.
-    handle.seek(offset + len(pending))
     decoder = zlib.decompressobj(31)
     member_start = len(payload)
 
@@ -180,14 +169,15 @@ def _gzip_range(
     payload = bytearray()
     pending = b""
     path = projection.path
-    with reading(_CONTEXT, path), path.open("rb") as handle:
+    with reading(TRANSCRIPTS, path), path.open("rb") as handle:
+        handle.seek(offset)
         while offset < stop:
             offset, pending = _decode_member(handle, offset, payload, pending)
 
     if cursor[0] == 0:
         del payload[: payload.find(b"\n") + 1]
 
-    with reading(_CONTEXT, path):
+    with reading(TRANSCRIPTS, path):
         block = parse_csv_records(payload, header=projection.names, schema=projection.types)
     next_row = first_row + len(block)
     block.index = pd.RangeIndex(first_row, next_row)
@@ -198,12 +188,9 @@ def _frame(projection: ProjectedCsv, meta: pd.DataFrame) -> dd.DataFrame:
     """Return one partition per plain-CSV block or compressed member range."""
     path = projection.path
     if not projection.compressed:
-        return read_csv_blocks(path, header=projection.names, schema=projection.types, identity=_CONTEXT)
-    try:
+        return read_csv_blocks(path, header=projection.names, schema=projection.types, identity=TRANSCRIPTS)
+    with reading(TRANSCRIPTS, path):
         size = path.stat().st_size
-    except OSError as error:
-        add_source_note(error, _CONTEXT, path)
-        raise
     cursor: tuple[int, int] | Delayed = (0, 0)
     partitions: list[Delayed] = []
     for start in range(0, size, _GZIP_RANGE_BYTES):
@@ -213,11 +200,12 @@ def _frame(projection: ProjectedCsv, meta: pd.DataFrame) -> dd.DataFrame:
     return dd.from_delayed(partitions, meta=meta)
 
 
-def read_transcripts(
+def read_transcripts(  # noqa: PLR0913 - Separate matrix axes, cell identities and registration.
     source: ProjectedCsv,
     *,
-    owners: Assignments,
-    count_path: ArtifactFile,
+    counts: CountFile,
+    keys: pd.MultiIndex,
+    vendor_ids: pd.Index | None = None,
     placements: Mapping[int, Placement],
     pixel_size_um: float | None = None,
 ) -> dd.DataFrame:
@@ -227,6 +215,7 @@ def read_transcripts(
     partition is computed.
     """
     path = source.path
+    owners = Assignments(keys, vendor_ids, pd.Index(counts.features))
     raw = source.types.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = _events(raw.copy(), owners=owners, path=path)
     frame = _frame(source, raw).map_partitions(_events, owners=owners, path=path, meta=meta)
@@ -237,10 +226,5 @@ def read_transcripts(
         )
     }
     transformations.update({fov_frame(fov): placement.global_to_local() for fov, placement in placements.items()})
-    with reading(SourceIdentity("cosmx", COUNTS), count_path):
-        return parse_transcript_points(
-            frame,
-            axes="xy",
-            feature_key="target",
-            transformations=transformations,
-        )
+    with reading(COUNTS, counts.path):
+        return parse_transcript_points(frame, axes="xy", feature_key="target", transformations=transformations)

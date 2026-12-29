@@ -9,12 +9,11 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _counts
 from spatialdata_io.readers.cosmx._counts import Counts, read_counts
-from spatialdata_io.readers.cosmx._layout import CsvFile
+from spatialdata_io.readers.cosmx._layout import CountFile, CsvFile
 from spatialdata_io.readers.cosmx._schemas import count_features
 
 if TYPE_CHECKING:
@@ -31,9 +30,9 @@ def _write(tmp_path: Path, name: str, text: str, *, compressed: bool = False) ->
     return CsvFile(ArtifactFile(path), compressed=compressed)
 
 
-def _matrix(source: CsvFile) -> Counts:
-    header = csv_header(source.path, compressed=source.compressed)
-    return read_counts(source, count_features(header), expression=True)
+def _matrix(source: CsvFile, *, expression: bool = True) -> Counts:
+    matrix = CountFile(source.path, source.compressed, count_features(source.header()))
+    return read_counts(matrix, expression=expression)
 
 
 class TestReadCounts:
@@ -46,7 +45,6 @@ class TestReadCounts:
         mocker.patch("spatialdata_io.readers.cosmx._counts._BATCH_BYTES", 128)
         counts = _matrix(_write(tmp_path, "c.csv", _COUNTS, compressed=compressed))
         assert counts.expression is not None
-        assert counts.features == ("B", "HLA-A", "NegPrb1")
         assert isinstance(counts.expression, sparse.csr_array)
         assert counts.expression.dtype == np.float32
         np.testing.assert_array_equal(counts.expression.toarray(), [[0, 3, 0], [4, 0, 1], [0, 0, 2]])
@@ -173,13 +171,13 @@ class TestReadCounts:
 
     def test_owner_projection_checks_width_and_keys_only(self, tmp_path: Path) -> None:
         path = _write(tmp_path, "c.csv", "A,cell_ID,fov\nbad,0,1\nx,3,2\n")
-        projected = read_counts(path, ("A",), expression=False)
+        projected = _matrix(path, expression=False)
         assert projected.expression is None
         assert projected.keys.tolist() == [(2, 3)]
         for row in ("x,3,2\n", "x,1\n", "x,1,0\n"):
             path = _write(tmp_path, "c.csv", "A,cell_ID,fov\nx,3,2\n" + row)
             with pytest.raises(ReaderFormatError):
-                read_counts(path, ("A",), expression=False)
+                _matrix(path, expression=False)
 
     def test_duplicate_keys_across_background_batches(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.object(_counts, "_BATCH_BYTES", 64)

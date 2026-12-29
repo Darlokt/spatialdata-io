@@ -23,21 +23,19 @@ from typing import TYPE_CHECKING
 import anndata as ad
 import numpy as np
 import pandas as pd
-import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import PositionDescriptions, set_position_metadata
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers.cosmx._layout import METADATA
 from spatialdata_io.readers.cosmx._schemas import (
     CELL,
     CELL_ID,
     CENTERS,
     FOV,
     FRAME_KEY,
-    METADATA,
     REGION_KEY,
     normalize_cell_metadata,
     placement_values,
@@ -80,22 +78,15 @@ class CellMetadata:
     global_: npt.NDArray[np.float64]
     samples: tuple[AxisSamples, AxisSamples]
 
+    def vendor_ids(self) -> pd.Index | None:
+        """Detach transcript identifiers from subsequent table mutations."""
+        return pd.Index(self.obs[CELL].array.copy()) if CELL in self.obs else None
+
 
 def read_metadata(source: ProjectedCsv) -> CellMetadata:
     """Read typed annotations and exact keys, retaining printed coordinate uncertainty."""
-    path = source.path
-    context = SourceIdentity("cosmx", METADATA)
-    types = source.types
-    with reading(context, path), open_csv_stream(path, compressed=source.compressed) as stream:
-        records = pacsv.read_csv(
-            stream,
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            convert_options=pacsv.ConvertOptions(
-                column_types=types, include_columns=types.names, null_values=["", "NA"], strings_can_be_null=False
-            ),
-        )
-
-    with reading(context, path):
+    with reading(METADATA, source.path):
+        records = source.read_coordinates(null_values=["", "NA"])
         obs, keys = normalize_cell_metadata(records)
 
         if not len(keys):
@@ -113,7 +104,7 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
 
         samples = (axis_samples(0, CENTERS[0], CENTERS[2]), axis_samples(1, CENTERS[1], CENTERS[3]))
         codes, groups = group_fov_rows(pd.Index(obs[FOV].array))
-        return CellMetadata(path, obs, codes, keys, groups, local, global_, samples)
+        return CellMetadata(source.path, obs, codes, keys, groups, local, global_, samples)
 
 
 def _positions(
@@ -161,10 +152,8 @@ def align_counts(counts: Counts, metadata: CellMetadata) -> sparse.csr_array | N
     order = counts.keys.get_indexer(metadata.keys)
     if len(counts.keys) != len(order) or (order < 0).any():
         missing = metadata.keys[order < 0][:3].tolist()
-        seen = np.zeros(len(counts.keys), dtype=bool)
-        seen[order[order >= 0]] = True
-        extra = counts.keys[np.logical_not(seen)][:3].tolist()
-        with reading(SourceIdentity("cosmx", METADATA), metadata.path):
+        extra = counts.keys.difference(metadata.keys, sort=False)[:3].tolist()
+        with reading(METADATA, metadata.path):
             message = (
                 f"Expected identical positive count and metadata populations. "
                 f"Found count matrix {counts.path} missing {missing}, unexpected {extra}."

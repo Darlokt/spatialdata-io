@@ -125,6 +125,17 @@ class TestSolvePlacements:
         placements = _solve([1, 1], (_samples([2, 6], [102, 106]), _samples([5, 2], [995, 998])))
         assert placements == {1: Placement(1, -1, 100.0, 1000.0)}
 
+    def test_different_fields_can_determine_each_axis(self) -> None:
+        placements = _solve(
+            [2, 2, 10, 10],
+            (
+                _samples([2, 2, 2, 6], [102, 102, 302, 306]),
+                _samples([5, 2, 3, 3], [495, 498, 697, 697]),
+            ),
+            positions={10: FovPosition(300, 0, 0.5, 0.5), 99: FovPosition(0, 0, 0.5, 0.5)},
+        )
+        assert placements == {2: Placement(1, -1, 100, 500), 10: Placement(1, -1, 300, 700)}
+
     def test_integer_rounded_local_values_narrow_the_offset(self) -> None:
         # True offset 100.3: locals are rounded integers (±0.5), globals are exact to 1e-7.
         local = [1, 2, 3]

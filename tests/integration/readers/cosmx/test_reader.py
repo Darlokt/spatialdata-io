@@ -305,6 +305,8 @@ class TestCosmx:
             table = result.tables["table"]
             points = result.points["transcripts"]
             events = points.compute()
+            frames = get_transformation(points, get_all=True)
+            assert isinstance(frames, dict)
             for fov, (x, y) in POSITIONS.items():
                 local = f"fov_{fov}_pixels"
                 labels = _labels(result, fov)
@@ -326,8 +328,8 @@ class TestCosmx:
                 selected = events[events["fov"] == fov]
                 xy = selected[["x", "y"]].to_numpy()
                 local_xy_px = selected[["x_local", "y_local"]].to_numpy(dtype=np.float64)
-                check_mapping(get_transformation(points, local), xy, local_xy_px)
-                check_mapping(get_transformation(points, frame), xy, (local_xy_px + np.array([x, y])) * scale)
+                check_mapping(frames[local], xy, local_xy_px)
+                check_mapping(frames[frame], xy, (local_xy_px + np.array([x, y])) * scale)
 
     def test_rasters_in_a_reversed_axis_export_fail(self, tmp_path: Path) -> None:
         fixture = write_cosmx_dataset(tmp_path, profile="atomx")

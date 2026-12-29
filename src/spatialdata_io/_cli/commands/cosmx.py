@@ -17,12 +17,11 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
     from spatialdata_io.readers.cosmx._layout import Element
 
-    class _CosmxOptions(RasterWriteOptions):
+    class _CosmxOptions(TypedDict, closed=True):
         """Describe the values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -58,17 +57,15 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def cosmx_command(input_path: Path, output_path: Path, **options: Unpack[_CosmxOptions]) -> None:
+def cosmx_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    **options: Unpack[_CosmxOptions],
+) -> None:
     """Read a CosMx export, then write the SpatialData store."""
     from spatialdata_io.readers.cosmx import cosmx  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = cosmx(
-        input_path,
-        elements=options["elements"],
-        file_prefix=options["file_prefix"],
-        pixel_size_um=options["pixel_size_um"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result = cosmx(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor)

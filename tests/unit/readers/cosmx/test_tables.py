@@ -14,7 +14,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx._counts import Counts, read_counts
-from spatialdata_io.readers.cosmx._layout import CsvFile, ProjectedCsv, inspect_metadata
+from spatialdata_io.readers.cosmx._layout import CountFile, CsvFile, ProjectedCsv, inspect_metadata
 from spatialdata_io.readers.cosmx._tables import (
     align_counts,
     build_table,
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+_FEATURES = ("B", "HLA-A", "NegPrb1")
 _COUNTS = '"fov","cell_ID","B","HLA-A","NegPrb1"\n2,1,0,3,0\n1,0,9,9,9\n1,2,4,0,1\n1,1,0,0,2\n'
 _METADATA = (
     "fov,cell_ID,CenterX_local_px,CenterY_local_px,CenterX_global_px,CenterY_global_px,Area,Mean.DAPI,note\n"
@@ -41,7 +42,7 @@ def _cells(tmp_path: Path, text: str, *, compressed: bool = False) -> ProjectedC
 def _matrix(tmp_path: Path, text: str) -> Counts:
     path = ArtifactFile(tmp_path / "c.csv")
     path.write_text(text)
-    return read_counts(CsvFile(path, compressed=False), ("B", "HLA-A", "NegPrb1"), expression=True)
+    return read_counts(CountFile(path, compressed=False, features=_FEATURES), expression=True)
 
 
 class TestReadMetadata:
@@ -141,7 +142,7 @@ class TestBuildTable:
         metadata = read_metadata(metadata_path)
         expression = align_counts(counts, metadata)
         assert expression is not None
-        table = build_table(expression, metadata, counts.features, regions=("first", "second"))
+        table = build_table(expression, metadata, _FEATURES, regions=("first", "second"))
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.toarray(), [[0, 0, 2], [4, 0, 1], [0, 3, 0]])
         assert table.obs_names.tolist() == ["0", "1", "2"]
@@ -172,7 +173,7 @@ class TestBuildTable:
         metadata = read_metadata(metadata_path)
         expression = align_counts(counts, metadata)
         assert expression is not None
-        table = build_table(expression, metadata, counts.features, regions=(), pixel_size_um=0.5)
+        table = build_table(expression, metadata, _FEATURES, regions=(), pixel_size_um=0.5)
         assert isinstance(table.X, sparse.csr_array)
         assert counts.expression is not None
         assert np.shares_memory(table.X.data, counts.expression.data)
@@ -205,7 +206,7 @@ class TestBuildTable:
         counts = _matrix(tmp_path, _COUNTS)
         expression = align_counts(counts, metadata)
         assert expression is not None
-        table = build_table(expression, metadata, counts.features, regions=(), pixel_size_um=5e-324)
+        table = build_table(expression, metadata, _FEATURES, regions=(), pixel_size_um=5e-324)
         physical = table.obsm["spatial"]
         assert isinstance(physical, np.ndarray)
         np.testing.assert_array_equal(physical, [[0, -0.0], [5e-324, -5e-324], [1e-323, -1e-323]])

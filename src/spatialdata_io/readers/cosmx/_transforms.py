@@ -39,13 +39,11 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
-import pyarrow.csv as pacsv
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers.cosmx._layout import POSITIONS
 from spatialdata_io.readers.cosmx._schemas import (
-    POSITIONS,
     placement_values,
     require_positive,
 )
@@ -58,6 +56,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.cosmx._layout import CosmxLayout, ProjectedCsv
 
 type Sign = Literal[1, -1]
+type Interval = tuple[float, float]
 
 GLOBAL = "global"
 GLOBAL_PIXELS = "global_pixels"
@@ -135,7 +134,7 @@ def group_fov_rows(fovs: pd.Index) -> tuple[npt.NDArray[np.intp], dict[int, npt.
     return codes, {int(fov): group for fov, group in zip(ordered_fovs, np.split(rows, boundaries), strict=True)}
 
 
-def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp]) -> dict[Sign, tuple[float, float]]:
+def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp]) -> dict[Sign, Interval]:
     """Return the offset interval consistent with every selected cell, for each sign.
 
     Each centre pair contributes its printed uncertainty in both frames.
@@ -155,7 +154,7 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp]) -> dict[Sign, t
         message = "Expected finite offset intervals. Found nonfinite printed-coordinate tolerance."
         raise ReaderFormatError(message)
 
-    feasible: dict[Sign, tuple[float, float]] = {}
+    feasible: dict[Sign, Interval] = {}
     for sign in (1, -1):
         with np.errstate(over="ignore", invalid="ignore"):
             offsets = global_ - sign * local
@@ -170,16 +169,31 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp]) -> dict[Sign, t
     return feasible
 
 
-def _dataset_sign(candidates: dict[int, dict[Sign, tuple[float, float]]], axis: str) -> Sign:
-    """Require one sign shared by every FOV whose cells determine it."""
-    determined = {next(iter(feasible)) for feasible in candidates.values() if len(feasible) == 1}
-    if len(determined) != 1:
+def _axis_intervals(
+    axis: str, samples: AxisSamples, fov_rows: Mapping[int, npt.NDArray[np.intp]]
+) -> tuple[Sign, dict[int, Interval]]:
+    """Intersect the feasible signs across FOVs, then keep only the chosen offset intervals."""
+    candidates: dict[int, dict[Sign, Interval]] = {}
+    signs: set[Sign] = {1, -1}
+    for fov, rows in fov_rows.items():
+        feasible = _intervals(samples, rows)
+        if not feasible:
+            message = (
+                f"Expected finite global = ±local + offset within the printed precision of every cell. "
+                f"Found FOV {fov} {axis} coordinates inconsistent with any translation."
+            )
+            raise ReaderFormatError(message)
+        candidates[fov] = feasible
+        signs.intersection_update(feasible)
+
+    if len(signs) != 1:
         message = (
             f"Expected one sign determined by cells with distinct local coordinates. "
-            f"Found {axis} local-to-global signs {sorted(determined)}."
+            f"Found {axis} local-to-global signs {sorted(signs)} shared by every FOV."
         )
         raise ReaderFormatError(message)
-    return determined.pop()
+    sign = signs.pop()
+    return sign, {fov: intervals[sign] for fov, intervals in candidates.items()}
 
 
 def _midpoint(low: float, high: float) -> float:
@@ -187,7 +201,7 @@ def _midpoint(low: float, high: float) -> float:
     return low + (high - low) / 2 if low >= 0 or high <= 0 else (low + high) / 2
 
 
-def _position_offset(value: float, half: float, interval: tuple[float, float] | None, name: str) -> float:
+def _position_offset(value: float, half: float, interval: Interval | None, name: str) -> float:
     """Intersect a finite printed origin interval with the optional cell evidence.
 
     Preserve the printed origin when it is a feasible offset. If only
@@ -229,61 +243,40 @@ def solve_placements(
     FOVs when both axes are positive so that unassigned transcripts can
     still be shown in their local frames.
     """
-    candidates: tuple[dict[int, dict[Sign, tuple[float, float]]], dict[int, dict[Sign, tuple[float, float]]]] = ({}, {})
-    for fov, rows in fov_rows.items():
-        for axis, axis_samples in enumerate(samples):
-            feasible = _intervals(axis_samples, rows)
-            if not feasible:
-                message = (
-                    f"Expected finite global = ±local + offset within the printed precision of every cell. "
-                    f"Found FOV {fov} {_AXES[axis]} coordinates inconsistent with any translation."
-                )
-                raise ReaderFormatError(message)
-            candidates[axis][fov] = feasible
+    sign_x, x_intervals = _axis_intervals("x", samples[0], fov_rows)
+    sign_y, y_intervals = _axis_intervals("y", samples[1], fov_rows)
+    fovs = set(fov_rows)
+    if sign_x == sign_y == 1:
+        fovs.update(positions)
+    if missing := required - fovs:
+        message = (
+            f"Expected a placement for every FOV with rasters. "
+            f"Found FOV {min(missing)} without cells or a pixel position."
+        )
+        raise ReaderFormatError(message)
 
-    signs = (_dataset_sign(candidates[0], "x"), _dataset_sign(candidates[1], "y"))
     placements: dict[int, Placement] = {}
-
-    position_fovs = positions.keys() if signs == (1, 1) else ()
-    for fov in sorted(set(required).union(fov_rows, position_fovs)):
+    for fov in sorted(fovs):
         position = positions.get(fov)
-        offsets: list[float] = []
-        for axis, sign in enumerate(signs):
-            interval = candidates[axis].get(fov, {}).get(sign)
-            if position is not None and sign == 1:
-                value, half = (position.x, position.x_half) if axis == 0 else (position.y, position.y_half)
-                name = f"FOV {fov} {_AXES[axis]}"
-                offset = _position_offset(value, half, interval, name)
-            elif interval is not None:
-                offset = _midpoint(*interval)
-            else:
-                message = (
-                    f"Expected a placement for every FOV with rasters. "
-                    f"Found FOV {fov} without cells or a pixel position."
-                )
-                raise ReaderFormatError(message)
-            offsets.append(offset)
-
-        placements[fov] = Placement(signs[0], signs[1], offsets[0], offsets[1])
+        x = (
+            _position_offset(position.x, position.x_half, x_intervals.get(fov), f"FOV {fov} x")
+            if position is not None and sign_x == 1
+            else _midpoint(*x_intervals[fov])
+        )
+        y = (
+            _position_offset(position.y, position.y_half, y_intervals.get(fov), f"FOV {fov} y")
+            if position is not None and sign_y == 1
+            else _midpoint(*y_intervals[fov])
+        )
+        placements[fov] = Placement(sign_x, sign_y, x, y)
     return placements
 
 
 def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
     """Read projected pixel positions; stage-only exports provide no pixel cross-check."""
-    path = source.path
-    context = SourceIdentity("cosmx", POSITIONS)
-    types = source.types
-    fov_name, x_name, y_name = types.names
-    with reading(context, path), open_csv_stream(path, compressed=source.compressed) as stream:
-        records = pacsv.read_csv(
-            stream,
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            convert_options=pacsv.ConvertOptions(
-                column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
-            ),
-        )
-
-    with reading(context, path):
+    fov_name, x_name, y_name = source.types.names
+    with reading(POSITIONS, source.path):
+        records = source.read_coordinates(null_values=[])
         require_positive(records[fov_name], fov_name)
         fovs = pd.Index(pd.arrays.ArrowExtensionArray(records[fov_name]))
         if not fovs.is_unique:
@@ -304,8 +297,7 @@ def place_fovs(
     """Skip table-only placement and require two positive axes for any requested raster."""
     source = layout.fov_positions
     positions = {} if source is None else read_fov_positions(source)
-    label_files = () if layout.labels is None else layout.labels.files
-    raster_fovs = frozenset(item.fov for item in (*layout.images, *label_files))
+    raster_fovs = frozenset(item.fov for item in (*layout.images, *layout.masks))
     if not raster_fovs and (layout.source is None or layout.source.transcripts is None):
         return {}
 

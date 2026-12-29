@@ -62,8 +62,8 @@ class TestCountFeatures:
     """Every non-identifier field is expression, including controls, in source order."""
 
     def test_order_and_controls(self) -> None:
-        columns = ["fov", "HLA-A", "cell_ID", "NegPrb1", "SystemControl1"]
-        assert count_features(columns) == ("HLA-A", "NegPrb1", "SystemControl1")
+        columns = ["fov", "HLA-A", "cell_ID", "NegPrb1", "SystemControl1", "Area2", "Mean", "Max.", "MAX"]
+        assert count_features(columns) == ("HLA-A", "NegPrb1", "SystemControl1", "Area2", "Mean", "Max.", "MAX")
 
     @pytest.mark.parametrize(("columns", "match"), [(["fov", "A"], "missing"), (["fov", "cell_ID"], "no count")])
     def test_rejects(self, columns: list[str], match: str) -> None:
@@ -190,6 +190,7 @@ class TestFovPositionTypes:
                 ("FOV", "x_global_px", "y_global_px"),
             ),
             (["Slide", "X_mm", "Y_mm", "FOV"], None),
+            (["Y_mm", "y_px", "FOV", "extra", "X_mm", "x_px"], ("FOV", "x_px", "y_px")),
             (["FOV", "x_global_mm", "y_global_mm"], None),
         ],
     )

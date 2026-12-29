@@ -24,13 +24,14 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
-from spatialdata_io.readers.cosmx._schemas import CELL_ID, COUNTS, FOV, cell_keys, count_types, require_positive
+from spatialdata_io.readers.cosmx._layout import COUNTS
+from spatialdata_io.readers.cosmx._schemas import CELL_ID, FOV, cell_keys, count_types, require_positive
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.cosmx._layout import CsvFile
+    from spatialdata_io.readers.cosmx._layout import CountFile
 
 # A parser batch can combine a preceding unfinished record with one source
 # block. Required uint64 values use at most eight times this source target,
@@ -42,15 +43,14 @@ _PARSE = pacsv.ParseOptions(newlines_in_values=True)
 
 @dataclass(frozen=True, slots=True)
 class Counts:
-    """Cell keys and feature names in source order, with optional sparse expression."""
+    """Cell keys in source order, with optional sparse expression."""
 
     path: ArtifactFile
     expression: sparse.csr_array | None
     keys: pd.MultiIndex
-    features: tuple[str, ...]
 
 
-def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool) -> Counts:
+def read_counts(source: CountFile, *, expression: bool) -> Counts:
     """Return unique nonbackground keys and, when requested, their counts in CSR form.
 
     Both projections preserve matrix row order, including cells with zero
@@ -59,15 +59,15 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
     With expression disabled, only the two key columns are decoded.
     """
     path = source.path
-    context = SourceIdentity("cosmx", COUNTS)
-    types = count_types(features if expression else ())
+    features = source.features if expression else ()
+    types = count_types(features)
 
     blocks: list[sparse.csr_array] = []
     fovs: list[pa.Array] = []
     cell_ids: list[pa.Array] = []
 
     with (
-        reading(context, path),
+        reading(COUNTS, path),
         open_csv_stream(path, compressed=source.compressed) as stream,
         pacsv.open_csv(
             stream,
@@ -100,5 +100,5 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
 
     all_fovs = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(fovs, pa.uint64())))
     all_cells = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(cell_ids, pa.uint64())))
-    with reading(context, path):
-        return Counts(path, matrix, cell_keys(all_fovs, all_cells), features)
+    with reading(COUNTS, path):
+        return Counts(path, matrix, cell_keys(all_fovs, all_cells))

@@ -61,8 +61,9 @@ class TestDiscoverLayout:
         layout = discover_layout(root, file_prefix=None, elements=None)
         assert layout.file_prefix == "Run_1"
         assert isinstance(layout.source, TableSource)
-        assert layout.source.counts.path.name == "Run_1_exprMat_file.csv"
-        assert not layout.source.counts.compressed
+        assert layout.source.path.name == "Run_1_exprMat_file.csv"
+        assert not layout.source.compressed
+        assert layout.source.features == ("A",)
         assert layout.fov_positions is not None
         assert layout.fov_positions.path.name == "Run_1_fov_positions_file.csv.gz"
         assert layout.fov_positions.compressed
@@ -90,7 +91,7 @@ class TestDiscoverLayout:
         layout = discover_layout(root, file_prefix="Run_2", elements=_TABLE)
         assert layout.file_prefix == "Run_2"
         assert isinstance(layout.source, TableSource)
-        assert layout.source.counts.path.name == "Run_2_exprMat_file.csv.gz"
+        assert layout.source.path.name == "Run_2_exprMat_file.csv.gz"
 
     def test_partial_second_acquisition_also_makes_raster_ownership_ambiguous(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "Run_2_metadata_file.csv.gz", "CellLabels/CellLabels_F002.tif")
@@ -196,6 +197,19 @@ class TestDiscoverLayout:
         assert layout.source.features == ("A",)
         assert layout.source.transcripts.path.name == "Run_1_tx_file.csv"
         assert layout.labels is None
+
+    def test_all_requires_counts_for_present_transcripts(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, _CORE[1], "Run_1_tx_file.csv", "Other_exprMat_file.csv")
+        with pytest.raises(FileNotFoundError) as caught:
+            discover_layout(root, file_prefix=None, elements="all")
+        assert caught.value.filename == str(root / _CORE[0])
+
+    def test_all_discovers_only_the_selected_prefix(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, *_CORE, "Other_tx_file.csv", "Other_fov_positions_file.csv")
+        layout = discover_layout(root, file_prefix=None, elements="all")
+        assert isinstance(layout.source, TableSource)
+        assert layout.source.transcripts is None
+        assert layout.fov_positions is None
 
     def test_explicit_composites_require_files(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, _CORE[1])

@@ -19,8 +19,8 @@ from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _transcripts
-from spatialdata_io.readers.cosmx._layout import CsvFile, inspect_transcripts
-from spatialdata_io.readers.cosmx._transcripts import Assignments, read_transcripts
+from spatialdata_io.readers.cosmx._layout import CountFile, CsvFile, inspect_transcripts
+from spatialdata_io.readers.cosmx._transcripts import read_transcripts
 from spatialdata_io.readers.cosmx._transforms import Placement
 
 if TYPE_CHECKING:
@@ -46,8 +46,8 @@ def _points(
     )
     return read_transcripts(
         inspect_transcripts(source),
-        owners=Assignments(keys, None, pd.Index(features)),
-        count_path=ArtifactFile(source.path.with_name("counts.csv")),
+        keys=keys,
+        counts=CountFile(ArtifactFile(source.path.with_name("counts.csv")), compressed=False, features=features),
         placements=placements,
         pixel_size_um=pixel_size_um,
     )
@@ -424,13 +424,13 @@ class TestGzipLayout:
         source = _members(tmp_path)
         projection = inspect_transcripts(source)
         keys = pd.MultiIndex.from_tuples([(1, 1)])
-        owners = Assignments(keys, None, pd.Index(_FEATURES))
+        counts = CountFile(ArtifactFile(tmp_path / "counts.csv"), compressed=False, features=_FEATURES)
         if when == "before_graph":
             source.path.unlink()
             with pytest.raises(FileNotFoundError) as exc:
-                _ = read_transcripts(projection, owners=owners, count_path=source.path, placements=_PLACEMENTS)
+                _ = read_transcripts(projection, keys=keys, counts=counts, placements=_PLACEMENTS)
         else:
-            points = read_transcripts(projection, owners=owners, count_path=source.path, placements=_PLACEMENTS)
+            points = read_transcripts(projection, keys=keys, counts=counts, placements=_PLACEMENTS)
             source.path.unlink()
             with pytest.raises(FileNotFoundError) as exc:
                 points.compute()

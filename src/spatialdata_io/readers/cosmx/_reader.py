@@ -23,10 +23,16 @@ from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.cosmx._counts import read_counts
-from spatialdata_io.readers.cosmx._layout import Element, TableSource, discover_layout, validate_file_prefix
+from spatialdata_io.readers.cosmx._layout import (
+    RASTER_DIRECTORIES,
+    Element,
+    TableSource,
+    discover_layout,
+    validate_file_prefix,
+)
 from spatialdata_io.readers.cosmx._rasters import build_rasters, label_regions
 from spatialdata_io.readers.cosmx._tables import align_counts, build_table, read_metadata
-from spatialdata_io.readers.cosmx._transcripts import assignment_index, read_transcripts
+from spatialdata_io.readers.cosmx._transcripts import read_transcripts
 from spatialdata_io.readers.cosmx._transforms import place_fovs
 
 if TYPE_CHECKING:
@@ -36,6 +42,9 @@ if TYPE_CHECKING:
     from dask.dataframe import DataFrame
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
+
+
+_DEFAULT_RASTER = make_raster_options()
 
 
 def _pixel_size(value: float | None) -> float | None:
@@ -195,9 +204,9 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     validate_file_prefix(file_prefix)
     size = _pixel_size(pixel_size_um)
     options = make_raster_options(scale_factors, chunks)
-    custom = options.scale_factors != DEFAULT_SCALE_FACTORS or options.chunks != DEFAULT_CHUNKS
+    custom = options != _DEFAULT_RASTER
     message = "Nondefault scale_factors or chunks require composite_images or cell_labels."
-    if custom and isinstance(selected, frozenset) and selected.isdisjoint(("composite_images", "cell_labels")):
+    if custom and isinstance(selected, frozenset) and selected.isdisjoint(RASTER_DIRECTORIES):
         raise ValueError(message)
 
     layout = discover_layout(path, elements=selected, file_prefix=file_prefix, path_policy=path_policy)
@@ -210,18 +219,17 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     regions = label_regions(metadata, layout.labels) if table and layout.labels else ()
     placements = place_fovs(layout, metadata.fov_rows, metadata.samples)
 
+    expression = None if source is None else align_counts(read_counts(source, expression=table), metadata)
     points: dict[str, DataFrame] = {}
-    expression = None
-    if source is not None:
-        expression = align_counts(read_counts(source.counts, source.features, expression=table), metadata)
-        if source.transcripts is not None:
-            points["transcripts"] = read_transcripts(
-                source.transcripts,
-                owners=assignment_index(metadata, source.features),
-                count_path=source.counts.path,
-                placements=placements,
-                pixel_size_um=size,
-            )
+    if source is not None and source.transcripts is not None:
+        points["transcripts"] = read_transcripts(
+            source.transcripts,
+            counts=source,
+            keys=metadata.keys,
+            vendor_ids=metadata.vendor_ids(),
+            placements=placements,
+            pixel_size_um=size,
+        )
 
     images, labels = build_rasters(layout, metadata, placements, options=options, pixel_size_um=size)
     tables = {}
