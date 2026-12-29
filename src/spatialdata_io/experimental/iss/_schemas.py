@@ -68,17 +68,6 @@ def validate_table(table: ad.AnnData, *, label_id_column: str | None) -> None:
             raise ReaderFormatError(message)
 
 
-def validate_storage_key(frame: pd.DataFrame, *, slot: str) -> None:
-    """Apply AnnData's equality rule when a named index shares a column's storage key."""
-    name = frame.index.name
-    if name is not None and name in frame and not pd.Series(frame.index, index=frame.index).equals(frame[name]):
-        message = (
-            f"Expected distinct storage keys or identical annotations. "
-            f"Found {slot} index and column sharing {name!r} with different values or dtypes."
-        )
-        raise ReaderFormatError(message)
-
-
 def label_ids(obs: pd.DataFrame, *, column: str | None, label_dtype: np.dtype[np.integer]) -> pd.Series:
     """Read positive label IDs in observation order before annotation renaming.
 

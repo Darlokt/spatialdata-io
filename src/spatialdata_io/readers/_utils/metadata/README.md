@@ -35,10 +35,9 @@ selected the file adds the source note around parsing and field validation.
 value, as h5py returns it, into nonempty UTF-8 text:
 
 - `bytes` and `numpy.bytes_` (fixed-length strings) are decoded strictly;
-- `str` and `numpy.str_` (variable-length strings) are first re-encoded with
-  `surrogateescape`, because h5py decodes them with that handler: invalid
-  UTF-8 such as `b"\xff"` arrives as `"\udcff"` and is rejected rather than
-  accepted as text;
+- `str` and `numpy.str_` must encode as strict UTF-8. This rejects lone
+  surrogates such as `"\udcff"` that h5py produces for invalid bytes
+  such as `b"\xff"`.
 - a 0-d array is unwrapped to its element;
 - any other value, invalid UTF-8 and empty text raise `ReaderFormatError` with
   the attribute name. The store owner identifies the file. NUL characters

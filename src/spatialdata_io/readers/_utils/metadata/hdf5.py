@@ -12,11 +12,9 @@ holding lone surrogates (``b"\xff"`` becomes ``"\udcff"``)::
     b"\xff" (vlen)             "\udcff"             ReaderFormatError
     0-d string array           np.ndarray, ndim 0   its element, as above
 
-The decoder reverses the ``surrogateescape`` step and decodes strictly, so the
-two storage forms obey one contract. It does not open files: readers read the
-attribute while they own the HDF5 store and pass the value in. Arrays with
-elements (such as ``library_ids``) and the meaning of the text stay with the
-reader.
+The decoder checks text and byte strings against the same strict UTF-8
+contract. The reader owns the open HDF5 store, reads the attribute and
+interprets its value, including any arrays such as ``library_ids``.
 """
 
 from __future__ import annotations
@@ -51,14 +49,15 @@ def decode_hdf5_text(value: object, /, *, attribute: str) -> str:
     if isinstance(value, np.ndarray) and value.ndim == 0:
         value = value[()]
     try:
-        if isinstance(value, str | np.str_):
-            # Recover stored bytes, including any invalid UTF-8 escaped by h5py.
-            value = str(value).encode("utf-8", errors="surrogateescape")
-        if not isinstance(value, bytes | np.bytes_):
+        if isinstance(value, bytes):
+            text = value.decode("utf-8")
+        elif isinstance(value, str):
+            text = str(value)  # pyrefly: ignore[unnecessary-type-conversion] - Convert numpy.str_ to built-in str.
+            text.encode("utf-8")  # Reject lone surrogates left by h5py.
+        else:
             message = f"Expected UTF-8 text. Found attribute {attribute!r} with value type {type(value).__name__}."
             raise ReaderFormatError(message)
-        text = bytes(value).decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError) as error:
+    except UnicodeError as error:
         message = f"Expected UTF-8 text. Found non-UTF-8 bytes in attribute {attribute!r}."
         raise ReaderFormatError(message) from error
     if not text:

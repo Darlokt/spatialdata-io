@@ -45,7 +45,11 @@ def decode_matrix_version(value: object, /) -> int:
 
 def _local_item(parent: h5py.Group, key: str) -> h5py.Group | h5py.Dataset:
     """Open a child through a hard link in the same HDF5 file."""
-    if not isinstance(parent.get(key, getlink=True), h5py.HardLink):
+    link = parent.get(key, getlink=True)
+    if link is None:
+        message = f"missing required HDF5 entry {parent.name.rstrip('/')}/{key}"
+        raise ValueError(message)
+    if not isinstance(link, h5py.HardLink):
         message = f"{parent.name}/{key} must be stored in this HDF5 file"
         raise TypeError(message)
     return parent[key]
@@ -126,24 +130,16 @@ def _matrix(path: ArtifactFile) -> Generator[tuple[h5py.Group, bool]]:
         raise ReaderFormatError(message) from error
 
 
-def _feature_group(matrix: h5py.Group) -> h5py.Group:
-    """Require the modern feature group within the count matrix."""
-    if "features" not in matrix:
-        message = "10x h5 has no features group"
-        raise ValueError(message)
-    return _group(matrix, "features")
-
-
-def _string_index(group: h5py.Group, key: str, *, length: int | None = None) -> pd.Index[str]:
-    """Read a literal string index aligned to the expected matrix axis length."""
-    return pd.Index(_text(_vector(_local_item(group, key), length=length)))
+def _text_vector(group: h5py.Group, key: str, *, length: int | None = None) -> ExtensionArray:
+    """Read a local string dataset aligned to the expected matrix axis length."""
+    return _text(_vector(_local_item(group, key), length=length))
 
 
 def read_10x_h5_axes(path: ArtifactFile, /) -> tuple[pd.Index[str], pd.Index[str]]:
     """Read the ordered feature names and barcodes without opening the expression datasets."""
     with _matrix(path) as (matrix, modern):
-        names = _string_index(_feature_group(matrix), "name") if modern else _string_index(matrix, "gene_names")
-        return names, _string_index(matrix, "barcodes")
+        names = _text_vector(_group(matrix, "features"), "name") if modern else _text_vector(matrix, "gene_names")
+        return pd.Index(names), pd.Index(_text_vector(matrix, "barcodes"))
 
 
 def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
@@ -156,20 +152,20 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
     """
     if not modern:
         return pd.DataFrame(
-            {"gene_ids": _text(_vector(_local_item(matrix, "genes"), length=length))},
-            index=_string_index(matrix, "gene_names", length=length),
+            {"gene_ids": _text_vector(matrix, "genes", length=length)},
+            index=_text_vector(matrix, "gene_names", length=length),
         )
 
-    features = _feature_group(matrix)
-    names = _string_index(features, "name", length=length)
-    ids = _text(_vector(_local_item(features, "id"), length=length))
+    features = _group(matrix, "features")
+    names = _text_vector(features, "name", length=length)
+    ids = _text_vector(features, "id", length=length)
     fields: dict[str, ExtensionArray | np.ndarray]
     if "gene_id" in features:
-        gene_ids = _text(_vector(_local_item(features, "gene_id"), length=length))
+        gene_ids = _text_vector(features, "gene_id", length=length)
         fields = {"gene_ids": gene_ids, "probe_ids": ids}
     else:
         fields = {"gene_ids": ids}
-    fields["feature_types"] = _text(_vector(_local_item(features, "feature_type"), length=length))
+    fields["feature_types"] = _text_vector(features, "feature_type", length=length)
 
     for name in features:
         if name in {"id", "name", "gene_id", "feature_type", "_all_tag_keys"}:
@@ -231,7 +227,7 @@ def read_10x_h5(path: ArtifactFile, /) -> tuple[csr_array, pd.DataFrame, pd.Data
             raise ValueError(message)
 
         var = _features(matrix, modern=modern, length=n_features)
-        barcodes = _string_index(matrix, "barcodes", length=n_barcodes)
+        barcodes = _text_vector(matrix, "barcodes", length=n_barcodes)
         flags = {}
         if "filtered_barcodes" in matrix:
             values = _vector(_local_item(matrix, "filtered_barcodes"), length=n_barcodes)[:]

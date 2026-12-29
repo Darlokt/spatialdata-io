@@ -49,8 +49,8 @@ class TestDecodeHdf5Text:
 
     @pytest.mark.parametrize(
         "value",
-        [b"\xff", np.bytes_(b"a\xffb"), np.asarray(b"\xc3"), "\udcff", "a\udcc3b"],
-        ids=["bytes", "numpy-bytes", "0d-bytes", "surrogate-escaped", "surrogate-escaped-inner"],
+        [b"\xff", np.bytes_(b"a\xffb"), np.asarray(b"\xc3"), "\udcff", "a\udcc3b", "\udcc3\udca9"],
+        ids=["bytes", "numpy-bytes", "0d-bytes", "surrogate-escaped", "surrogate-escaped-inner", "adjacent-surrogates"],
     )
     def test_rejects_invalid_utf8(self, value: object) -> None:
         with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'software_version'") as caught:

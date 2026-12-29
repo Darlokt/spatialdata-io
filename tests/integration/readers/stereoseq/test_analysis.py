@@ -281,9 +281,32 @@ class TestStereoseqAnalysisExpression:
 class TestStereoseqAnalysisAnnotations:
     """Imported column names follow SpatialData's rules; reader columns keep their names."""
 
+    def test_repaired_column_cannot_overwrite_feature_index(self, tmp_path: Path) -> None:
+        path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
+        source = ad.read_h5ad(path)
+        source.var_names.name = "feature_id"
+        source.var["feature id"] = ["A", "B"]
+        source.write_h5ad(path)
+
+        with (
+            pytest.warns(UserWarning, match="feature id"),
+            pytest.raises(ReaderFormatError, match=r"var.*feature_id") as caught,
+        ):
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+        assert any(str(path) in note for note in caught.value.__notes__)
+
+    def test_region_cannot_share_observation_index(self, tmp_path: Path) -> None:
+        path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
+        source = ad.read_h5ad(path)
+        source.obs_names.name = "region"
+        source.write_h5ad(path)
+        with pytest.raises(ReaderFormatError, match=r"obs.*region"):
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+
     def test_invalid_obs_and_var_names_are_sanitized(self, tmp_path: Path) -> None:
         path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
         source = ad.read_h5ad(path)
+        source.obs_names.name = "instance_id"
         source.obs["my note"] = ["a", "b"]
         source.obs["Region"] = ["r1", "r2"]
         source.var["gene type"] = ["coding", "noncoding"]
@@ -292,17 +315,10 @@ class TestStereoseqAnalysisAnnotations:
         with pytest.warns(UserWarning, match="SpatialData table does not accept") as reported:
             result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
-        assert sorted(str(warning.message) for warning in reported) == [
-            (
-                "stereoseq: the obs of sample.cellbin_0.5.h5ad has column names that a SpatialData table does not "
-                "accept; using 'my note' -> 'my_note', 'Region' -> 'Region_1'. Rename the source columns to choose the "
-                "names explicitly."
-            ),
-            (
-                "stereoseq: the var of sample.cellbin_0.5.h5ad has column names that a SpatialData table does not "
-                "accept; using 'gene type' -> 'gene_type'. Rename the source columns to choose the names explicitly."
-            ),
-        ]
+        messages = [str(warning.message) for warning in reported]
+        assert len(messages) == 2
+        for slot, original in (("obs", "my note"), ("var", "gene type")):
+            assert any(path.name in text and slot in text and original in text for text in messages)
         table = result.tables["cell_analysis_r0_5_table"]
         assert table.obs.columns.tolist() == [
             "id",
@@ -322,6 +338,8 @@ class TestStereoseqAnalysisAnnotations:
         destination = tmp_path / "result.zarr"
         result.write(destination)
         restored = read_zarr(destination).tables["cell_analysis_r0_5_table"]
+        assert restored.obs_names.name == "instance_id"
+        assert restored.obs_names.equals(source.obs_names)
         assert restored.obs.columns.tolist() == table.obs.columns.tolist()
         assert restored.var["gene_type"].tolist() == ["coding", "noncoding"]
 

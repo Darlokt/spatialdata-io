@@ -363,21 +363,14 @@ class TestRead10xH5:
 
         assert source.resolve() not in _open_hdf5_sources()
 
-    def test_malformed_v3_closes_source(self, tmp_path: Path) -> None:
-        source = tmp_path / "malformed.h5"
-        with h5py.File(source, "w") as file:
-            matrix = file.create_group("matrix")
-            matrix.create_dataset("barcodes", data=np.asarray([b"barcode"]))
-            matrix.create_dataset("data", data=np.asarray([1], dtype=np.int32))
-            matrix.create_dataset("indices", data=np.asarray([0], dtype=np.int32))
-            matrix.create_dataset("indptr", data=np.asarray([0, 1], dtype=np.int32))
-            matrix.create_dataset("shape", data=np.asarray([1, 1], dtype=np.int64))
-            matrix.create_dataset("id", data=np.asarray([b"gene-id"]))
-            matrix.create_dataset("name", data=np.asarray([b"gene"]))
-            matrix.create_dataset("feature_type", data=np.asarray([b"Gene Expression"]))
-        path = require_file(source)
+    @pytest.mark.parametrize("key", ["features", "features/name", "barcodes"])
+    def test_missing_matrix_child_closes_source(self, tmp_path: Path, key: str) -> None:
+        path = ArtifactFile(tmp_path / "missing-child.h5")
+        _write_h5_v3(path)
+        with h5py.File(path, "a") as source:
+            del source[f"matrix/{key}"]
 
-        with pytest.raises(ReaderFormatError, match="10x h5 has no features group"):
-            read_10x_h5(path)
-
-        assert source.resolve() not in _open_hdf5_sources()
+        for read in (read_10x_h5, read_10x_h5_axes):
+            with pytest.raises(ReaderFormatError, match=rf"missing.*matrix/{key}"):
+                read(path)
+            assert path.resolve() not in _open_hdf5_sources()

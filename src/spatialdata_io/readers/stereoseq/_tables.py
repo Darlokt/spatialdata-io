@@ -30,6 +30,7 @@ from spatialdata_io._positions import POSITIONS_KEY, set_position_metadata
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
+from spatialdata_io.readers._utils.table.h5ad import validate_storage_key
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -177,8 +178,10 @@ def link_table(
 
     # Convert owned annotations only after their final mutation, immediately
     # before the shared AnnData/SpatialData compatibility and linkage boundary.
-    prepare_anndata_dataframe(obs)
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.var))
+    var = cast("pd.DataFrame", table.var)
+    for slot, frame in (("obs", obs), ("var", var)):
+        prepare_anndata_dataframe(frame)
+        validate_storage_key(frame, slot=slot)
     return parse_linked_table(
         table,
         TableLinkage((target,), "region", "instance_id"),

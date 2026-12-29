@@ -219,9 +219,10 @@ for caller names. For repairable file-derived names, `names.sanitize_element_nam
 reports the original and replacement. Check `names.colliding_element_names()`
 after repair and before construction.
 
-Where the format permits annotation repair, use `names.sanitize_column_names()`
-and `names.sanitize_uns_keys()`. Preserve [palette associations](tables.md#choose-the-table-target)
-and exact identifiers. Never match populations by a repaired display name.
+Use `names.sanitize_column_names()` for individual headers. For a complete
+[imported H5AD](tables.md#import-an-h5ad), `table.h5ad.sanitize_h5ad_names()`
+repairs both axes and top-level `uns` keys while tracking palette associations.
+Always match populations by the original identifiers.
 
 An exact match in `reserved` keeps its name. Before adding a field such
 as `region`, reject existing keys that would be overwritten. See

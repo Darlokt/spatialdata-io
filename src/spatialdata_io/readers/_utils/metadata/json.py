@@ -43,11 +43,9 @@ class _JsonContentError(ValueError):
 
 def _plain_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """Build a plain dictionary from object pairs, rejecting duplicate names."""
-    result: dict[str, object] = {}
-    for name, value in pairs:
-        if name in result:
-            raise _JsonContentError(_DUPLICATE_NAME)
-        result[name] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise _JsonContentError(_DUPLICATE_NAME)
     return result
 
 

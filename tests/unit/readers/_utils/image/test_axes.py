@@ -77,6 +77,15 @@ class TestNormalizeRasterAxes:
         assert result.shape == (1, 3, 4)
         np.testing.assert_array_equal(result.compute(), source[None])
 
+    def test_inserts_volume_axes_while_dropping_and_reordering_source_axes(self) -> None:
+        source = np.arange(35, dtype=np.uint16).reshape(5, 1, 7)
+        data = da.from_array(source, chunks=(3, 1, 4))
+
+        result = normalize_raster_axes(data, "XTY", target_axes=("c", "z", "y", "x"), add_missing={"z", "c"})
+
+        assert result.chunks == ((1,), (1,), (4, 3), (3, 2))
+        np.testing.assert_array_equal(result.compute(), source[:, 0, :].T[None, None], strict=True)
+
     def test_does_not_execute_source_task(self) -> None:
         @delayed
         def fail_if_computed() -> np.ndarray:

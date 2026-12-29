@@ -27,9 +27,8 @@ from spatialdata.models import TableModel
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, RowFrames, set_position_metadata
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading, warn_user
-from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
+from spatialdata_io.readers._utils.table.h5ad import sanitize_h5ad_names
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -52,6 +51,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.steinbock._rasters import Rasters
 
@@ -78,7 +78,7 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
             generated.append("spatial_pixel_frame")
             if calibrated:
                 generated.append("spatial_frame")
-        palettes = _prepare_names(table, obs, var, generated)
+        palettes = _prepare_names(table, generated)
 
         if native is not None:
             _positions(table, native, groups, rasters, calibrated=calibrated)
@@ -135,45 +135,33 @@ def _reconcile_acquisitions(
     return maxima, regions
 
 
-def _prepare_names(
-    table: ad.AnnData, obs: pd.DataFrame, var: pd.DataFrame, generated: list[str]
-) -> CategoricalPalettes:
+def _prepare_names(table: ad.AnnData, generated: list[str]) -> CategoricalPalettes:
     """Check storage destinations before renaming the owned annotations.
 
     Capture palettes after dropping the redundant image column. Preserve the
     imported spatial embedding separately from the computed centroids.
     """
+    # validate_table established eager pandas frames before acquisition matching.
+    obs = cast("pd.DataFrame", table.obs)
     occupied = set(generated).intersection(obs.columns)
     if occupied:
         message = f"Expected free generated observation columns. Found occupied obs columns {sorted(occupied)}."
         raise ReaderFormatError(message)
 
-    columns = [name for name in obs.columns if name != "image"]
-    obs_names = sanitize_column_names(
-        columns,
-        source="Steinbock obs",
-        reserved=["Image", *CENTROIDS, *EMBEDDED_DIMENSIONS, *EMBEDDED_EXTENTS, *generated],
-    )
-    features = list(var.columns)
-    var_names = sanitize_column_names(features, source="Steinbock var", reserved=PANEL)
-    for axis, frame, original, final in (("obs", obs, columns, obs_names), ("var", var, features, var_names)):
-        index = frame.index.name
-        if index in final and index not in original:
-            message = (
-                f"Expected distinct index and sanitized names. "
-                f"Found {axis} column {original[final.index(index)]!r} becomes index name {index!r}."
-            )
-            raise ReaderFormatError(message)
     if obs.index.name in generated:
         message = f"Expected a distinct index name. Found obs index {obs.index.name!r} matches a generated column."
         raise ReaderFormatError(message)
 
     if "image" in obs:
         del obs["image"]
-    palettes = CategoricalPalettes.capture(table)
-    obs.columns = obs_names
-    var.columns = var_names
-    sanitize_uns_keys(table, source="Steinbock uns", reserved=(POSITIONS_KEY, TableModel.ATTRS_KEY))
+    palettes = sanitize_h5ad_names(
+        table,
+        source="Steinbock",
+        reserved_obs=["Image", *CENTROIDS, *EMBEDDED_DIMENSIONS, *EMBEDDED_EXTENTS, *generated],
+        reserved_var=PANEL,
+        reserved_uns=(POSITIONS_KEY, TableModel.ATTRS_KEY),
+        protect_index=True,
+    )
     if "spatial" in table.obsm:
         table.obsm["spatial_source"] = table.obsm.pop("spatial")
     return palettes

@@ -356,6 +356,8 @@ totals and malformed sparse storage fail.
 
 Unsupported or conflicting top-level `obs`, `var` and `uns` names are repaired
 with a warning. A rename that breaks a categorical palette fails.
+If an annotation column shares the index name, its values and dtype must
+match the index so AnnData can store both under the same key.
 
 Keys start with `cell_analysis`, `adjusted_cell_analysis` or `bin_<N>_analysis`.
 A clustering resolution appends `_r<resolution>` with dots replaced by

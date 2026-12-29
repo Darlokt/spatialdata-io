@@ -147,13 +147,16 @@ be recovered.
 
 1. Read an owned, in-memory table with `anndata.read_h5ad()`. Remove
    unwanted source columns and reject exact conflicts with generated
-   linkage columns before repairing names. Import
-   `CategoricalPalettes` from `table.h5ad`. Before [repairing names](contracts.md#element-and-annotation-names),
-   call `palettes = CategoricalPalettes.capture(table)`.
-2. Preserve retained column order and top-level `uns` key order. Rename
-   a categorical column and its palette together. Append generated fields, including
-   any linkage columns, then call `palettes.validate(table)`. A new column
-   cannot claim a previously unused palette.
+   linkage columns. Pass the reader's reserved names to
+   `palettes = sanitize_h5ad_names(table, source=source, reserved_obs=obs_keys, reserved_uns=uns_keys)`
+   from `table.h5ad`. Supply `reserved_var` for protected feature annotations.
+   The helper [repairs names](contracts.md#element-and-annotation-names) in place
+   and preserves column and top-level `uns` order.
+2. Append generated fields, including linkage columns, then call
+   `palettes.validate(table)`. A new column cannot claim an existing palette.
+   Use `protect_index=True` during repair to forbid new matches with a named
+   index. If a reader allows shared keys, call `validate_storage_key(frame, slot=...)`
+   on each prepared frame to require identical values and dtypes.
 3. After the last reader changes, call
    `table.owned.normalize_owned_anndata(table, expression_layers=...)`.
    This changes `X` and the named expression layers in place, preserving

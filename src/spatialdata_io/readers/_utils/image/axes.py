@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import dask.array as da
-
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
+
+    import dask.array as da
 
     from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
@@ -64,20 +64,15 @@ def validate_data_axes(data_axes: object, /) -> str | None:
     return axes
 
 
-def _normalize_axes(axes: Sequence[str]) -> tuple[str, ...]:
-    """Return lowercased source axis names, requiring unique single alphabetic letters."""
-    normalized = tuple(axis.lower() for axis in axes)
-    if any(len(axis) != 1 or not axis.isalpha() for axis in normalized):
+def _source_axes(data: da.Array, axes: Sequence[str]) -> tuple[str, ...]:
+    """Require one distinct letter per dimension, including X and Y."""
+    source = tuple(axis.lower() for axis in axes)
+    if any(len(axis) != 1 or not axis.isalpha() for axis in source):
         message = f"source_axes must contain single alphabetic axis names; found {tuple(axes)!r}."
         raise ValueError(message)
-    if len(set(normalized)) != len(normalized):
+    if len(set(source)) != len(source):
         message = f"source_axes contains duplicate axes: {tuple(axes)!r}."
         raise ValueError(message)
-    return normalized
-
-
-def _validate_source_axes(data: da.Array, source: tuple[str, ...]) -> None:
-    """Require the source rank to match ``data`` and the source axes to contain ``x`` and ``y``."""
     if len(source) != data.ndim:
         message = (
             f"source_axes rank {len(source)} does not match array rank {data.ndim}; "
@@ -87,6 +82,7 @@ def _validate_source_axes(data: da.Array, source: tuple[str, ...]) -> None:
     if not {"x", "y"}.issubset(source):
         message = f"Raster source axes must contain 'x' and 'y'; found {source!r}."
         raise ValueError(message)
+    return source
 
 
 def normalize_raster_axes(
@@ -131,29 +127,23 @@ def normalize_raster_axes(
         If axes are invalid, ambiguous or incomplete, or a non-singleton source
         axis is absent from the target.
     """
-    source = _normalize_axes(source_axes)
-    _validate_source_axes(data, source)
-    indexer: list[slice | int] = []
-    remaining: list[str] = []
+    source = _source_axes(data, source_axes)
     for axis, size in zip(source, data.shape, strict=True):
-        if axis in target_axes:
-            indexer.append(slice(None))
-            remaining.append(axis)
-        elif size == 1:
-            indexer.append(0)
-        else:
+        if axis not in target_axes and size != 1:
             message = f"Axis {axis!r} has length {size} and is absent from target_axes."
             raise ValueError(message)
-    result = data[tuple(indexer)]
-    for axis in target_axes:
-        if axis in remaining:
-            continue
+    missing = tuple(axis for axis in target_axes if axis not in source)
+    for axis in missing:
         if axis not in add_missing:
             message = f"Target axis {axis!r} is absent from source_axes and was not listed in add_missing."
             raise ValueError(message)
-        result = da.expand_dims(result, axis=result.ndim)
-        remaining.append(axis)
-    return result.transpose(tuple(remaining.index(axis) for axis in target_axes))
+
+    # One lazy slice drops unused singletons and inserts missing axes.
+    # Putting new axes first keeps YX to CYX and CZYX in model order.
+    index = tuple(slice(None) if axis in target_axes else 0 for axis in source)
+    result = data[(None,) * len(missing) + index]
+    current = missing + tuple(axis for axis in source if axis in target_axes)
+    return result.transpose(tuple(current.index(axis) for axis in target_axes))
 
 
 def normalize_yx_plane(raster: LazyRaster | TiffRaster, /) -> da.Array:

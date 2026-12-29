@@ -9,7 +9,7 @@ Directory listing preserves native filesystem failures.
 from __future__ import annotations
 
 import errno
-import os
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,21 +40,17 @@ def _unique_candidate(
 
 
 def _raise(error: OSError) -> None:
-    """Let :func:`os.walk` propagate a listing failure instead of skipping the directory."""
+    """Let :meth:`Path.walk` propagate a listing failure instead of skipping the directory."""
     raise error
 
 
 def _walk(directory: Path, *, enter_hidden_directories: bool) -> Iterator[Path]:
     """Walk entries below the root, skipping AppleDouble names and never following directory links."""
-    for parent, directories, files in os.walk(directory, onerror=_raise):
-        # Pruning in place stops the walk from descending into AppleDouble entries.
-        directories[:] = [name for name in directories if not name.startswith(_APPLE_DOUBLE_PREFIX)]
-        base = Path(parent)
-        yield from (base / name for name in directories)
-        yield from (base / name for name in files if not name.startswith(_APPLE_DOUBLE_PREFIX))
-        if not enter_hidden_directories:
-            # Listed above, but never entered, so an unreadable one cannot fail the walk.
-            directories[:] = [name for name in directories if not name.startswith(".")]
+    skip = _APPLE_DOUBLE_PREFIX if enter_hidden_directories else "."
+    for parent, directories, files in directory.walk(on_error=_raise):
+        yield from (parent / name for name in chain(directories, files) if not name.startswith(_APPLE_DOUBLE_PREFIX))
+        # Hidden directories can be listed without ever entering them.
+        directories[:] = [name for name in directories if not name.startswith(skip)]
 
 
 def list_directory(

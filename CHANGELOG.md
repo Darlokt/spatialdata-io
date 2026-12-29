@@ -410,6 +410,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Stereo-seq](docs/readers/stereoseq.md) reports conflicting H5AD index and
+  annotation keys during import, including collisions introduced by name repair.
+
 - [Generic](docs/readers/generic.md) rejects conflicting GeoJSON members
   and checks OME channel and sample counts even when `data_axes` reassigns
   the channel axis or RGB labels take precedence.

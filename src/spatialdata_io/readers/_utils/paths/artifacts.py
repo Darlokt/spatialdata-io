@@ -80,13 +80,11 @@ class DatasetRoot:
 
     def file(self, path: str | Path, /) -> ArtifactFile:
         """Resolve a required file named by the reader or dataset under this root."""
-        lexical = self._lexical(path)
-        return ArtifactFile(self._artifact(lexical, kind="file"))
+        return ArtifactFile(self._artifact(self._lexical(path), kind="file"))
 
     def directory(self, path: str | Path, /) -> ArtifactDirectory:
         """Resolve a required directory named by the reader or dataset under this root."""
-        lexical = self._lexical(path)
-        return ArtifactDirectory(self._artifact(lexical, kind="directory"))
+        return ArtifactDirectory(self._artifact(self._lexical(path), kind="directory"))
 
     def optional_file(self, path: str | Path, /) -> ArtifactFile | None:
         """Resolve a dataset file or return ``None`` for a missing final entry.
@@ -164,8 +162,9 @@ class DatasetRoot:
             raise failure
         return lexical
 
-    def _require_contained_target(self, lexical: Path, target: Path) -> None:
-        """Require a resolved dataset target to stay inside a strict root."""
+    def _target(self, lexical: Path, *, kind: _PathKind) -> Path:
+        """Resolve a lexically contained path and verify its destination and kind."""
+        target = _resolve_existing(lexical, expected=_EXPECTED_KIND[kind])
         if self.path_policy == "strict" and not target.is_relative_to(self.path):
             message = (
                 f"Expected a path contained by dataset root {str(self.path)!r} (pass path_policy='relaxed' to accept "
@@ -175,11 +174,6 @@ class DatasetRoot:
             failure = ReaderFormatError(message)
             failure.add_note(f"Checking {lexical}")
             raise failure
-
-    def _target(self, lexical: Path, *, kind: _PathKind) -> Path:
-        """Resolve a lexically contained path and verify its destination and kind."""
-        target = _resolve_existing(lexical, expected=_EXPECTED_KIND[kind])
-        self._require_contained_target(lexical, target)
         return _require_resolved_kind(lexical, target, kind=kind)
 
     def _artifact(self, lexical: Path, *, kind: _PathKind) -> Path:
@@ -203,13 +197,7 @@ class DatasetRoot:
         try:
             lexical.lstat()
         except FileNotFoundError:
-            parent = lexical.parent
-            parent_target = _resolve_existing(
-                parent,
-                expected="an existing parent directory for an optional artifact",
-            )
-            self._require_contained_target(parent, parent_target)
-            _require_resolved_kind(parent, parent_target, kind="directory")
+            self._target(lexical.parent, kind="directory")
             return None
 
         return self._artifact(lexical, kind=kind)

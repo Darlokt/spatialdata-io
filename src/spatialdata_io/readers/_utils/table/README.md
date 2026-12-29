@@ -40,7 +40,7 @@ A vendor reader owns:
 - `sparse.py` constructs canonical CSR sparse arrays with checked duplicate
   reduction in `_duplicates.py`.
 - `counts.py` selects exact count storage and constructs sparse count batches.
-- `h5ad.py` reads an owned table and checks categorical palette ownership
+- `h5ad.py` repairs owned annotations and checks categorical palette ownership
   across annotation renames.
 - `owned.py` normalizes expression in explicitly reader-owned, in-memory
   `AnnData` objects and summarizes duplicate reductions.
@@ -143,10 +143,10 @@ of `raw` here. `X=None` remains valid for metadata-only tables.
 
 ## Owned annotation frames
 
-For imported H5ADs, call `palettes = CategoricalPalettes.capture(table)`
-from `table.h5ad` after dropping unwanted source columns. Repair names in
-order and append generated columns and top-level metadata. Then call
-`palettes.validate(table)` to check both axes.
+For imported H5ADs, call `table.h5ad.sanitize_h5ad_names()` after dropping
+unwanted source columns. It records palette ownership before repairing names.
+Append generated columns and top-level metadata, then call
+`palettes.validate(table)` on the returned snapshot to check both axes.
 Each categorical column must retain its original palette association.
 
 Reader schemas own column semantics, nullability, ordering, and validation.

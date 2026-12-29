@@ -54,13 +54,6 @@ def colliding_element_names(names: Iterable[str], /) -> list[str]:
     return sorted(conflicts)
 
 
-def _follows_rule(name: str) -> bool:
-    """Return whether ``name`` satisfies SpatialData's element-name rule."""
-    return (
-        bool(name) and name not in {".", ".."} and not name.startswith("__") and _INVALID_CHARACTER.search(name) is None
-    )
-
-
 def _repair(value: str) -> str:
     """Apply the character, leading-underscore and empty-name repairs to ``value``."""
     name = _INVALID_CHARACTER.sub("_", value)
@@ -85,7 +78,7 @@ def validate_element_name(name: object, /, *, parameter: str, reserved: Collecti
         message = f"{parameter} must be a string; found {type(name).__name__}."
         raise TypeError(message)
 
-    if not _follows_rule(name):
+    if _repair(name) != name:
         message = f"{parameter} must be a valid SpatialData element name: {_RULE}; found {name!r}."
         raise ValueError(message)
 
@@ -108,10 +101,10 @@ def sanitize_element_name(value: str, /, *, source: str, parameter: str | None, 
     original and replacement and identify the override option when available.
     """
     reserved_names = {reserved_name.lower() for reserved_name in reserved}
-    if _follows_rule(value) and value.lower() not in reserved_names:
+    name = _repair(value)
+    if name == value and name.lower() not in reserved_names:
         return value
 
-    name = _repair(value)
     while name.lower() in reserved_names:
         name = _FALLBACK if name == "_" else f"{name}_"
 
@@ -138,41 +131,38 @@ def sanitize_column_names(
     # Reserve valid source names before assigning suffixes. A repaired name
     # must not displace a valid column appearing later in the header.
     forbidden = _INDEX_COLUMN if kind == "column" else None
-    taken = {name.lower() for name in reserved}
-    reserved_names = frozenset(reserved)
-    kept: list[bool] = []
+    reserved_names = set(reserved)
+    taken = {name.lower() for name in reserved_names}
+    renamed: dict[str, str] = {}
     for name in columns:
-        keep = name in reserved_names or (_follows_rule(name) and name != forbidden and name.lower() not in taken)
-        if keep:
-            taken.add(name.lower())
-        kept.append(keep)
-
-    result: list[str] = []
-    renamed: list[tuple[str, str]] = []
-    for name, keep in zip(columns, kept, strict=True):
-        if keep:
-            result.append(name)
+        if name in reserved_names:
             continue
-
         repaired = _repair(name)
-        candidate = "index" if repaired == forbidden else repaired
+        if repaired == name and name != forbidden and name.lower() not in taken:
+            taken.add(name.lower())
+        else:
+            renamed[name] = "index" if repaired == forbidden else repaired
+
+    suffixes = Counter[str]()
+    for name, base in renamed.items():
         # "_" plus a suffix would start with "__", so "_" is numbered "_1", "_2", ...
-        stem, counter = ("" if candidate == "_" else candidate), 1
+        stem = "" if base == "_" else base
+        candidate = base
         while candidate.lower() in taken:
-            candidate, counter = f"{stem}_{counter}", counter + 1
+            suffixes[stem] += 1
+            candidate = f"{stem}_{suffixes[stem]}"
         taken.add(candidate.lower())
-        result.append(candidate)
-        renamed.append((name, candidate))
+        renamed[name] = candidate
 
     if renamed:
-        pairs = ", ".join(f"{name!r} -> {candidate!r}" for name, candidate in renamed)
+        pairs = ", ".join(f"{name!r} -> {candidate!r}" for name, candidate in renamed.items())
         problem, remedy = (
             ("column names that a SpatialData table does not accept", "Rename the source columns")
             if kind == "column"
             else ("names that a SpatialData table does not accept as uns keys", "Rename them in the source")
         )
         warn_user(f"{source} has {problem}; using {pairs}. {remedy} to choose the names explicitly.")
-    return result
+    return [renamed.get(name, name) for name in columns]
 
 
 def sanitize_uns_keys(table: ad.AnnData, /, *, source: str, reserved: Collection[str] = ()) -> None:
@@ -181,8 +171,9 @@ def sanitize_uns_keys(table: ad.AnnData, /, *, source: str, reserved: Collection
     Apply :func:`sanitize_column_names` while keeping the insertion order,
     value identities and nested keys intact.
     """
-    keys = sanitize_column_names(list(table.uns), source=source, reserved=reserved, kind="uns")
-    if keys == list(table.uns):
+    original = list(table.uns)
+    keys = sanitize_column_names(original, source=source, reserved=reserved, kind="uns")
+    if keys == original:
         return
     values = list(table.uns.values())
     table.uns.clear()

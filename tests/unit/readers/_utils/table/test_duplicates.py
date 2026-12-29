@@ -67,6 +67,31 @@ class TestReduceDuplicates:
             reduce_duplicates(source)
         np.testing.assert_array_equal(source.data, np.array(values, dtype=dtype))
 
+    def test_csc_cancellation_cannot_hide_unsafe_partial_sums(self, mocker: MockerFixture) -> None:
+        # The completed sum fits, but summing positive terms first would overflow.
+        mocker.patch("spatialdata_io.readers._utils.table._duplicates._BOUND_BATCH_SIZE", 2)
+        values = np.array([np.iinfo(np.int64).max, 7, -1, 1], dtype=np.int64)
+        source = sparse.csc_array((values, [4, 0, 4, 4], [0, 0, 4]), shape=(5, 2))
+        with pytest.raises(ValueError, match="exceed int64 arithmetic"):
+            reduce_duplicates(source)
+        np.testing.assert_array_equal(source.data, [np.iinfo(np.int64).max, 7, -1, 1])
+        np.testing.assert_array_equal(source.indices, [4, 0, 4, 4])
+
+    def test_csc_duplicates_and_extrema_in_different_coordinates(self) -> None:
+        limits = np.iinfo(np.int64)
+        values = np.array([limits.max, 1, 1, limits.min, -1], dtype=np.int64)
+        source = sparse.csc_array((values, [2, 0, 0, 1, 2], [0, 3, 5]), shape=(3, 2))
+        for buffer in (source.data, source.indices, source.indptr):
+            buffer.flags.writeable = False
+
+        result = reduce_duplicates(source)
+
+        assert result.shape == (3, 2)
+        assert result.dtype == np.int64
+        np.testing.assert_array_equal(result.data, [2, limits.min, limits.max, -1])
+        np.testing.assert_array_equal(result.indices, [0, 1, 0, 1])
+        np.testing.assert_array_equal(result.indptr, [0, 1, 2, 4])
+
     def test_promoted_completed_sum_must_be_exact_in_float64(self) -> None:
         # The odd uint64 total exceeds 2**53 but fits the 64-bit reduction.
         # About 16 MiB of source buffers suffices to cross this boundary with

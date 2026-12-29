@@ -25,13 +25,11 @@ from spatialdata_io.experimental.iss._schemas import (
     RESERVED_UNS,
     TABLE_CONTEXT,
     label_ids,
-    validate_storage_key,
     validate_table,
 )
 from spatialdata_io.readers._utils.errors import reading
-from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
+from spatialdata_io.readers._utils.table.h5ad import sanitize_h5ad_names, validate_storage_key
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -72,12 +70,9 @@ def read_table(
         obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
         ids = label_ids(obs, column=label_id_column, label_dtype=label_dtype)
 
-        palettes = CategoricalPalettes.capture(table)
-        obs.columns = sanitize_column_names(
-            list(obs.columns), source="iss: the H5AD obs", reserved=(REGION_KEY, LABEL_KEY)
+        palettes = sanitize_h5ad_names(
+            table, source="iss: the H5AD", reserved_obs=(REGION_KEY, LABEL_KEY), reserved_uns=RESERVED_UNS
         )
-        var.columns = sanitize_column_names(list(var.columns), source="iss: the H5AD var")
-        sanitize_uns_keys(table, source="iss: the H5AD uns", reserved=RESERVED_UNS)
         obs[LABEL_KEY] = ids
         obs[REGION_KEY] = constant_categorical(region, len(obs))
         if "spatial" in table.obsm:

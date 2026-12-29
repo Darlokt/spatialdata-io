@@ -53,8 +53,8 @@ class TestInspectCells:
         with pytest.raises(ReaderFormatError, match="bin_type") as caught:
             inspect_cells(path, "cells")
 
-        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
-        assert caught.value.__cause__.object == b"\xff"
+        assert isinstance(caught.value.__cause__, UnicodeEncodeError)
+        assert caught.value.__cause__.object == "\udcff"
         assert any("gef-2" in note for note in caught.value.__notes__)
 
 

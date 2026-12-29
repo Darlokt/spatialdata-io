@@ -21,6 +21,7 @@ from math import prod
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_VOLUME_CHUNKS
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
 
 if TYPE_CHECKING:
     import dask.array as da
@@ -253,8 +254,7 @@ def make_image_options(
     the selected products and file formats. Axis rank and series bounds
     require the inspected source.
     """
-    # Chunk and pyramid options alone need neither Dask nor the TIFF package.
-    from spatialdata_io.readers._utils.image.axes import validate_data_axes  # noqa: PLC0415
+    # Readers that only choose chunks and pyramids need no TIFF selection code.
     from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index  # noqa: PLC0415
 
     axes = validate_data_axes(data_axes)

@@ -18,9 +18,8 @@ import pyarrow.csv as pacsv
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
-from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
+from spatialdata_io.readers._utils.table.h5ad import sanitize_h5ad_names
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -106,10 +105,7 @@ def read_spots(
         with reading(BARCODE_CONTEXT, layout.barcode_positions):
             ordinals = spot_ordinals(obs.index, barcodes)
 
-        palettes = CategoricalPalettes.capture(table)
-        obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
-        var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
-        sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
+        palettes = sanitize_h5ad_names(table, source="dbit: the H5AD", reserved_obs=OBS_COLUMNS, reserved_uns=UNS_KEYS)
 
         obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
         obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))

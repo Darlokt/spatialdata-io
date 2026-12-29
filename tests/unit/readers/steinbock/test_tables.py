@@ -38,7 +38,7 @@ def test_occupied_names(name: str) -> None:
     obs = pd.DataFrame({name: ["original"]}, index=["a"])
     var = pd.DataFrame(index=["b"])
     with pytest.raises(ReaderFormatError, match=name):
-        _prepare_names(ad.AnnData(obs=obs, var=var), obs, var, [name])
+        _prepare_names(ad.AnnData(obs=obs, var=var), [name])
 
 
 @pytest.mark.parametrize("axis", ["obs", "var"])
@@ -48,9 +48,10 @@ def test_sanitized_name_conflicts_with_index(axis: str) -> None:
     frame = obs if axis == "obs" else var
     frame["note a"] = "original"
     frame.index.name = "note_a"
+    table = ad.AnnData(obs=obs, var=var)
     with pytest.warns(UserWarning, match=r"note a"), pytest.raises(ReaderFormatError, match=rf"{axis}.*note a.*note_a"):
-        _prepare_names(ad.AnnData(obs=obs, var=var), obs, var, ["region", "cell_id"])
-    assert list(frame.columns) == ["note a"]
+        _prepare_names(table, ["region", "cell_id"])
+    assert list(getattr(table, axis).columns) == ["note a"]
 
 
 @pytest.mark.parametrize("name", ["region", "cell_id"])
@@ -58,7 +59,7 @@ def test_generated_name_conflicts_with_index(name: str) -> None:
     obs = pd.DataFrame(index=pd.Index(["a"], name=name))
     var = pd.DataFrame(index=["b"])
     with pytest.raises(ReaderFormatError, match=rf"index.*{name}"):
-        _prepare_names(ad.AnnData(obs=obs, var=var), obs, var, ["region", "cell_id"])
+        _prepare_names(ad.AnnData(obs=obs, var=var), ["region", "cell_id"])
 
 
 def test_reserved_names_and_source_embedding() -> None:
@@ -67,11 +68,11 @@ def test_reserved_names_and_source_embedding() -> None:
     table = ad.AnnData(obs=obs, var=var, uns={"my note": {"nested key": 2}})
     table.obsm["spatial"] = np.array([[2, 5]])
     with pytest.warns(UserWarning, match=r"Steinbock"):
-        _prepare_names(table, obs, var, ["region", "cell_id"])
-    assert obs["Image"].tolist() == ["a.tiff"]
-    assert obs.iloc[0, 0] == "note"
-    assert "image" not in obs
-    assert var.columns.tolist() == ["Final_Concentration___Dilution"]
+        _prepare_names(table, ["region", "cell_id"])
+    assert table.obs["Image"].tolist() == ["a.tiff"]
+    assert table.obs.iloc[0, 0] == "note"
+    assert "image" not in table.obs
+    assert table.var.columns.tolist() == ["Final_Concentration___Dilution"]
     assert table.uns["my_note"] == {"nested key": 2}
     assert "spatial" not in table.obsm
     np.testing.assert_array_equal(table.obsm["spatial_source"], [[2, 5]])

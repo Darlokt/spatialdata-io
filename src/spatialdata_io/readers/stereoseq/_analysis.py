@@ -33,7 +33,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import anndata as ad
 import numpy as np
@@ -42,8 +42,7 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
-from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
+from spatialdata_io.readers._utils.table.h5ad import sanitize_h5ad_names
 from spatialdata_io.readers.stereoseq import _schemas
 from spatialdata_io.readers.stereoseq._layout import population_stem
 
@@ -53,6 +52,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
     from anndata import AnnData
 
+    from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
     from spatialdata_io.readers.stereoseq._cells import CellCounts
     from spatialdata_io.readers.stereoseq._layout import AnalysisSource, Population
     from spatialdata_io.readers.stereoseq._square import SquareCounts
@@ -114,14 +114,9 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
         table = ad.read_h5ad(source.file)
         schema = _schemas.validate_analysis_table(table, cell=isinstance(source.population, str))
 
-        palettes = CategoricalPalettes.capture(table)
-        # The default read_h5ad mode materializes annotations; AnnData also types backed frames.
-        obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
-        obs.columns = sanitize_column_names(
-            list(obs.columns), source=f"stereoseq: the obs of {source.file.name}", reserved=_RESERVED_OBS
+        palettes = sanitize_h5ad_names(
+            table, source=f"stereoseq: {source.file.name}", reserved_obs=_RESERVED_OBS, reserved_uns=_RESERVED_UNS
         )
-        var.columns = sanitize_column_names(list(var.columns), source=f"stereoseq: the var of {source.file.name}")
-        sanitize_uns_keys(table, source=f"stereoseq: the uns of {source.file.name}", reserved=_RESERVED_UNS)
 
         if schema.sample_id is not None and schema.sample_id != source.sample_id:
             message = f"sample identity. Expected filename sample {source.sample_id!r}. Found {schema.sample_id}."

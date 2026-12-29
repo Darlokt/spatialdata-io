@@ -22,9 +22,9 @@ import pyarrow.csv as pacsv
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
-from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
+from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
+from spatialdata_io.readers._utils.table.h5ad import sanitize_h5ad_names
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary, normalize_owned_anndata
@@ -152,15 +152,10 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
         table = _read_h5ad(layout.h5ad)
         obs, var = _schemas.validate_h5ad(table)
         _schemas.validate_destinations(table, obs_keys, uns_keys)
-        palettes = CategoricalPalettes.capture(table)
         original_columns = var.columns
-        for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
-            names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
-            if frame.index.name in names and frame.index.name not in frame.columns:
-                message = f"Repaired {slot} column conflicts with index {frame.index.name!r}."
-                raise ReaderFormatError(message)
-            frame.columns = names
-        sanitize_uns_keys(table, source="curio: H5AD uns", reserved=uns_keys)
+        palettes = sanitize_h5ad_names(
+            table, source="curio: H5AD", reserved_obs=obs_keys, reserved_uns=uns_keys, protect_index=True
+        )
         xy = prepare_positions(table)
 
     if reports:
