@@ -44,7 +44,7 @@ EMBEDDED_EXTENTS = tuple("image_" + field for field in _EXTENTS)
 CENTROIDS = ("centroid-1", "centroid-0")
 PANEL = ("channel", "name")
 _OBJECT_NAME = re.compile(r"Object ([0-9]+) in (.+)", re.DOTALL)
-_MAX_DIGITS = 20
+_MAX_DIGITS = len(str(np.iinfo(np.uint64).max))
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,22 +71,31 @@ def image_metadata_types(header: Sequence[str]) -> pa.Schema:
     return pa.schema([(name, _TYPES[name]) for name in header if name in _TYPES])
 
 
-def _declaration(
-    name: str,
-    dimensions: tuple[int, int, int],
-    extents: tuple[float, float] | None,
-) -> ImageMetadata:
-    """Convert paired acquisition extents to XY spacing using native width and height."""
-    width, height, count = dimensions
-    spacing = None
-    if extents is not None:
-        spacing = (extents[0] / width, extents[1] / height)
-        if not all(math.isfinite(v) and v > 0 for v in spacing):
-            message = (
-                f"Expected finite positive acquisition sizes giving positive spacing. Found {name} extents {extents}."
-            )
+def _declarations(frame: pd.DataFrame) -> dict[str, ImageMetadata]:
+    """Interpret one typed record per acquisition, preserving literal NaN in CSV."""
+    result = {}
+    # Arrow marks only empty CSV fields null. H5AD floats use NaN for missing values.
+    missing = frame.isna()
+    for i, name in enumerate(frame["image"]):
+        dims = tuple(frame[field].iloc[i] for field in _DIMENSIONS)
+        if any(pd.isna(v) or v <= 0 for v in dims):
+            message = f"Expected positive width_px, height_px and num_channels. Found {name} dimensions {dims}."
             raise ReaderFormatError(message)
-    return ImageMetadata((height, width), count, spacing)
+        width, height, count = map(int, dims)
+        spacing = None
+        if _EXTENTS[0] in frame:
+            missing_x, missing_y = (missing[field].iloc[i] for field in _EXTENTS)
+            if missing_x != missing_y:
+                message = f"Expected both extents present or both missing. Found partial extents for {name}."
+                raise ReaderFormatError(message)
+            if not missing_x:
+                x, y = (float(frame[field].iloc[i]) for field in _EXTENTS)
+                spacing = (x / width, y / height)
+                if not all(math.isfinite(v) and v > 0 for v in spacing):
+                    message = f"Expected finite positive XY spacing. Found {name} extents {(x, y)}."
+                    raise ReaderFormatError(message)
+        result[name] = ImageMetadata((height, width), count, spacing)
+    return result
 
 
 def normalize_image_metadata(table: pa.Table, selected: set[str]) -> dict[str, ImageMetadata]:
@@ -101,27 +110,7 @@ def normalize_image_metadata(table: pa.Table, selected: set[str]) -> dict[str, I
         message = "Expected unique exact image basenames. Found empty, duplicate or NUL-containing image names."
         raise ReaderFormatError(message)
 
-    result = {}
-    for row in frame.loc[names.isin(selected)].itertuples(index=False):
-        dims = (row.width_px, row.height_px, row.num_channels)
-        if any(v is pd.NA or v == 0 for v in dims):
-            message = f"Expected positive width_px, height_px and num_channels. Found {row.image} dimensions {dims}."
-            raise ReaderFormatError(message)
-
-        extents = None
-        if "acquisition_width_um" in frame:
-            x, y = row.acquisition_width_um, row.acquisition_height_um
-            # Only an empty CSV field is absent. Literal NaN must fail.
-            if (x is pd.NA) != (y is pd.NA):
-                message = (
-                    f"Expected both acquisition extents or two empty fields. Found partial extents for {row.image}."
-                )
-                raise ReaderFormatError(message)
-            if x is not pd.NA:
-                extents = (x, y)
-
-        result[row.image] = _declaration(row.image, dims, extents)
-    return result
+    return _declarations(frame.loc[names.isin(selected)])
 
 
 def _complete(frame: pd.DataFrame, fields: tuple[str, ...]) -> bool:
@@ -138,19 +127,18 @@ def _real(column: pd.Series) -> bool:
     return pd.api.types.is_integer_dtype(column.dtype) or pd.api.types.is_float_dtype(column.dtype)
 
 
-def _embedded_fields(obs: pd.DataFrame) -> list[str]:
-    """Require positive integer dimensions whenever H5AD rows include acquisition extents."""
+def embedded_metadata(obs: pd.DataFrame) -> dict[str, ImageMetadata]:
+    """Require one consistent declaration per image, including repeated missing values."""
     extents = _complete(obs, EMBEDDED_EXTENTS)
     if not _complete(obs, EMBEDDED_DIMENSIONS):
         if extents:
             message = f"Expected {EMBEDDED_DIMENSIONS!s}. Found embedded extents without dimensions."
             raise ReaderFormatError(message)
-        return []
+        return {}
 
     for field in EMBEDDED_DIMENSIONS:
-        values = obs[field]
-        if not pd.api.types.is_integer_dtype(values.dtype) or values.isna().any() or values.le(0).any():
-            message = f"Expected positive non-null integers. Found invalid {field}."
+        if not pd.api.types.is_integer_dtype(obs[field].dtype):
+            message = f"Expected integer image dimensions. Found invalid {field}."
             raise ReaderFormatError(message)
     fields = list(EMBEDDED_DIMENSIONS)
     if extents:
@@ -159,38 +147,19 @@ def _embedded_fields(obs: pd.DataFrame) -> list[str]:
             if not _real(obs[field]):
                 message = f"Expected numeric acquisition extents. Found invalid {field}."
                 raise ReaderFormatError(message)
-    return fields
 
-
-def embedded_metadata(obs: pd.DataFrame, groups: Mapping[str, NDArray[np.intp]]) -> dict[str, ImageMetadata]:
-    """Require one consistent declaration per image, including repeated missing values."""
-    fields = _embedded_fields(obs)
-    if not fields:
-        return {}
-
-    extents = EMBEDDED_EXTENTS[0] in fields
-    data = obs[fields]
-    result = {}
-    for name, rows in groups.items():
-        subset = data.iloc[rows]
-        inconsistent = subset.nunique(dropna=False).gt(1)
-        if inconsistent.any():
-            message = (
-                f"Expected constant metadata per acquisition. "
-                f"Found {name} varies in {inconsistent.index[inconsistent].tolist()}."
-            )
-            raise ReaderFormatError(message)
-        width, height, count = (int(subset[field].iloc[0]) for field in EMBEDDED_DIMENSIONS)
-        sizes = None
-        if extents:
-            x, y = (subset[field].iloc[0] for field in EMBEDDED_EXTENTS)
-            if pd.isna(x) != pd.isna(y):
-                message = f"Expected both extents present or both missing. Found partial extents for {name}."
-                raise ReaderFormatError(message)
-            if not pd.isna(x):
-                sizes = (float(x), float(y))
-        result[name] = _declaration(name, (width, height, count), sizes)
-    return result
+    # The exporter repeats the same images.csv record on each measured object.
+    records = obs[["Image", *fields]].drop_duplicates()
+    owners = records["Image"]
+    if not owners.is_unique:
+        owner = owners[owners.duplicated()].iloc[0]
+        varies = records.loc[owners.eq(owner), fields].nunique(dropna=False).gt(1)
+        message = (
+            f"Expected constant metadata per acquisition. Found {owner} varies in {varies.index[varies].tolist()}."
+        )
+        raise ReaderFormatError(message)
+    records.columns = ["image", *(field.removeprefix("image_") for field in fields)]
+    return _declarations(records)
 
 
 def _text(values: pd.Series | pd.Index) -> bool:
@@ -211,12 +180,7 @@ def validate_table(table: ad.AnnData) -> tuple[pd.DataFrame, pd.DataFrame]:
         message = "Steinbock requires eager H5AD data frames."
         raise TypeError(message)
     for axis, frame in (("obs", obs), ("var", var)):
-        if (
-            not frame.columns.is_unique
-            or not _text(frame.columns)
-            or not frame.index.is_unique
-            or not _text(frame.index)
-        ):
+        if any(not names.is_unique or not _text(names) for names in (frame.columns, frame.index)):
             message = f"Expected unique nonempty text names. Found invalid {axis} identifiers or columns."
             raise ReaderFormatError(message)
 
@@ -232,12 +196,11 @@ def validate_table(table: ad.AnnData) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def _check_destinations(table: ad.AnnData) -> None:
     """Reserve the position and linkage fields while allowing one original spatial embedding."""
+    reserved = {"spatial_pixels", "spatial"}
+    if "spatial" in table.obsm:
+        reserved.add("spatial_source")
     for key in table.obsm:
-        if (
-            key.lower() == "spatial_pixels"
-            or (key.lower() == "spatial" and key != "spatial")
-            or ("spatial" in table.obsm and key.lower() == "spatial_source")
-        ):
+        if key != "spatial" and key.lower() in reserved:
             message = f"Expected unambiguous free position destinations. Found occupied obsm[{key!r}]."
             raise ReaderFormatError(message)
     for key in (POSITIONS_KEY, TableModel.ATTRS_KEY):
@@ -282,7 +245,8 @@ def instance_identifiers(obs: pd.DataFrame, maxima: Mapping[str, int]) -> list[i
         digits = match[1].lstrip("0")
         identifier = int(digits) if 0 < len(digits) <= _MAX_DIGITS else 0
         if not 0 < identifier <= maxima[name]:
-            message = f"Expected a positive ID up to {maxima[name]}. Found label {digits[:21] or '0'} in {name}."
+            preview = digits[: _MAX_DIGITS + 1] or "0"
+            message = f"Expected a positive ID up to {maxima[name]}. Found label {preview} in {name}."
             raise ReaderFormatError(message)
         result.append(identifier)
     return result

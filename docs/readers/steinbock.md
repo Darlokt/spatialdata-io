@@ -240,6 +240,9 @@ Images and masks need matching YX dimensions and one series per TIFF.
 The reader uses level zero, preserves singleton X and Y, drops other
 singleton axes and adds a missing image C. RGB and non-singleton extra
 axes fail. Masks can use uint16 or other integer widths.
+Every image and mask plane used at level zero must have top-left orientation
+(TIFF tag 274 absent or set to 1). The reader rejects other orientations
+because a flip or rotation can misalign measurements even when YX sizes match.
 
 :::{dropdown} Check panel names and H5AD annotations
 
@@ -250,6 +253,9 @@ axes fail. Masks can use uint16 or other integer widths.
   `channel_name` strings must be unique and present among complete,
   unique OME channel names. Reordered subsets are valid. Fallback OME
   IDs and panel-free exports cannot establish marker correspondence.
+  Even in these cases, each measured feature needs a channel. The number
+  of features cannot exceed the plane count of any selected image or the
+  declared input channel count when reading a table without images.
 - Invalid annotation names and top-level `uns` keys are sanitized with a
   warning. Conflicts with generated columns, index names, existing links
   or position declarations fail. Renames cannot detach or reassign a
@@ -270,8 +276,10 @@ The H5AD equivalents use an `image_` prefix. Supply width, height and
 channel count together or omit them. Extents require dimensions.
 Two missing extents, including NaNs, mean unknown. Repeated values and
 missingness must agree within each acquisition. Dimensions must match
-the rasters. Input counts must agree but can exceed exported plane counts
-after filtering.
+the rasters. Both declarations of `num_channels` must agree when present.
+[External preprocessing](https://github.com/BodenmillerGroup/steinbock/blob/848fc5ed547c5c98f25d69b29b75de9be9824f3c/steinbock/preprocessing/_cli/external.py#L94-L143)
+records the input count before panel filtering. An OME export can therefore
+have fewer planes than declared. More planes indicate inconsistent sources.
 :::
 
 ### Import metadata

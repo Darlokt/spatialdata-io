@@ -109,7 +109,7 @@ def _reconcile_acquisitions(
         )
         raise ReaderFormatError(message)
 
-    metadata = embedded_metadata(obs, groups)
+    metadata = embedded_metadata(obs)
     panel = measured_channels(var)
     maxima = {}
     regions = {}
@@ -117,17 +117,21 @@ def _reconcile_acquisitions(
         if name in metadata:
             item.grid.add_metadata(metadata[name], source="H5AD")
         image = item.image
+        available = item.grid.image_channels or item.grid.input_channels
+        if available is not None and len(var) > available:
+            message = f"Expected at most {available} intensity columns. Found {len(var)} measured features for {name}."
+            raise ReaderFormatError(message)
         if panel is not None and image is not None and image.named and (missing := panel.difference(image.channels)):
             message = (
                 f"Expected every measured channel_name in the named OME image. "
-                f"Found {name} missing {sorted(missing)[:5]} in {image.source.file}."
+                f"Found {name} missing {sorted(missing)[:5]} in the OME image."
             )
             raise ReaderFormatError(message)
         if item.labels is None:
             message = "A linked table requires mask targets."
             raise RuntimeError(message)
         maxima[name] = np.iinfo(item.labels.dtype).max
-        regions[name] = item.grid.acquisition.key
+        regions[name] = item.grid.acquisition.key("cell_labels")
     return maxima, regions
 
 
@@ -200,8 +204,8 @@ def _positions(
             message = f"Expected zero-based pixel centres within YX {grid.shape}. Found centroids outside {name!r}."
             raise ReaderFormatError(message)
         pixels[name] = f"regionprops_{grid.acquisition.token}"
-        if physical is not None and grid.calibration is not None:
-            calibration = grid.calibration
+        calibration = grid.calibration
+        if physical is not None and calibration is not None:
             frames[name] = grid.frame
             evidence[grid.frame] = f"{calibration.source} XY {calibration.spacing} micrometer/pixel"
             # Scaling this indexed copy leaves the native pixel coordinates intact.

@@ -31,13 +31,13 @@ def test_exact_pairs_and_order(tmp_path: Path) -> None:
     with pytest.warns(UserWarning, match=r"a b"):
         layout = discover_layout(
             tmp_path,
-            selected=frozenset({"fullres_image", "cell_labels"}),
+            elements=("fullres_image", "cell_labels"),
             mask_directory=None,
             table_file=None,
             path_policy="strict",
         )
     assert [a.name for a in layout.acquisitions] == ["_.tiff", "a b.tiff", "a.s.tiff", "a.tiff", "a_pixels.tiff"]
-    assert [a.key for a in layout.acquisitions] == [
+    assert [a.key("cell_labels") for a in layout.acquisitions] == [
         "cell_labels__",
         "cell_labels_a_b",
         "cell_labels_a.s",

@@ -196,3 +196,23 @@ def test_label_safe_pyramids(tmp_path: Path) -> None:
     assert isinstance(pair.labels["cell_labels"], DataArray)
     with pytest.raises(ValueError, match=r"64-bit"):
         steinbock(tmp_path, elements=["cell_labels"], scale_factors=(2,))
+
+
+def test_orientation_of_each_contributing_plane(tmp_path: Path) -> None:
+    image, mask = _pair(tmp_path)
+    pixels = np.zeros((2, 8, 12), dtype=np.uint16)
+    tifffile.imwrite(
+        image, pixels, photometric="minisblack", metadata={"axes": "CYX"}, extratags=[(274, "H", 1, 1, False)]
+    )
+    tifffile.imwrite(mask, pixels[0], extratags=[(274, "H", 1, 4, False)])
+    with pytest.raises(ReaderFormatError, match=r"orientation.*4") as caught:
+        steinbock(tmp_path, elements=["cell_labels"])
+    assert any(str(mask) in note for note in caught.value.__notes__)
+
+    with tifffile.TiffFile(image, mode="r+") as source:
+        page = source.pages[1]
+        assert isinstance(page, tifffile.TiffPage)
+        page.tags[274].overwrite(2)
+    with pytest.raises(ReaderFormatError, match=r"orientation.*2.*IFD 1") as caught:
+        steinbock(tmp_path, elements=["fullres_image"])
+    assert any(str(image) in note for note in caught.value.__notes__)

@@ -25,7 +25,7 @@ from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.steinbock._layout import MaskSource
+from spatialdata_io.readers.steinbock._layout import Segmented
 from spatialdata_io.readers.steinbock._metadata import Grid, read_image_metadata
 from spatialdata_io.readers.steinbock._schemas import IMAGE_METADATA_CONTEXT
 
@@ -37,7 +37,8 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
-    from spatialdata_io.readers.steinbock._layout import ImageLayout, ImageSource, MaskLayout
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.steinbock._layout import ImageOnly, Layout
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
@@ -49,7 +50,6 @@ _MASK_CONTEXT = SourceIdentity("steinbock", "mask")
 class Image:
     """Native channels and whether they carry measured marker names."""
 
-    source: ImageSource
     data: Array
     channels: list[str]
     named: bool
@@ -64,61 +64,77 @@ class Rasters:
     labels: Array | None
 
 
-def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
-    """Create lazy native rasters and one mutable grid per acquisition.
+def _read_raster(path: ArtifactFile, *, mask: bool) -> tuple[Array, TiffMetadata]:
+    """Read the native plane grid without applying an implicit rotation or reflection."""
+    axes, identity = (_LABEL_AXES, _MASK_CONTEXT) if mask else (_IMAGE_AXES, _IMAGE_CONTEXT)
+    metadata = inspect_tiff(path, include_base_planes=True)
+    level = select_level(metadata, None, 0)
+    for plane in level.storage.planes:
+        if plane.orientation not in (None, 1):
+            message = (
+                f"Expected top-left TIFF planes. Found orientation {plane.orientation} "
+                f"in {plane.path} IFD {plane.index}."
+            )
+            raise ReaderFormatError(message)
+    raster = read_tiff(level, identity=identity)
+    try:
+        data = normalize_raster_axes(raster.data, raster.axes, target_axes=axes, add_missing=() if mask else ("c",))
+    except ValueError as error:
+        message = f"Expected scientific 2D axes {axes}, with only singleton extra dimensions. Found {error!s}."
+        raise ReaderFormatError(message) from error
+    if mask and data.dtype.kind not in {"i", "u"}:
+        message = f"Expected integer mask pixels. Found dtype {data.dtype}."
+        raise ReaderFormatError(message)
+    return data, metadata
 
-    A selected mask fixes the YX extent for its paired image. Reconcile
-    optional CSV metadata here and leave the grid open to evidence from
-    the table before assigning a physical frame.
-    """
-    metadata = layout.metadata
-    records = read_image_metadata(metadata, {a.name for a in layout.acquisitions}) if metadata is not None else {}
-    result = {}
-    for acquisition in layout.acquisitions:
-        data, tiff = _read_raster(acquisition)
-        grid = Grid(acquisition, (int(data.shape[-2]), int(data.shape[-1])), len(layout.acquisitions) > 1)
-        if row := records.get(acquisition.name):
-            with reading(IMAGE_METADATA_CONTEXT, metadata):
-                grid.add_metadata(row, source="images.csv")
 
-        if not isinstance(acquisition, MaskSource):
-            result[acquisition.name] = Rasters(grid, _image(acquisition, data, tiff, grid), None)
-            continue
-
-        with reading(_MASK_CONTEXT, tiff.path):
-            if data.dtype.kind not in {"i", "u"}:
-                message = f"Expected integer mask pixels. Found dtype {data.dtype}."
-                raise ReaderFormatError(message)
+def _inspect(acquisition: ImageOnly | Segmented) -> Rasters:
+    """Establish the native grid from a mask when selected, otherwise from the image."""
+    if isinstance(acquisition, Segmented):
+        with reading(_MASK_CONTEXT, acquisition.mask):
+            labels, tiff = _read_raster(acquisition.mask, mask=True)
+            grid = Grid(acquisition, (int(labels.shape[0]), int(labels.shape[1])))
             x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
             grid.add_sizes((x, y), source="mask OME")
+        path = acquisition.image
+        if path is None:
+            return Rasters(grid, None, labels)
+    else:
+        labels = grid = None
+        path = acquisition.image
 
-        paired = acquisition.image
-        image = None
-        if paired is not None:
-            pixels, info = _read_raster(paired)
-            image = _image(paired, pixels, info, grid)
-        result[acquisition.name] = Rasters(grid, image, data)
-    return result
-
-
-def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
-    """Check the image against its acquisition grid and distinguish marker names from fallback IDs."""
-    with reading(_IMAGE_CONTEXT, tiff.path):
-        if isinstance(grid.acquisition, MaskSource) and data.shape[-2:] != grid.shape:
-            message = f"Expected mask YX {grid.shape} of {grid.acquisition.name}. Found image YX {data.shape[-2:]}."
+    with reading(_IMAGE_CONTEXT, path):
+        data, tiff = _read_raster(path, mask=False)
+        shape = (int(data.shape[1]), int(data.shape[2]))
+        if grid is None:
+            grid = Grid(acquisition, shape)
+        elif shape != grid.shape:
+            message = f"Expected mask YX {grid.shape} of {acquisition.name}. Found image YX {shape}."
             raise ReaderFormatError(message)
-
         channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False)
         if channels is None or tiff.ome is None:
             message = "Expected a Steinbock OME-TIFF export. Found no OME metadata."
             raise ReaderFormatError(message)
-
+        # Fallback IDs label planes but cannot identify measured markers.
+        named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
+        grid.image_channels = len(channels)
         x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
         grid.add_sizes((x, y), source="image OME")
+    return Rasters(grid, Image(data, channels, named), labels)
 
-    # The shared helper falls back to unique IDs if any name is missing or repeated.
-    named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
-    return Image(source, data, channels, named)
+
+def inspect_rasters(layout: Layout) -> dict[str, Rasters]:
+    """Check selected TIFFs and sidecar declarations before opening the potentially large table."""
+    metadata = layout.metadata
+    records = read_image_metadata(metadata, {a.name for a in layout.acquisitions}) if metadata is not None else {}
+    result = {}
+    for acquisition in layout.acquisitions:
+        item = _inspect(acquisition)
+        if row := records.get(acquisition.name):
+            with reading(IMAGE_METADATA_CONTEXT, metadata):
+                item.grid.add_metadata(row, source="images.csv")
+        result[acquisition.name] = item
+    return result
 
 
 def build_rasters(
@@ -133,12 +149,13 @@ def build_rasters(
     labels = {}
     for item in rasters.values():
         grid = item.grid
-        transform = Identity() if grid.calibration is None else Scale(list(grid.calibration.spacing), axes=("x", "y"))
+        calibration = grid.calibration
+        transform = Identity() if calibration is None else Scale(list(calibration.spacing), axes=("x", "y"))
         image = item.image
 
         factors = None
         if item.labels is not None:
-            key = grid.acquisition.key
+            key = grid.acquisition.key("cell_labels")
             factors = options.label_scale_factors(item.labels, element=key)
             labels[key] = Labels2DModel.parse(
                 item.labels,
@@ -149,9 +166,10 @@ def build_rasters(
             )
 
         if image is not None:
+            key = grid.acquisition.key("fullres_image")
             if item.labels is None:
-                factors = options.image_scale_factors(image.data, element=image.source.key)
-            images[image.source.key] = Image2DModel.parse(
+                factors = options.image_scale_factors(image.data, element=key)
+            images[key] = Image2DModel.parse(
                 image.data,
                 dims=_IMAGE_AXES,
                 c_coords=image.channels,
@@ -161,29 +179,3 @@ def build_rasters(
                 transformations={grid.frame: transform},
             )
     return images, labels
-
-
-def _read_raster(source: ImageSource | MaskSource) -> tuple[Array, TiffMetadata]:
-    """Read the only series lazily, preserving image channels and the native YX grid."""
-    if isinstance(source, MaskSource):
-        target_axes, context = _LABEL_AXES, _MASK_CONTEXT
-    else:
-        target_axes, context = _IMAGE_AXES, _IMAGE_CONTEXT
-
-    with reading(context, source.file):
-        metadata = inspect_tiff(source.file)
-    with reading(context, metadata.path):
-        raster = read_tiff(select_level(metadata, None, 0), identity=context)
-        try:
-            array = normalize_raster_axes(
-                raster.data,
-                tuple(axis.lower() for axis in raster.axes),
-                target_axes=target_axes,
-                add_missing=("c",) if "c" in target_axes else (),
-            )
-        except ValueError as error:
-            message = (
-                f"Expected scientific 2D axes {target_axes}, with only singleton extra dimensions. Found {error!s}."
-            )
-            raise ReaderFormatError(message) from error
-    return array, metadata

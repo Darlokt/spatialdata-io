@@ -409,6 +409,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Steinbock](docs/readers/steinbock.md#image-and-mask-requirements)
+  rejects flipped or rotated TIFF planes and detects impossible channel
+  counts even when marker names are unavailable. Filtered images and
+  reordered subsets of measured features remain supported.
+
 - [seqFISH](docs/readers/seqfish.md#coordinates-and-transformations) checks
   TIFF orientation on the planes that supply the full-resolution image or
   mask. This catches flipped channels in linked OME-TIFF files and ignores

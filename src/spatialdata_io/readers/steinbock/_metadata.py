@@ -34,33 +34,38 @@ from spatialdata_io.readers.steinbock._schemas import (
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.steinbock._layout import ImageSource, MaskSource
+    from spatialdata_io.readers.steinbock._layout import Acquisition
     from spatialdata_io.readers.steinbock._schemas import ImageMetadata
 
 
 def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, ImageMetadata]:
     """Return the normalized ``images.csv`` records of the ``selected`` image names."""
-    with reading(IMAGE_METADATA_CONTEXT, path), open_csv_stream(path) as source:
-        types = image_metadata_types(csv_header(source))
-        source.seek(0)
-        table = pacsv.read_csv(
-            source,
-            read_options=pacsv.ReadOptions(use_threads=False),
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            # Only an empty extent is missing; an empty image name stays an empty string.
-            convert_options=pacsv.ConvertOptions(
-                column_types=types, include_columns=types.names, null_values=[""], strings_can_be_null=False
-            ),
-        )
     with reading(IMAGE_METADATA_CONTEXT, path):
+        with open_csv_stream(path) as source:
+            types = image_metadata_types(csv_header(source))
+            source.seek(0)
+            table = pacsv.read_csv(
+                source,
+                read_options=pacsv.ReadOptions(use_threads=False),
+                parse_options=pacsv.ParseOptions(newlines_in_values=True),
+                # Only an empty extent is missing; an empty image name stays an empty string.
+                convert_options=pacsv.ConvertOptions(
+                    column_types=types, include_columns=types.names, null_values=[""], strings_can_be_null=False
+                ),
+            )
         return normalize_image_metadata(table, selected)
+
+
+type _Source = Literal["images.csv", "H5AD", "image OME"]
+# In order of preference. Mask spacing constrains these sources but cannot calibrate a grid.
+CALIBRATION_SOURCES: dict[_Source, str] = {"images.csv": "images_csv", "H5AD": "h5ad", "image OME": "image_ome"}
 
 
 @dataclass(frozen=True, slots=True)
 class Calibration:
     """Complete XY spacing in micrometres per pixel and its origin."""
 
-    source: Literal["images.csv", "H5AD", "image OME"]
+    source: _Source
     spacing: tuple[float, float]
 
 
@@ -73,44 +78,49 @@ class Grid:
     transforms are built only after the table is inspected.
     """
 
-    acquisition: ImageSource | MaskSource
+    acquisition: Acquisition
     shape: tuple[int, int]
-    multiple: bool
-    calibration: Calibration | None = field(default=None, init=False)
-    _count: int | None = field(default=None, init=False)
+    image_channels: int | None = None
+    input_channels: int | None = field(default=None, init=False)
     _sizes: dict[str, tuple[float | None, float | None]] = field(default_factory=dict, init=False)
+
+    @property
+    def calibration(self) -> Calibration | None:
+        """Choose the first complete source independently of inspection order."""
+        for source in CALIBRATION_SOURCES:
+            x, y = self._sizes.get(source, (None, None))
+            if x is not None and y is not None:
+                return Calibration(source, (x, y))
+        return None
 
     @property
     def frame(self) -> str:
         """Keep independent local origins distinct even for equal scales."""
         if self.calibration is None:
             return f"pixels_{self.acquisition.token}"
-        return f"um_{self.acquisition.token}" if self.multiple else "global"
+        return f"um_{self.acquisition.token}" if self.acquisition.multiple else "global"
 
     def add_metadata(self, row: ImageMetadata, *, source: Literal["images.csv", "H5AD"]) -> None:
         """Compare input channel counts across declarations, allowing filtered OME planes."""
-        if row.shape != self.shape or (self._count is not None and row.count != self._count):
-            channels = f" and images.csv num_channels {self._count}" if self._count is not None else ""
+        if row.shape != self.shape or (self.input_channels is not None and row.count != self.input_channels):
+            channels = f" and images.csv num_channels {self.input_channels}" if self.input_channels is not None else ""
             message = (
                 f"Expected raster YX {self.shape}{channels}. "
                 f"Found {source} {self.acquisition.name} YX {row.shape}, num_channels {row.count}."
             )
             raise ReaderFormatError(message)
-        self._count = row.count
+        if self.image_channels is not None and self.image_channels > row.count:
+            message = (
+                f"Expected at most num_channels={row.count} planes for {self.acquisition.name}. "
+                f"Found {self.image_channels} in the OME image."
+            )
+            raise ReaderFormatError(message)
+        self.input_channels = row.count
         if row.spacing_um is not None:
             self.add_sizes(row.spacing_um, source=source)
 
-    def add_sizes(
-        self,
-        sizes: tuple[float | None, float | None],
-        *,
-        source: Literal["mask OME", "image OME", "images.csv", "H5AD"],
-    ) -> None:
-        """Compare overlapping axes and retain one complete XY spacing in micrometres.
-
-        Mask OME spacing only constrains other declarations. Prefer acquisition
-        extents over rounded image OME spacing and the CSV over embedded extents.
-        """
+    def add_sizes(self, sizes: tuple[float | None, float | None], *, source: _Source | Literal["mask OME"]) -> None:
+        """Check all overlapping axes and the full extent of each usable calibration."""
         for origin, reference in self._sizes.items():
             try:
                 require_matching_pixel_sizes(sizes, reference, axes="xy")
@@ -129,11 +139,3 @@ class Grid:
                     f"Found {self.acquisition.name} {source} {axis} size {n}, spacing {s}."
                 )
                 raise ReaderFormatError(message)
-
-        # Prefer acquisition extents to OME rounding, with the CSV authoritative.
-        if (
-            self.calibration is None
-            or source == "images.csv"
-            or (source == "H5AD" and self.calibration.source == "image OME")
-        ):
-            self.calibration = Calibration(source, (x, y))

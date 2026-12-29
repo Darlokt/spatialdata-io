@@ -21,7 +21,8 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.steinbock._layout import MaskLayout, discover_layout, validate_selection
+from spatialdata_io.readers.steinbock._layout import discover_layout
+from spatialdata_io.readers.steinbock._metadata import CALIBRATION_SOURCES
 from spatialdata_io.readers.steinbock._rasters import build_rasters, inspect_rasters
 from spatialdata_io.readers.steinbock._tables import link_table, read_table
 
@@ -30,11 +31,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
-    from spatialdata_io.readers.steinbock._layout import Element, ImageLayout
+    from spatialdata_io.readers.steinbock._layout import Element, TableSource
     from spatialdata_io.readers.steinbock._rasters import Rasters
-
-
-_CALIBRATION_SOURCES = {"images.csv": "images_csv", "H5AD": "h5ad", "image OME": "image_ome"}
 
 
 def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared raster choices.
@@ -64,6 +62,8 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
         choices replaces that default. ``fullres_image`` reads ``ome/*.ome.tiff``,
         ``cell_labels`` reads integer masks and ``table`` reads the concatenated
         H5AD together with its masks. Every selected family must be complete.
+        TIFF planes must have top-left orientation. Measured features must fit
+        the channel counts of the selected sources.
     mask_directory
         Flat directory of ``*.tiff`` segmentations, default ``masks/``.
         With a table, supply both overrides or omit both. The caller asserts
@@ -142,31 +142,28 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     >>> metadata["acquisitions"][acquisition]["spacing_xy_um"]
     [0.5, 2.5]
     """
-    selected = validate_selection(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)
 
     layout = discover_layout(
-        path, selected=selected, mask_directory=mask_directory, table_file=table_file, path_policy=path_policy
+        path, elements=elements, mask_directory=mask_directory, table_file=table_file, path_policy=path_policy
     )
     rasters = inspect_rasters(layout)
-    path_h5ad = layout.table if isinstance(layout, MaskLayout) else None
-    table = read_table(path_h5ad, rasters) if path_h5ad is not None else None
+    source = layout.table
+    table = read_table(source.file, rasters) if source is not None else None
 
     # Embedded acquisition extents can complete the calibration used by both rasters.
     images, labels = build_rasters(rasters, options)
-    tables = {"table": link_table(table, path_h5ad)} if path_h5ad is not None and table is not None else {}
+    tables = {"table": link_table(table, source.file)} if source is not None and table is not None else {}
     result = SpatialData(images=images, labels=labels, tables=tables)
     metadata = set_reader_provenance(result.attrs, reader="steinbock")
-    _publish_metadata(metadata, layout, rasters, explicit=table_file is not None)
+    _publish_metadata(metadata, rasters, source)
     return result
 
 
 def _publish_metadata(
     metadata: dict[str, JsonValue],
-    layout: ImageLayout | MaskLayout,
     rasters: Mapping[str, Rasters],
-    *,
-    explicit: bool,
+    source: TableSource | None,
 ) -> None:
     """Link emitted products to final grids by the same literal filenames as H5AD rows."""
     acquisitions: dict[str, JsonValue] = {}
@@ -183,14 +180,14 @@ def _publish_metadata(
             acquisitions[name] = {
                 "frame": frame,
                 "units": "micrometer",
-                "calibration_source": _CALIBRATION_SOURCES[calibration.source],
+                "calibration_source": CALIBRATION_SOURCES[calibration.source],
                 "spacing_xy_um": list(calibration.spacing),
             }
 
         if item.image is not None:
-            elements[item.image.source.key] = {"acquisition_id": name}
+            elements[grid.acquisition.key("fullres_image")] = {"acquisition_id": name}
         if item.labels is not None:
-            elements[grid.acquisition.key] = {"acquisition_id": name}
+            elements[grid.acquisition.key("cell_labels")] = {"acquisition_id": name}
 
     if missing:
         warn_user(
@@ -198,13 +195,10 @@ def _publish_metadata(
             f"Keeping their pixel frames, starting with {missing[0]}. See attrs['spatialdata_io']['acquisitions']."
         )
 
-    if isinstance(layout, MaskLayout) and layout.table is not None:
+    if source is not None:
         table: dict[str, JsonValue] = {
-            "source": {
-                "mask_directory": layout.mask_name,
-                "table_file": layout.table.name if explicit else "cells.h5ad",
-            },
-            "pairing": "explicit" if explicit else "default",
+            "source": {"mask_directory": source.mask_name, "table_file": source.filename},
+            "pairing": source.pairing,
             "pixel_membership_checked": False,
         }
         if len(acquisitions) == 1:

@@ -141,6 +141,7 @@ def test_nullable_numeric_xy() -> None:
 def test_invalid_acquisition_fields(key: str, value: str | float) -> None:
     obs = pd.DataFrame(
         {
+            "Image": ["a"],
             "image_width_px": [12],
             "image_height_px": [8],
             "image_num_channels": [3],
@@ -150,10 +151,10 @@ def test_invalid_acquisition_fields(key: str, value: str | float) -> None:
     )
     obs["image_" + key] = value
     with pytest.raises(ReaderFormatError):
-        embedded_metadata(obs, {"a": np.array([0])})
+        embedded_metadata(obs)
 
 
 def test_extents_need_dimensions() -> None:
     obs = pd.DataFrame({"image_acquisition_width_um": [6], "image_acquisition_height_um": [20]})
     with pytest.raises(ReaderFormatError, match=r"without dimensions"):
-        embedded_metadata(obs, {})
+        embedded_metadata(obs)

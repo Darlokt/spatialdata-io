@@ -263,10 +263,14 @@ def test_renamed_sources_and_mixed_calibration(tmp_path: Path) -> None:
         for key in ("fullres_image_a_b", "cell_labels_a_b"):
             assert json_object(metadata, "elements", key)["acquisition_id"] == "a b.tiff"
         for raster in (data.images["fullres_image_a_b"], data.labels["cell_labels_a_b"]):
-            assert set(get_transformation(raster, get_all=True)) == {"um_a_b"}
+            frames = get_transformation(raster, get_all=True)
+            assert isinstance(frames, dict)
+            assert set(frames) == {"um_a_b"}
             check_grid(raster, "um_a_b", first=(0.25, 1.25), spacing=(0.5, 2.5))
         for raster in (data.images["fullres_image_a_pixels"], data.labels["cell_labels_a_pixels"]):
-            assert set(get_transformation(raster, get_all=True)) == {"pixels_a_pixels"}
+            frames = get_transformation(raster, get_all=True)
+            assert isinstance(frames, dict)
+            assert set(frames) == {"pixels_a_pixels"}
             check_grid(raster, "pixels_a_pixels", first=(0.5, 0.5), spacing=(1, 1))
         assert set(data.tables["table"].obsm) == {"spatial_pixels"}
 
@@ -275,7 +279,8 @@ def test_renamed_sources_and_mixed_calibration(tmp_path: Path) -> None:
     ("field", "values", "match"),
     [
         ("image_acquisition_width_um", [12, 6, 12, 60], "varies"),
-        ("image_acquisition_width_um", [12, 6, 12, np.nan], "varies"),
+        ("image_acquisition_width_um", [12, 6, 12, np.nan], "a.tiff varies.*image_acquisition_width_um"),
+        ("image_num_channels", [3, 2**53, 3, 2**53 + 1], "a.tiff varies.*image_num_channels"),
         ("image_acquisition_width_um", [12, 60, 12, 60], "H5AD and images.csv"),
         ("image_num_channels", [3, 2, 3, 2], "num_channels"),
         ("image_height_px", [7, 8, 7, 8], "raster YX"),
@@ -538,6 +543,13 @@ def test_staged_table_path_and_logical_names(tmp_path: Path) -> None:
     assert str(tmp_path) not in str(absolute.attrs)
     assert absolute.tables["table"].obs_names.equals(result.tables["table"].obs_names)
 
+    local.unlink()
+    local.symlink_to(external.rename(root / "payload"))
+    discovered = steinbock(root, elements="all")
+    record = json_object(discovered.attrs, "spatialdata_io", "elements", "table")
+    assert record["pairing"] == "default"
+    assert record["source"] == {"mask_directory": "masks", "table_file": "cells.h5ad"}
+
 
 def test_centroid_free_ome_validation(tmp_path: Path) -> None:
     root = write_project(tmp_path, ("a",))
@@ -621,3 +633,29 @@ def test_all_complete_families(tmp_path: Path) -> None:
 def test_docstring_steinbock(tmp_path: Path, run_docstring: RunDocstring) -> None:
     write_project(tmp_path / "project", staged=True)
     run_docstring(steinbock)
+
+
+def test_exported_planes_cannot_exceed_input_channels(tmp_path: Path) -> None:
+    root = write_project(tmp_path, ("a",))
+    sidecar = root / "images.csv"
+    sidecar.write_text("image,width_px,height_px,num_channels\na.tiff,12,8,1\n", encoding="utf-8")
+    with pytest.raises(ReaderFormatError, match=r"num_channels.*a.tiff") as caught:
+        steinbock(root, elements=["fullres_image"])
+    assert any(str(sidecar) in note for note in caught.value.__notes__)
+
+
+@pytest.mark.parametrize("source", ["H5AD", "OME"])
+def test_measurements_must_fit_even_without_marker_names(tmp_path: Path, source: str) -> None:
+    root = write_project(tmp_path, ("a",))
+    path = root / "cells.h5ad"
+    table = ad.read_h5ad(path)
+    table.var = pd.DataFrame(index=["0", "1"])
+    if source == "H5AD":
+        (root / "images.csv").unlink()
+        table.obs["image_num_channels"] = 1
+    else:
+        tifffile.imwrite(root / "ome/a.ome.tiff", np.zeros((8, 12), dtype=np.float32))
+    table.write_h5ad(path)
+    with pytest.raises(ReaderFormatError, match=r"2 measured.*a.tiff") as caught:
+        steinbock(root, elements=["table"] if source == "H5AD" else None)
+    assert any(str(path) in note for note in caught.value.__notes__)

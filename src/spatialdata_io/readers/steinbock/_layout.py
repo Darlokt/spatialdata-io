@@ -21,64 +21,71 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.steinbock._schemas import CELL_TABLE, IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
 Element = Literal["fullres_image", "cell_labels", "table"]
 _LAYOUT = SourceIdentity("steinbock", "project")
-_IMAGES = SourceIdentity("steinbock", "OME images")
-_MASKS = SourceIdentity("steinbock", "masks")
+_TABLE = "cells.h5ad"
 _PAIRING_ERROR = "For a linked table, specify both mask_directory and table_file or omit both."
 
 
 @dataclass(frozen=True, slots=True)
-class ImageSource:
-    """One OME export identified by its original TIFF name and final key."""
+class Acquisition:
+    """One literal TIFF owner and the shared discriminator for its products and frames."""
 
     name: str
     token: str
+    multiple: bool
+
+    def key(self, product: Literal["fullres_image", "cell_labels"]) -> str:
+        """Use bare product names for a single acquisition."""
+        return f"{product}_{self.token}" if self.multiple else product
+
+
+@dataclass(frozen=True, slots=True)
+class ImageOnly(Acquisition):
+    """Image without a selected segmentation."""
+
+    image: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class Segmented(Acquisition):
+    """Required mask and its optional paired image."""
+
+    mask: ArtifactFile
+    image: ArtifactFile | None
+
+
+@dataclass(frozen=True, slots=True)
+class TableSource:
+    """The measured segmentation and its concatenated observations."""
+
     file: ArtifactFile
-    key: str
-
-
-@dataclass(frozen=True, slots=True)
-class MaskSource:
-    """One segmentation and its image when both products are selected."""
-
-    name: str
-    token: str
-    file: ArtifactFile
-    key: str
-    image: ImageSource | None
-
-
-@dataclass(frozen=True, slots=True)
-class ImageLayout:
-    """Only OME images are selected."""
-
-    acquisitions: tuple[ImageSource, ...]
-    metadata: ArtifactFile | None
-
-
-@dataclass(frozen=True, slots=True)
-class MaskLayout:
-    """Every measurement target has a validated mask."""
-
-    acquisitions: tuple[MaskSource, ...]
-    metadata: ArtifactFile | None
-    table: ArtifactFile | None
+    filename: str
     mask_name: str
+    pairing: Literal["default", "explicit"]
 
 
-def validate_selection(
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """Selected acquisitions in literal filename order and their shared declarations."""
+
+    acquisitions: tuple[ImageOnly | Segmented, ...]
+    metadata: ArtifactFile | None
+    table: TableSource | None
+
+
+def _validate_selection(
     elements: Sequence[Element] | Literal["all"] | None,
     mask_directory: str | Path | None,
     table_file: str | Path | None,
@@ -89,8 +96,7 @@ def validate_selection(
     Matching filenames alone cannot establish that they describe the same cells.
     """
     products = get_args(Element)
-    selection = select_elements(elements, products)
-    selected = frozenset[Element](products) if selection is None else selection
+    selected = select_elements(elements, products) or frozenset[Element](products)
     for name, value in (("mask_directory", mask_directory), ("table_file", table_file)):
         if value is not None and not isinstance(value, str | Path):
             message = f"{name} must be a string or Path."
@@ -114,112 +120,95 @@ def validate_selection(
 
 
 def _files(
-    root: DatasetRoot, product: Literal["fullres_image", "cell_labels"], override: Path | None = None
+    root: DatasetRoot, family: Literal["ome", "masks"], directory: Path | None = None
 ) -> dict[str, ArtifactFile]:
     """Index visible files by original acquisition name, preserving the literal TIFF stem."""
-    context, suffix, default = (
-        (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
-    )
+    suffix = ".ome.tiff" if family == "ome" else ".tiff"
+    context = SourceIdentity("steinbock", family)
     with reading(context):
-        if override is None:
-            folder = root.directory(default)
+        if directory is None:
+            folder = root.directory(family)
         else:
-            root, folder = root.caller_directory(override)
+            root, folder = root.caller_directory(directory)
+    with reading(context, folder):
+        files = {
+            entry.name.removesuffix(suffix) + ".tiff": root.file(entry)
+            for entry in list_directory(folder)
+            if not entry.name.startswith(".") and entry.name.endswith(suffix)
+        }
+        if not files:
+            message = f"Expected at least one <stem>{suffix}. Found no matching files."
+            raise ReaderFormatError(message)
+        return files
 
-    files = {
-        entry.name.removesuffix(suffix) + ".tiff": root.file(entry)
-        for entry in list_directory(folder)
-        if not entry.name.startswith(".") and entry.name.endswith(suffix)
-    }
+
+def _acquisitions(images: dict[str, ArtifactFile], masks: dict[str, ArtifactFile]) -> tuple[ImageOnly | Segmented, ...]:
+    """Pair by literal filename before repairing the shared stem for keys and frames."""
+    if images and masks and images.keys() != masks.keys():
+        message = (
+            f"Expected one image and mask per acquisition. "
+            f"Found images without masks {sorted(images.keys() - masks.keys())[:5]}, "
+            f"masks without images {sorted(masks.keys() - images.keys())[:5]}."
+        )
+        raise ReaderFormatError(message)
+
+    files = masks or images
     if not files:
-        message = f"Expected at least one <stem>{suffix}. Found no matching files."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, folder)
-        raise failure
-    return files
-
-
-def _available(
-    root: DatasetRoot, mask_directory: str | Path | None, table_file: str | Path | None
-) -> frozenset[Element]:
-    """Resolve complete families and enforce paired segmentation overrides."""
-    names = {p.name for p in list_directory(root.path)}
-    products: set[Element] = set()
-    if "ome" in names:
-        products.add("fullres_image")
-    if mask_directory is not None or "masks" in names:
-        products.add("cell_labels")
-    if table_file is not None or "cells.h5ad" in names:
-        if mask_directory is not None and table_file is None:
-            raise ValueError(_PAIRING_ERROR)
-        products.update(("table", "cell_labels"))
-    if not products:
         message = "Expected images or masks. Found no available elements."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, root.path)
-        raise failure
-    return frozenset(products)
+        raise ReaderFormatError(message)
+    tokens = {
+        name: sanitize_element_name(name.removesuffix(".tiff"), source="Steinbock acquisition", parameter=None)
+        for name in sorted(files)
+    }
+    if collisions := colliding_element_names(tokens.values()):
+        message = f"Expected distinct names ignoring case after sanitization. Found colliding stems {collisions[:5]}."
+        raise ReaderFormatError(message)
+    multiple = len(files) > 1
+    return tuple(
+        Segmented(name, token, multiple, masks[name], images.get(name))
+        if masks
+        else ImageOnly(name, token, multiple, images[name])
+        for name, token in tokens.items()
+    )
 
 
 def discover_layout(
     path: str | Path,
     *,
-    selected: frozenset[Element] | Literal["all"],
+    elements: Sequence[Element] | Literal["all"] | None,
     mask_directory: str | Path | None,
     table_file: str | Path | None,
     path_policy: PathPolicy,
-) -> ImageLayout | MaskLayout:
-    """Match flat export directories by literal acquisition names.
-
-    Require identical image and mask inventories when both are selected.
-    Assign output keys in filename order and check for collisions before
-    opening any TIFFs or the optional H5AD.
-    """
+) -> Layout:
+    """Resolve each selected family once, including masks required by discovered tables."""
+    selected = _validate_selection(elements, mask_directory, table_file)
     with reading(_LAYOUT):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    if selected == "all":
-        selected = _available(root, mask_directory, table_file)
-    images = _files(root, "fullres_image") if "fullres_image" in selected else {}
+        if selected == "all":
+            names = {p.name for p in list_directory(root.path)}
+            want_images = "ome" in names
+            want_table = table_file is not None or _TABLE in names
+            want_masks = mask_directory is not None or "masks" in names or want_table
+            if want_table and mask_directory is not None and table_file is None:
+                raise ValueError(_PAIRING_ERROR)
+        else:
+            want_images = "fullres_image" in selected
+            want_table = "table" in selected
+            want_masks = "cell_labels" in selected
+
     directory = Path(mask_directory).expanduser() if mask_directory is not None else None
-    masks = _files(root, "cell_labels", directory) if "cell_labels" in selected else {}
-    if images and masks and images.keys() != masks.keys():
-        message = (
-            f"Expected one image and mask per acquisition. "
-            f"Found images without masks {sorted(images.keys() - masks.keys())[:5]}, masks without images "
-            f"{sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, root.path)
-        raise failure
-
-    files = masks or images
-    image_sources: list[ImageSource] = []
-    mask_sources: list[MaskSource] = []
-    for name in sorted(files):
-        token = sanitize_element_name(name.removesuffix(".tiff"), source="Steinbock acquisition", parameter=None)
-        suffix = f"_{token}" if len(files) > 1 else ""
-        image = ImageSource(name, token, images[name], "fullres_image" + suffix) if images else None
-        if masks:
-            mask_sources.append(MaskSource(name, token, masks[name], "cell_labels" + suffix, image))
-        elif image is not None:
-            image_sources.append(image)
-
-    # Every family and frame role uses a distinct prefix and the same token.
-    collisions = colliding_element_names(source.key for source in mask_sources or image_sources)
-    if collisions:
-        message = f"Expected distinct names ignoring case after sanitization. Found colliding keys {collisions[:5]}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, root.path)
-        raise failure
-
+    images = _files(root, "ome") if want_images else {}
+    masks = _files(root, "masks", directory) if want_masks else {}
+    with reading(_LAYOUT, root.path):
+        acquisitions = _acquisitions(images, masks)
     with reading(IMAGE_METADATA_CONTEXT):
         metadata = root.optional_file("images.csv")
-    if not masks:
-        return ImageLayout(tuple(image_sources), metadata)
     table = None
-    if "table" in selected:
+    if want_table:
         with reading(CELL_TABLE):
-            table = root.file("cells.h5ad") if table_file is None else root.caller_file(table_file)
-    return MaskLayout(
-        tuple(mask_sources), metadata, table, (directory.name or root.path.name) if directory is not None else "masks"
-    )
+            if table_file is not None and directory is not None:
+                file = root.caller_file(table_file)
+                table = TableSource(file, file.name, directory.name or root.path.name, "explicit")
+            else:
+                table = TableSource(root.file(_TABLE), _TABLE, "masks", "default")
+    return Layout(acquisitions, metadata, table)
