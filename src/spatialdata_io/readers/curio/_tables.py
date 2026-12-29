@@ -65,32 +65,27 @@ def _read_report(
             include_columns=schema.names,
             null_values=[""] if nullable else [],
             strings_can_be_null=nullable,
-            true_values=["TRUE"],
-            false_values=["FALSE"],
         ),
     )
     _schemas.validate_fields(data)
     return data.to_pandas(types_mapper=pd.ArrowDtype)
 
 
-def _read_metrics(path: ArtifactFile) -> tuple[pd.DataFrame, bool]:
-    """Return metrics in standard column order and the matching TSV row convention."""
+def _read_metrics(path: ArtifactFile) -> pd.DataFrame:
+    """Keep the three named metric columns in standard order, including empty values."""
     with reading(METRICS, path), open_csv_stream(path) as source:
-        schema, r_row_names = _schemas.metric_types(csv_header(source))
+        schema = _schemas.metric_types(csv_header(source))
         frame = _read_report(source, schema, dialect="csv")
         metrics = frame[list(_schemas.METRIC_COLUMNS)]
         _schemas.validate_metrics(metrics)
-        return prepare_anndata_dataframe(metrics), r_row_names
+        return prepare_anndata_dataframe(metrics)
 
 
-def _read_cluster_features(path: ArtifactFile, *, r_row_names: bool = False) -> pd.DataFrame:
-    """Keep Seurat row names separate from gene symbols, which may repeat."""
+def _read_cluster_features(path: ArtifactFile) -> pd.DataFrame:
+    """Keep all named fields and repeated rows in report order."""
     with reading(CLUSTER_FEATURES, path), open_csv_stream(path) as source:
         columns = csv_header(source, delimiter="\t")
-        frame = _read_report(source, _schemas.cluster_feature_types(columns, r_row_names=r_row_names), nullable=True)
-        if r_row_names:
-            frame = frame.set_index("").rename_axis(None)
-            _schemas.validate_ids(frame.index, "Seurat marker row names")
+        frame = _read_report(source, _schemas.cluster_feature_types(columns), nullable=True)
         return prepare_anndata_dataframe(frame)
 
 
@@ -112,11 +107,11 @@ def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
     return pd.Categorical(labels, categories=labels.unique())
 
 
-def _add_moran(var: pd.DataFrame, original_columns: pd.Index, path: ArtifactFile, *, r_row_names: bool = False) -> None:
+def _add_moran(var: pd.DataFrame, original_columns: pd.Index, path: ArtifactFile) -> None:
     """Match a unique subset of features and leave unlisted statistics missing."""
     with reading(MORAN, path), open_csv_stream(path) as source:
         columns = csv_header(source, delimiter="\t")
-        report = _read_report(source, _schemas.moran_types(columns, r_row_names=r_row_names))
+        report = _read_report(source, _schemas.moran_types(columns))
         stats = report.set_index(report.columns[0])
         ids = stats.index
         _schemas.validate_ids(ids, "Moran feature IDs")
@@ -170,9 +165,9 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
 
     if reports:
         obs["cluster"] = _cluster_labels(table.obs_names, reports.clusters)
-        table.uns[METRICS_KEY], r_row_names = _read_metrics(reports.metrics)
-        table.uns[FEATURES_KEY] = _read_cluster_features(reports.cluster_features, r_row_names=r_row_names)
-        _add_moran(var, original_columns, reports.moran, r_row_names=r_row_names)
+        table.uns[METRICS_KEY] = _read_metrics(reports.metrics)
+        table.uns[FEATURES_KEY] = _read_cluster_features(reports.cluster_features)
+        _add_moran(var, original_columns, reports.moran)
 
     circles = make_circles(xy, table.obs_names)
     obs["region"] = constant_categorical(CIRCLES, table.n_obs)

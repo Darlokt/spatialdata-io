@@ -46,8 +46,8 @@ def curio(
     Returns
     -------
     SpatialData
-        ``tables["table"]`` contains the imported expression as finite canonical
-        CSR array ``X`` in source bead and feature order. Its categorical
+        ``tables["table"]`` stores expression in ``X`` as a sparse CSR array
+        in the original bead and feature order. Its categorical
         ``obs["region"]`` links to ``shapes["spot_circles"]`` through the
         original bead IDs in ``obs["bead_id"]``. The staged H5AD filename prefix
         is stored in ``attrs["spatialdata_io"]["dataset"]["sample_id"]``.
@@ -59,9 +59,8 @@ def curio(
         5 µm. Circles depict capture locations.
 
         With analysis, ``obs["cluster"]`` categories follow first appearance
-        in H5AD bead order. ``var`` gains float64 Moran statistics and, for R
-        reports, an optional boolean variability flag. Unlisted features have
-        missing values. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
+        in H5AD bead order. ``var`` gains float64 Moran statistics with NaN for
+        unlisted features. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
         are ordered text DataFrames.
 
     Raises
@@ -84,11 +83,11 @@ def curio(
 
     Notes
     -----
-    All data are eager. The reader owns the loaded table and preserves other
-    layers, raw and embeddings. The optional source ``spatial`` must equal
-    ``X_spatial`` exactly. Only primary Seeker pixels have the stated calibration.
-    See the :doc:`Curio guide </readers/curio>` for supported analysis
-    schemas and storage limits.
+    The H5AD and any selected reports load into memory. The reader preserves
+    layers, ``raw`` and other embeddings. If ``obsm["spatial"]`` exists, it must match
+    ``obsm["X_spatial"]`` exactly. The calibration applies only to original
+    Seeker pixels. See the :doc:`Curio guide </readers/curio>` for file
+    requirements and troubleshooting.
 
     References
     ----------

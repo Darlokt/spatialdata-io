@@ -409,10 +409,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
-- [Curio Seeker](docs/readers/curio.md#report-formats) reads R row names
-  in analysis reports and preserves the Seurat variability flag as boolean.
-  Missing H5AD axes and ambiguous coordinate key spellings now fail before
-  linkage.
+- [Curio Seeker](docs/readers/curio.md#supported-layouts) now rejects H5AD
+  files missing `obs` or `var`. Without `var`, earlier versions could
+  silently assign sequential feature IDs.
 
 - [DBiT](docs/readers/dbit.md#supported-layouts) rejects incomplete or
   misplaced quotes in the axis map. Previously, a truncated field could

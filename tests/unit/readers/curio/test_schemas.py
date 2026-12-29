@@ -63,24 +63,9 @@ class TestReportTypes:
         with pytest.raises(ReaderFormatError):
             cluster_feature_types(("gene", "cluster", name))
 
-    @pytest.mark.parametrize(
-        "fields",
-        [
-            ("", "Value", "Category"),
-            ("", "Values", "Metric", "Category"),
-            ("", "Value", "Values", "Category"),
-            ("Values", "", "Category"),
-        ],
-    )
-    def test_invalid_or_ambiguous_r_metrics(self, fields: tuple[str, ...]) -> None:
+    def test_metrics_require_named_fields(self) -> None:
         with pytest.raises(ReaderFormatError, match="header"):
-            metric_types(fields)
-
-    def test_r_reports_require_seurat_fields(self) -> None:
-        with pytest.raises(ReaderFormatError, match="cluster"):
-            cluster_feature_types(("gene", "type"), r_row_names=True)
-        with pytest.raises(ReaderFormatError, match="MoransI_observed"):
-            moran_types(("id", "I"), r_row_names=True)
+            metric_types(("", "Values", "Category"))
 
     def test_no_positional_metric_fallback(self) -> None:
         with pytest.raises(ReaderFormatError) as caught:

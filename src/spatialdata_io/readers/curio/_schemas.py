@@ -1,15 +1,12 @@
 """Validate Seeker's decoded H5AD and the supported analysis fields.
 
-The public pipeline scripts use R row names for metrics and both
-feature reports. The named-column layout is a separate reader convention.
-Treat IDs and marker annotations as literal text in both layouts.
+Bead IDs, feature IDs and cluster labels are literal strings. Metrics
+and defining features retain text values. Only Moran statistics are
+numeric. The report schemas describe the layout tested by this reader.
 
 References
 ----------
-https://github.com/wzheng0520/curio_pipeline/blob/252c9a2bd3ec7334068f6d26f2065dd1228d6da5/bin/genmetrics.R#L85-L139
-https://github.com/wzheng0520/curio_pipeline/blob/252c9a2bd3ec7334068f6d26f2065dd1228d6da5/bin/analysis.R#L148-L158
-https://stat.ethz.ch/R-manual/R-devel/library/utils/html/write.table.html
-https://github.com/satijalab/seurat/blob/v4.3.0/R/preprocessing.R#L3820-L3829
+https://spatialomics.umn.edu/analysis/data-deliverables
 """
 
 from __future__ import annotations
@@ -78,50 +75,39 @@ def validate_destinations(table: ad.AnnData, obs_keys: tuple[str, ...], uns_keys
         raise ReaderFormatError(message)
 
 
-def _check_header(columns: tuple[str, ...], *, required: tuple[str, ...] = ()) -> None:
-    """Require named roles while allowing extra fields in any order."""
+def _check_header(columns: tuple[str, ...]) -> None:
+    """Require nonempty names without NUL in named report fields."""
     if not columns or any(not name or "\x00" in name for name in columns):
         message = f"Expected nonempty named fields without NUL. Found invalid header {columns[:10]!r}."
         raise ReaderFormatError(message)
-    if not set(required).issubset(columns):
-        message = f"Expected named columns {required!r}. Found columns {columns[:10]!r}."
+
+
+def metric_types(columns: tuple[str, ...]) -> pa.Schema:
+    """Validate the three named roles and read all supplied fields as text."""
+    _check_header(columns)
+    if not set(METRIC_COLUMNS).issubset(columns):
+        message = f"Expected named columns {METRIC_COLUMNS!r}. Found columns {columns[:10]!r}."
         raise ReaderFormatError(message)
+    return pa.schema([(name, pa.string()) for name in columns])
 
 
-def metric_types(columns: tuple[str, ...]) -> tuple[pa.Schema, bool]:
-    """Normalize write.csv row names and Values without guessing unnamed fields."""
-    r_row_names = columns[:1] == ("",) and "Values" in columns and not {"Metric", "Value"}.intersection(columns)
-    if r_row_names:
-        columns = ("Metric", *("Value" if field == "Values" else field for field in columns[1:]))
-    _check_header(columns, required=METRIC_COLUMNS)
-    return pa.schema([(name, pa.string()) for name in columns]), r_row_names
-
-
-def cluster_feature_types(columns: tuple[str, ...], *, r_row_names: bool = False) -> pa.Schema:
+def cluster_feature_types(columns: tuple[str, ...]) -> pa.Schema:
     """Retain the complete text report with its original storage keys."""
-    _check_header(columns, required=("gene", "cluster") if r_row_names else ())
+    _check_header(columns)
     for name in columns:
         if name in {"_index", ".", "..", "zarr.json"} or "/" in name:
             message = f"Expected storable AnnData report headers. Found unsafe column {name!r}."
             raise ReaderFormatError(message)
-    if r_row_names:
-        columns = ("", *columns)
     return pa.schema([(name, pa.string()) for name in columns])
 
 
-def moran_types(columns: tuple[str, ...], *, r_row_names: bool = False) -> pa.Schema:
-    """R omits the row-name header, while named exports include a feature ID field."""
-    if r_row_names:
-        columns = ("", *columns)
-    _check_header(columns[1:], required=("MoransI_observed",) if r_row_names else ())
+def moran_types(columns: tuple[str, ...]) -> pa.Schema:
+    """Read the first field as feature IDs even when its header is blank."""
+    _check_header(columns[1:])
     if "\x00" in columns[0] or "zarr.json" in columns[1:]:
         message = f"Expected storable Moran fields. Found invalid header {columns[:10]!r}."
         raise ReaderFormatError(message)
-    fields = [
-        (name, pa.bool_() if r_row_names and name == "moransi.spatially.variable" else pa.float64())
-        for name in columns[1:]
-    ]
-    return pa.schema([(columns[0], pa.string()), *fields])
+    return pa.schema([(columns[0], pa.string()), *((name, pa.float64()) for name in columns[1:])])
 
 
 def validate_fields(data: pa.Table) -> None:
@@ -132,7 +118,7 @@ def validate_fields(data: pa.Table) -> None:
             if pc.call_function("any", [matches]).as_py():
                 message = f"Expected text without NUL characters. Found NUL in {name!r}."
                 raise ReaderFormatError(message)
-        elif pa.types.is_floating(column.type):
+        else:
             finite = pc.call_function("is_finite", [column])
             if column.null_count or pc.call_function("all", [finite]).as_py() is False:
                 message = f"Expected finite float64 Moran statistics. Found invalid statistic {name!r}."
