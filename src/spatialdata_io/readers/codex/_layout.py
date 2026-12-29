@@ -32,12 +32,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._akoya._images import inspect_scan
-from spatialdata_io.readers._akoya._labels import MaskSource
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._akoya._labels import MaskProduct, MaskSource, resolve_masks
+from spatialdata_io.readers._akoya._layout import file_id
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
-from spatialdata_io.readers._utils.paths.discovery import require_unique_path
 from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_image, read_montage_names
-from spatialdata_io.readers.codex._inventory import IMAGE_CONTEXT, LAYOUT_CONTEXT, collect_inventory, marker_id
+from spatialdata_io.readers.codex._inventory import IMAGE_CONTEXT, LAYOUT_CONTEXT, collect_inventory
 from spatialdata_io.readers.codex._schemas import CELL_TABLE
 
 if TYPE_CHECKING:
@@ -86,21 +86,13 @@ class ScanReference:
 
 
 @dataclass(frozen=True, slots=True)
-class RegionMask:
-    """A selected segmentation bound to its output name."""
-
-    key: str
-    source: MaskSource
-
-
-@dataclass(frozen=True, slots=True)
 class RasterSource:
     """A reference grid with its selected image and segmentation products."""
 
     acquisition_id: str
     reference: TiffImage | ScanReference
     image_key: str | None
-    mask: RegionMask | None
+    mask: MaskProduct | None
 
     @property
     def image(self) -> TiffImage | QpiScan:
@@ -191,12 +183,6 @@ def _selected_tables(
     return result
 
 
-def _file_id(path: ArtifactFile) -> tuple[int, int]:
-    """Identify a physical file across staged symlinks and hard links."""
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino
-
-
 def _montage_labels(path: Path, inventory: Inventory, count: int) -> tuple[str, ...] | None:
     """Share the nearest channelNames.txt across montages, checking each grid independently."""
     with reading(_CHANNEL_CONTEXT):
@@ -209,7 +195,7 @@ def _montage_labels(path: Path, inventory: Inventory, count: int) -> tuple[str, 
         key = inventory.sidecar_ids.get(found)
         if key is None:
             sidecar = inventory.root.file(found)
-            key = _file_id(sidecar)
+            key = file_id(sidecar)
             inventory.sidecar_ids[found] = key
             if key not in inventory.montage_names:
                 inventory.montage_names[key] = read_montage_names(sidecar)
@@ -224,7 +210,7 @@ def _montage_labels(path: Path, inventory: Inventory, count: int) -> tuple[str, 
 def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
     """Reject multiple uses of one physical file, including symlink and hard-link aliases."""
     with reading(LAYOUT_CONTEXT, path):
-        key = _file_id(path)
+        key = file_id(path)
         if key in used:
             message = "Expected independent selected artifacts. Found the same file in multiple roles or regions."
             raise ReaderFormatError(message)
@@ -234,8 +220,7 @@ def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
 def _marker_planes(choices: ImageCandidates) -> tuple[list[Path], tuple[tuple[int, int, str], ...]]:
     """Order one region by numeric cycle and channel, rejecting duplicate acquisitions."""
     ordered = []
-    for path, match in choices.markers:
-        marker = marker_id(match)
+    for path, marker in choices.markers:
         if marker is None:
             message = (
                 f"Expected positive cycle and channel numbers and a nonblank marker name safe for portable metadata. "
@@ -297,7 +282,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
         elif choices.markers:
             paths, markers = _marker_planes(choices)
         else:
-            paths = [require_unique_path(choices.montages or choices.files, search_path=root.path)]
+            paths = [choices.single_file(root.path)]
 
         files = (root.caller_file(override),) if override is not None else tuple(root.file(p) for p in paths)
 
@@ -326,7 +311,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
                 reference = replace(reference, source=replace(montage, labels=names))
 
     prefix = choices.prefix
-    labels = RegionMask(prefix + "cell_labels", mask) if mask is not None else None
+    labels = MaskProduct(prefix + "cell_labels", mask) if mask is not None else None
     return RasterSource(choices.acquisition_id, reference, prefix + "fullres_image" if emit else None, labels)
 
 
@@ -353,21 +338,6 @@ def _bind(own: set[str], other: set[str], requested: tuple[str, ...] | None, *, 
     del result["flat"]
     result[owners.pop()] = "flat"
     return result
-
-
-def _order(inventory: Inventory, regions: tuple[str, ...] | None, available: set[str]) -> tuple[str, ...]:
-    """Require the requested population in caller order or use all declared regions."""
-    order = regions or tuple(sorted(available))
-    if not order:
-        message = "Expected a cell table or stitched image. Found no matching regions."
-        raise FileNotFoundError(errno.ENOENT, message, str(inventory.root.path))
-    if set(order) - available:
-        message = f"Expected available regions {sorted(available)}. Found requested regions {order}."
-        raise ReaderFormatError(message)
-    if inventory.explicit and len(order) != 1:
-        msg = "File overrides require exactly one selected CODEX region."
-        raise ValueError(msg)
-    return order
 
 
 def _require_family(order: tuple[str, ...], bindings: dict[str, str], role: str) -> None:
@@ -470,24 +440,6 @@ def _scan_association(
         return scan.stem
 
 
-def _masks(
-    root: DatasetRoot,
-    label_files: Mapping[str, str | Path] | None,
-    labels_to_image: Mapping[str, Affine] | None,
-    used: set[tuple[int, int]],
-) -> tuple[dict[str, MaskSource], set[Path]]:
-    """Exclude anonymous mask entries by spelling and reserve every mask by file identity."""
-    masks: dict[str, MaskSource] = {}
-    excluded: set[Path] = set()
-    for name, value in (label_files or {}).items():
-        with reading(SourceIdentity("codex", "segmentation mask")):
-            file = root.caller_file(value)
-        _claim(file, used)
-        masks[name] = MaskSource.from_affine(file, (labels_to_image or {}).get(name))
-        excluded.add(root.path / Path(value).expanduser())
-    return masks, excluded
-
-
 def _check_references(
     inventory: Inventory, order: tuple[str, ...], image_ids: dict[str, str], masks: dict[str, MaskSource]
 ) -> None:
@@ -501,9 +453,46 @@ def _check_references(
             f"Expected distinct output keys, select one reference with regions or fullres_image_file. "
             f"Found competing image selectors {selected}."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, IMAGE_CONTEXT, inventory.root.path)
-        raise failure
+        with reading(IMAGE_CONTEXT, inventory.root.path):
+            raise ReaderFormatError(message)
+
+
+def _bind_regions(  # noqa: PLR0913 - Image and population coverage depend on the requested outputs.
+    inventory: Inventory,
+    regions: tuple[str, ...] | None,
+    masks: dict[str, MaskSource],
+    *,
+    cells: bool,
+    emit: bool,
+    explicit: bool,
+) -> tuple[tuple[str, ...], dict[str, str], dict[str, str]]:
+    """Bind anonymous exports before filtering, then require coverage for explicit products."""
+    populations = set(inventory.tables) if cells else set()
+    references = set(inventory.regions) if emit else inventory.regions.keys() & masks.keys()
+    with reading(LAYOUT_CONTEXT, inventory.root.path):
+        table_ids = _table_bindings(inventory, populations, regions)
+        image_ids = _bind(references, populations, regions, explicit=inventory.image_file is not None)
+        available = table_ids.keys() | image_ids.keys() if emit or not cells else set(table_ids)
+        order = regions or tuple(sorted(available))
+        if not order:
+            message = "Expected a cell table or stitched image. Found no matching regions."
+            raise FileNotFoundError(errno.ENOENT, message, str(inventory.root.path))
+        if set(order) - available:
+            message = f"Expected available regions {sorted(available)}. Found requested regions {order}."
+            raise ReaderFormatError(message)
+        if inventory.explicit and len(order) != 1:
+            msg = "File overrides require exactly one selected CODEX region."
+            raise ValueError(msg)
+
+    _check_references(inventory, order, image_ids, masks)
+    if inventory.table_file is not None or (explicit and cells):
+        with reading(CELL_TABLE):
+            _require_family(order, table_ids, "a cell table")
+    if inventory.image_file is not None or (explicit and emit):
+        with reading(IMAGE_CONTEXT):
+            _require_family(order, image_ids, "an image")
+
+    return order, {name: table_ids[name] for name in order if name in table_ids}, image_ids
 
 
 def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretation choices.
@@ -535,7 +524,11 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
         root, supplied = DatasetRoot.open_input(path, path_policy=path_policy)
 
     used: set[tuple[int, int]] = set()
-    masks, excluded = _masks(root, label_files, labels_to_image, used)
+    with reading(SourceIdentity("codex", "segmentation mask")):
+        masks = resolve_masks(root, label_files or {}, labels_to_image or {})
+    for mask in masks.values():
+        _claim(mask.path, used)
+    excluded: set[Path] = {root.path / Path(value).expanduser() for value in (label_files or {}).values()}
     inventory = collect_inventory(
         root,
         supplied,
@@ -547,28 +540,14 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
         masks=excluded,
     )
 
-    images = inventory.regions
-    populations = set(inventory.tables) if cells else set()
-    references = set(images) if emit else images.keys() & masks.keys()
-    with reading(LAYOUT_CONTEXT, root.path):
-        table_ids = _table_bindings(inventory, populations, regions)
-        image_ids = _bind(references, populations, regions, explicit=inventory.image_file is not None)
-        available = table_ids.keys() | image_ids.keys() if emit or not cells else set(table_ids)
-        order = _order(inventory, regions, available)
-
-    _check_references(inventory, order, image_ids, masks)
-    if inventory.table_file is not None or (elements is not None and cells):
-        with reading(CELL_TABLE):
-            _require_family(order, table_ids, "a cell table")
-    if inventory.image_file is not None or (elements is not None and emit):
-        with reading(IMAGE_CONTEXT):
-            _require_family(order, image_ids, "an image")
+    order, table_ids, image_ids = _bind_regions(
+        inventory, regions, masks, cells=cells, emit=emit, explicit=elements is not None
+    )
 
     target = table_target if elements is None or "table" in elements else None
     circles = elements is None or "cell_circles" in elements
     sources: list[CellRegion | ImageRegion] = []
-    selected = {name: table_ids[name] for name in order if name in table_ids}
-    selected_tables = _selected_tables(inventory, selected, compensation, used)
+    selected_tables = _selected_tables(inventory, table_ids, compensation, used)
 
     for name in order:
         image_id = image_ids.get(name)
@@ -600,9 +579,8 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
             sources.append(ImageRegion(name, raster))
         else:
             message = f"Expected a table or image. Found {name}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, LAYOUT_CONTEXT, root.path)
-            raise failure
+            with reading(LAYOUT_CONTEXT, root.path):
+                raise ReaderFormatError(message)
 
     with reading(_EXPERIMENT_CONTEXT):
         experiment = None if experiment_file is None else root.caller_file(experiment_file)

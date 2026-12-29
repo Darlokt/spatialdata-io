@@ -71,6 +71,12 @@ class TestProfileChannels:
             ProfileChannel("CD3", 1, 2, 100.0, 520.0),
         )
 
+    def test_cim_rejects_repeated_acquisition_slot(self) -> None:
+        duplicate = CIM_PROFILE.replace("<Index>2</Index>", "<Index>1</Index>")
+        document, _ = parse_description(_description(f"<ScanProfile>{duplicate}</ScanProfile>"), page_index=0)
+        with pytest.raises(ReaderFormatError, match="cycle 1, channel 1"):
+            profile_channels(document)
+
     def test_cim_dye_and_marker_class_from_named_fields(self) -> None:
         profile = (
             "<ScanProfile><ExperimentV4><Cycles><Cycle><Index>2</Index><Channels>"

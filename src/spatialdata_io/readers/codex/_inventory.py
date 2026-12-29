@@ -22,6 +22,8 @@ invocation's inventory.
 
 References
 ----------
+- `Akoya, Processor input tiles
+  <https://help.codex.bio/codex/processor/technical-notes/expected-input>`_
 - `Akoya, Processor outputs
   <https://help.codex.bio/codex/processor/technical-notes/expected-output>`_
 - `Akoya, regional CSV and FCS measurements
@@ -38,11 +40,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, group_scans, is_qptiff
+from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, group_scans, is_qptiff, scan_stem
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
-from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
-from spatialdata_io.readers.codex._schemas import CELL_TABLE
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
+from spatialdata_io.readers.codex._schemas import CELL_TABLE, portable_region
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -54,11 +56,13 @@ _TABLE_SIDECARS = frozenset({"channels.csv", "channelnames_report.csv", "tilemap
 _IMAGE_SUFFIXES = frozenset({".tif", ".tiff", ".btf"})
 _EXPORT_SUFFIXES = _IMAGE_SUFFIXES.union(_CELL_FORMATS, {".qptiff", ".xpd", ".json", ".txt"})
 _REGION = re.compile(r"reg([0-9]+)", re.IGNORECASE)
-_MARKER = re.compile(r"(reg[0-9]+)_cyc([0-9]+)_cha?([0-9]+)_(.*)\.tiff?", re.IGNORECASE | re.DOTALL)
-_MONTAGE = re.compile(r"(reg[0-9]+)_montage\.tiff?", re.IGNORECASE)
+_MARKER = re.compile(r"(reg[0-9]+)_cyc(.*)", re.IGNORECASE | re.DOTALL)
+_MEASUREMENT = re.compile(r"([0-9]+)_cha?([0-9]+)_(.+)", re.IGNORECASE | re.DOTALL)
+_MONTAGE = re.compile(r"(reg[0-9]+)_montage", re.IGNORECASE)
+_TILE = re.compile(r"(?:reg[0-9]+_X[0-9]+_Y[0-9]+_t[0-9]+_z[0-9]+_c|[0-9]+_[0-9]+_Z[0-9]+_CH)[0-9]+", re.IGNORECASE)
 _SCAN_REGION = re.compile(r"(?:^|[^a-z0-9])(reg[0-9]+)(?![a-z0-9])", re.IGNORECASE)
 _TABLE = re.compile(r"(?:^|_)(reg[0-9]+)_(?:un)?compensated\.(?:csv|fcs)$", re.IGNORECASE)
-_MASK = re.compile(r"(?:^|[_-])(?:mask|labels)(?:\.ome|\.er)?\.(?:tiff?|btf|qptiff)$", re.IGNORECASE)
+_MASK = re.compile(r"(?:^|[_-])(?:mask|labels)\Z", re.IGNORECASE)
 _PROCESSING_RUN = re.compile(r"processed_.+", re.IGNORECASE)
 _SEGMENTATION_RUN = re.compile(r"segm-.+", re.IGNORECASE)
 LAYOUT_CONTEXT = SourceIdentity("codex", "dataset layout")
@@ -123,15 +127,18 @@ class ImageCandidates:
 
     files: list[Path] = field(default_factory=list)
     montages: list[Path] = field(default_factory=list)
-    markers: list[tuple[Path, re.Match[str]]] = field(default_factory=list)
+    markers: list[tuple[Path, tuple[int, int, str] | None]] = field(default_factory=list)
     scans: list[tuple[ScanName, ScanGroup]] = field(default_factory=list)
     acquisition_id: str = "flat"
     prefix: str = ""
 
-
-def _portable_name(name: str) -> bool:
-    """Accept portable scan stems containing at least one character other than a space or dot."""
-    return bool(name.strip(" .") and re.fullmatch(r"[\w.+ ()-]+", name))
+    def single_file(self, root: Path) -> Path:
+        """Require one montage or flat image and reject tile-local coordinates."""
+        path = require_unique_path(self.montages or self.files, search_path=root)
+        if _TILE.fullmatch(scan_stem(path)):
+            message = f"Expected a stitched regional image. Found a tile {path.name!r}."
+            raise ReaderFormatError(message)
+        return path
 
 
 def is_region_selector(name: str) -> bool:
@@ -139,7 +146,7 @@ def is_region_selector(name: str) -> bool:
     if _REGION.fullmatch(name):
         digits = name[3:].lstrip("0")
         return bool(digits) and name == "reg" + digits.zfill(3)
-    return _portable_name(name) and (name == "flat" or name.lower() != "flat")
+    return portable_region(name) and (name == "flat" or name.lower() != "flat")
 
 
 def _parent_region(path: Path, number: str | None) -> str | None:
@@ -161,7 +168,7 @@ def _scan(group: ScanGroup) -> ScanName:
     stem = group.stem
     folder = group.parent
     tokens = list(_SCAN_REGION.finditer(stem))
-    if len(tokens) > 1 or stem.lower() == "flat" or not _portable_name(stem):
+    if len(tokens) > 1 or stem.lower() == "flat" or not portable_region(stem):
         with reading(IMAGE_CONTEXT, folder / stem):
             message = f"Expected a portable unambiguous QPTIFF stem. Found {stem}."
             raise ReaderFormatError(message)
@@ -173,10 +180,13 @@ def _scan(group: ScanGroup) -> ScanName:
     return ScanName(stem, number, sample or None, parent)
 
 
-def marker_id(match: re.Match[str]) -> tuple[int, int, str] | None:
-    """Require one-based Processor indices and a portable literal marker name."""
-    cycle, channel, marker = int(match[2]), int(match[3]), match[4]
-    return (cycle, channel, marker) if cycle and channel and portable_text(marker) else None
+def _marker_id(fields: str) -> tuple[int, int, str] | None:
+    """Keep malformed regional planes visible until their stack is selected."""
+    if match := _MEASUREMENT.fullmatch(fields):
+        cycle, channel, marker = int(match[1]), int(match[2]), match[3]
+        if cycle and channel and portable_text(marker):
+            return cycle, channel, marker
+    return None
 
 
 def _tiff_region(path: Path, match: re.Match[str]) -> str:
@@ -318,60 +328,53 @@ class Inventory:
                 children = self._list_image_directory(path)
             yield from children
 
-    def _add_tiff(self, path: Path, *, allow_flat: bool) -> None:
-        """Group each staged TIFF with its marker set, montage or flat export."""
-        if marker := _MARKER.fullmatch(path.name):
-            self.regions[_tiff_region(path, marker)].markers.append((path, marker))
-        elif montage := _MONTAGE.fullmatch(path.name):
-            self.regions[_tiff_region(path, montage)].montages.append(path)
-        elif allow_flat:
-            self.regions["flat"].files.append(path)
+    def add_image(self, path: Path, masks: set[Path], *, explicit: bool = False) -> Path | None:
+        """Classify a staged image once, returning scans for grouping by encoding.
 
-    def add_explicit_image(self) -> Path | None:
-        """Add an explicit TIFF immediately or return a QPTIFF for grouping and ranking."""
-        if self.image_file is None:
+        With an explicit scan, nearby markers can establish ownership without
+        contributing pixels. Keep incomplete measurements in selected stacks
+        so a malformed filename cannot silently remove a channel.
+        """
+        stem = scan_stem(path)
+        scan = is_qptiff(path)
+        if _MASK.search(stem) or (not scan and path.suffix.lower() not in _IMAGE_SUFFIXES):
+            if explicit:
+                with reading(IMAGE_CONTEXT, path):
+                    message = f"Expected a stitched TIFF or processed QPTIFF. Found {path.name}."
+                    raise ReaderFormatError(message)
             return None
-        path = self.root.path / self.image_file
-        if not _MASK.search(path.name):
-            if is_qptiff(path):
-                return path
-            if path.suffix.lower() in _IMAGE_SUFFIXES:
-                self._add_tiff(path, allow_flat=True)
-                return None
-        with reading(IMAGE_CONTEXT, path):
-            message = f"Expected a stitched TIFF or processed QPTIFF. Found {path.name}."
-            raise ReaderFormatError(message)
+        if scan:
+            return path
+
+        evidence_only = self.image_file is not None and not explicit
+        if marker := _MARKER.fullmatch(stem):
+            measurement = _marker_id(marker[2])
+            if not evidence_only:
+                self.regions[_tiff_region(path, marker)].markers.append((path, measurement))
+            elif measurement is not None:
+                self.marker_regions.add(_tiff_region(path, marker))
+        elif not evidence_only:
+            if montage := _MONTAGE.fullmatch(stem):
+                self.regions[_tiff_region(path, montage)].montages.append(path)
+            elif explicit or (path.parent == self.root.path and path not in masks):
+                self.regions["flat"].files.append(path)
+        return None
 
     def collect_images(
         self, entries: tuple[Path, ...], selected: tuple[str, ...] | None, masks: set[Path], scan: Path | None
     ) -> None:
-        """Collect eligible references and any independent regional marker evidence."""
-        scans: list[Path] = []
-        for path in self._image_entries(entries, selected):
-            if _MASK.search(path.name):
-                continue
-            if is_qptiff(path):
-                scans.append(path)
-            elif scan is not None:
-                # A malformed neighboring plane cannot establish Processor ownership.
-                if (marker := _MARKER.fullmatch(path.name)) and marker_id(marker) is not None:
-                    self.marker_regions.add(_tiff_region(path, marker))
-            elif path.suffix.lower() in _IMAGE_SUFFIXES:
-                self._add_tiff(path, allow_flat=path.parent == self.root.path and path not in masks)
-
+        """Group scans and rank all staged stems before selecting an encoding."""
+        candidates = (self.add_image(path, masks) for path in self._image_entries(entries, selected))
+        scans = [candidate for candidate in candidates if candidate is not None]
         if scan is not None and scan not in scans:
             scans = [scan]
-        self._rank_images(scans, scan)
-
-    def _rank_images(self, scans: list[Path], explicit: Path | None) -> None:
-        """Use all staged scan stems to rank even a single selected encoding."""
         anonymous = []
         for group in group_scans(scans):
-            scan = _scan(group)
-            if scan.number is None:
-                anonymous.append(scan.stem)
-            if explicit is None or explicit in group.extended or explicit in group.ordinary:
-                self.regions[scan.selector].scans.append((scan, group))
+            identity = _scan(group)
+            if identity.number is None:
+                anonymous.append(identity.stem)
+            if scan is None or scan in group.extended or scan in group.ordinary:
+                self.regions[identity.selector].scans.append((identity, group))
 
         ranks = {stem: index for index, stem in enumerate(sorted(anonymous), 1)}
         for name, choices in self.regions.items():
@@ -416,7 +419,7 @@ def collect_inventory(  # noqa: PLR0913 - Distinct roles determine which directo
             image = supplied
 
     inventory = Inventory(root, table, image)
-    scan = inventory.add_explicit_image()
+    scan = inventory.add_image(root.path / image, masks, explicit=True) if image is not None else None
 
     # A local scan needs neighbors for ranking an unnumbered stem or finding
     # Processor evidence when no table is bound. Direct files stand alone.

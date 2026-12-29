@@ -52,7 +52,7 @@ from spatialdata_io.readers._akoya._metadata import (
     text,
 )
 from spatialdata_io.readers._akoya._transforms import Placement, scan_grid
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -129,21 +129,16 @@ class QpiScan:
         return tuple(channel.channel_id for channel in self.channels)
 
 
-def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
-    """Return the YX dimensions in spatial order, independent of sample layout."""
-    axes = tuple(axis.upper() for axis in page.axes)
-    return page.shape[axes.index("Y")], page.shape[axes.index("X")]
-
-
 def _validate_pages(pages: Sequence[TiffPageMetadata]) -> tuple[int, int]:
     """Return the shared YX shape of the full-resolution measurement pages.
 
     Permit RGB samples on a single page or one BlackIsZero plane per channel.
     Reject inconsistent grids and dtypes before stacking can promote pixels.
     """
-    first = pages[0]
+    shape = None
     for page in pages:
-        axes = {axis.upper() for axis in page.axes}
+        grid = dict(zip(page.axes, page.shape, strict=True))
+        axes = grid.keys()
         color_page = (
             len(pages) == 1
             and page.color == "rgb"
@@ -159,14 +154,20 @@ def _validate_pages(pages: Sequence[TiffPageMetadata]) -> tuple[int, int]:
             )
             raise ReaderFormatError(message)
 
-        if page.dtype != first.dtype or _spatial_shape(page) != _spatial_shape(first):
+        current = (grid["Y"], grid["X"])
+        if shape is None:
+            shape = current
+        elif page.dtype != pages[0].dtype or current != shape:
             message = (
                 f"Expected matching spatial shapes and dtypes for all full-resolution channels. "
                 f"Found mismatched shape or dtype in full-resolution IFD {page.index}."
             )
             raise ReaderFormatError(message)
 
-    return _spatial_shape(first)
+    if shape is None:
+        message = "Expected at least one measured IFD. Found no FullResolution pages."
+        raise ReaderFormatError(message)
+    return shape
 
 
 def unique_channel_ids(names: Sequence[str], *, style: Literal["parentheses", "hyphen"]) -> list[str]:
@@ -264,62 +265,15 @@ def _channels(
     return tuple(channels)
 
 
-def _full_resolution(
-    metadata: TiffMetadata, *, context: SourceIdentity
-) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], tuple[str | None, ...]]:
-    """Return aligned measurement pages, XML descriptions and optional versions.
-
-    Only the declared role distinguishes full-resolution measurements from
-    same-size auxiliary pages. Keep the first measurement's version available
-    for errors while parsing the remaining pages.
-    """
-    pages = metadata.pages or ()
-    if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
-        message = (
-            "Expected a TIFF whose first Software tag begins with PerkinElmer-QPI. "
-            "Found a TIFF without the QPI Software signature."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, metadata.path)
-        raise failure
-
-    full_pages: list[TiffPageMetadata] = []
-    full_descriptions: list[ET.Element] = []
-    versions: list[str | None] = []
-    for page in pages:
-        with reading(context, metadata.path):
-            root, image_type = parse_description(
-                page.description,
-                page_index=page.index,
-            )
-        if image_type != "FullResolution":
-            continue
-
-        with reading(context, metadata.path):
-            number = declared_index(root, "DescriptionVersion")
-        version = str(number) if number is not None else None
-        if not full_pages:
-            context = replace(context, version=version)
-
-        versions.append(version)
-        full_pages.append(page)
-        full_descriptions.append(root)
-
-    if not full_pages:
-        message = "Expected at least one IFD declaring ImageType FullResolution. Found no FullResolution pages."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, metadata.path)
-        raise failure
-    return tuple(full_pages), tuple(full_descriptions), tuple(versions)
-
-
 def _slide_id(descriptions: Sequence[ET.Element]) -> str | None:
     """Return the consistent known slide identifier shared by the full-resolution pages."""
     # Unknown values cannot establish that separately saved scans share a slide.
     slides = {
         slide
         for root in descriptions
-        if (slide := text(root, "SlideID")) is not None and slide.casefold() not in {"unknown", "none", "n/a"}
+        # The published CIM tonsil uses SlideId on its baseline and SlideID on later pages.
+        for tag in ("SlideID", "SlideId")
+        if (slide := text(root, tag)) is not None and slide.casefold() not in {"unknown", "none", "n/a"}
     }
     if len(slides) > 1 or any(portable_text(slide) is None for slide in slides):
         message = (
@@ -338,18 +292,34 @@ def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool
     With ``grid_only=True``, skip reagent matching and return no channels.
     Calibration, slide identity and acquisition consistency still apply.
     """
+    pages: list[TiffPageMetadata] = []
+    descriptions: list[ET.Element] = []
+    versions: list[str | None] = []
     with reading(context, path):
         metadata = inspect_tiff(path, include_pages=True)
-    pages, descriptions, versions = _full_resolution(metadata, context=context)
-    known_versions = set(versions)
-    mixed = len(known_versions) > 1
-    known_versions.discard(None)
-    context = replace(context, version=next(iter(known_versions)) if len(known_versions) == 1 else None)
+        if not metadata.pages or not metadata.pages[0].software.startswith("PerkinElmer-QPI"):
+            message = "Expected the PerkinElmer-QPI Software signature on the first TIFF page."
+            raise ReaderFormatError(message)
 
-    baseline = descriptions[0]
+    for page in metadata.pages:
+        with reading(context, path):
+            root, role = parse_description(page.description, page_index=page.index)
+            if role != "FullResolution":
+                continue
+            number = declared_index(root, "DescriptionVersion")
+            pages.append(page)
+            descriptions.append(root)
+            versions.append(None if number is None else str(number))
+            if len(pages) == 1:
+                context = replace(context, version=versions[0])
+
+    known = set(versions)
+    mixed = len(known) > 1
+    known.discard(None)
+    context = replace(context, version=next(iter(known)) if len(known) == 1 else None)
     with reading(context, path):
-        family, generation, software = scan_acquisition(descriptions)
         shape = _validate_pages(pages)
+        family, generation, software = scan_acquisition(descriptions)
         calibrated, stage = scan_grid(pages)
         return QpiScan(
             tiff=metadata,
@@ -359,11 +329,11 @@ def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool
             family=family,
             generation=generation,
             description_version=None if mixed else versions[0],
-            page_versions=versions if mixed else (),
+            page_versions=tuple(versions) if mixed else (),
             software=software,
             slide_id=_slide_id(descriptions),
             pixel_size_um=calibrated,
-            nominal_pixel_size_um=nominal_pixel_size_um(baseline),
+            nominal_pixel_size_um=nominal_pixel_size_um(descriptions[0]),
             stage_position_um=stage,
             channels=() if grid_only else _channels(pages, descriptions, cim=family == "cim"),
         )

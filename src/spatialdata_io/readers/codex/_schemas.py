@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 _CSV_CELL_FIELDS = {"cell_id": pa.uint64(), "region": pa.string(), "x": pa.float64(), "y": pa.float64()}
-REQUIRED_COLUMNS = frozenset(_CSV_CELL_FIELDS)
+REQUIRED_COLUMNS = tuple(_CSV_CELL_FIELDS)
 CELL_TABLE = SourceIdentity("codex", "cell table")
 _CYCLE_COLUMN = re.compile(r"cyc([0-9]+)_ch([0-9]+)")
 _CELL_ID_EXPECTED = "unique uint64 cell identifiers"
@@ -72,22 +72,30 @@ def cell_columns(columns: list[str], *, native: bool = False) -> tuple[list[str]
         message = "Expected nonempty unique source column names. Found empty or duplicate column names."
         raise ReaderFormatError(message)
 
-    if not REQUIRED_COLUMNS.issubset(columns):
+    if not _CSV_CELL_FIELDS.keys() <= set(columns):
         message = f"Expected required columns {sorted(REQUIRED_COLUMNS)!r}. Found columns {columns!r}."
         raise ReaderFormatError(message)
 
-    features = []
+    features: dict[tuple[str, str], str] = {}
+    metadata = []
     for field in columns:
-        if match := _CYCLE_COLUMN.fullmatch(field):
-            if native and any(not token.strip("0") for token in match.groups()):
-                message = f"Expected positive Processor cycle and channel numbers. Found {field}."
-                raise ReaderFormatError(message)
-            features.append(field)
+        match = _CYCLE_COLUMN.fullmatch(field)
+        if match is None:
+            metadata.append(field)
+            continue
+        # Compare numeric slots without narrowing arbitrarily long decimal identifiers.
+        slot = match[1].lstrip("0"), match[2].lstrip("0")
+        if native and not all(slot):
+            message = f"Expected positive Processor cycle and channel numbers. Found {field}."
+            raise ReaderFormatError(message)
+        if slot in features:
+            message = f"Expected unique cycle/channel pairs. Found {features[slot]} and {field}."
+            raise ReaderFormatError(message)
+        features[slot] = field
     if not features:
         message = "Expected at least one cycNNN_chNNN expression column. Found no cycle channels."
         raise ReaderFormatError(message)
-    feature_set = set(features)
-    return features, [column for column in columns if column not in feature_set]
+    return list(features.values()), metadata
 
 
 def csv_column_names(columns: list[str]) -> tuple[list[str], list[str] | None]:
@@ -130,6 +138,11 @@ def fcs_cell_ids(values: pd.Series) -> pd.Series:
     return pd.Series(identifiers, index=values.index, dtype=pd.ArrowDtype(pa.uint64()))
 
 
+def portable_region(name: str) -> bool:
+    """Apply the same text grammar to scan stems, selectors and literal cell regions."""
+    return bool(name.strip(" .") and re.fullmatch(r"[\w.+ ()-]+", name))
+
+
 def region_name(regions: pd.Series, *, expected_region: str | None = None) -> str:
     """Validate one source region and preserve literal text identifiers.
 
@@ -147,7 +160,7 @@ def region_name(regions: pd.Series, *, expected_region: str | None = None) -> st
             message = f"Expected {_REGION_EXPECTED}. Found region {region!r}."
             raise ReaderFormatError(message)
         name = str(int(region))
-    elif isinstance(region, str) and re.fullmatch(r"[\w. +()-]+", region) and region.strip(" ."):
+    elif isinstance(region, str) and portable_region(region):
         name = region
     else:
         message = f"Expected {_REGION_EXPECTED}. Found region {region!r}."

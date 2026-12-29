@@ -40,6 +40,8 @@ class TestAkoyaQptiff:
             akoya_qptiff(tmp_path / "missing", elements=cast("Sequence[Element]", selection))
 
     def test_region_and_label_dependencies(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="nonblank"):
+            akoya_qptiff("")
         path = tmp_path / "absent"
         with pytest.raises(ValueError, match="regions"):
             akoya_qptiff(path, regions=["A", "A"])

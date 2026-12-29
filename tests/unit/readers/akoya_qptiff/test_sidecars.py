@@ -35,6 +35,7 @@ class TestReadSidecars:
             (".xpd", b"\x80", "invalid UTF-8"),
             (".xpd", b"{", "malformed JSON"),
             (".xpd", b'{"wells": 42}', "non-array wells"),
+            (".xpd", b'{"wells":[{"items": {}}]}', "non-array items"),
             (".csv", b"x\nCD3\n", "one named Marker column"),
             (".csv", b"Marker,Marker\nCD3,CD4\n", "repeated column names"),
             (".csv", b"Marker,Other\nCD3,too,many\n", "CSV"),

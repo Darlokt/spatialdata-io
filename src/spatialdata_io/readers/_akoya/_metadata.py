@@ -89,10 +89,21 @@ class FusionProtocol:
 type PageQuantity = int | float | bool | tuple[int | float, ...]
 
 
+def _field(element: ET.Element, tag: str) -> ET.Element | None:
+    """Read an optional singleton without silently accepting the first of several declarations."""
+    fields = element.findall(tag)
+    if len(fields) > 1:
+        message = f"Expected one QPI field. Found repeated {tag} in {element.tag}."
+        raise ReaderFormatError(message)
+    return fields[0] if fields else None
+
+
 def text(element: ET.Element, tag: str) -> str | None:
-    """Return the stripped nonempty text of a single XML field."""
-    value = element.findtext(tag)
-    return value.strip() or None if value is not None else None
+    """Return stripped nonempty text for a single XML field."""
+    field = _field(element, tag)
+    if field is None or not field.text:
+        return None
+    return field.text.strip() or None
 
 
 def portable_text(value: str | None) -> str | None:
@@ -144,11 +155,7 @@ def _integers(value: str | None, *, maximum: int | None = None) -> tuple[int, ..
     return tuple(number for number in numbers if number is not None) if None not in numbers else None
 
 
-def parse_description(
-    description: str,
-    *,
-    page_index: int,
-) -> tuple[ET.Element, str]:
+def parse_description(description: str, *, page_index: int) -> tuple[ET.Element, str]:
     """Parse one bounded description from a physical QPI page."""
     if _XML_DTD.search(description) is not None:
         message = (
@@ -220,9 +227,13 @@ def _object(value: object) -> dict[str, object]:
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
-def _items(value: object) -> Sequence[object]:
-    """Expose an array of decoded JSON values or treat the field as absent."""
-    return value if isinstance(value, list) else ()
+def _items(record: dict[str, object], field: str) -> Sequence[object]:
+    """Preserve positions in Fusion arrays and distinguish a missing list from a malformed one."""
+    value = record.get(field, [])
+    if not isinstance(value, list):
+        message = f"Expected an array in the Fusion protocol. Found a non-array {field} field."
+        raise ReaderFormatError(message)
+    return value
 
 
 def marker_name(value: object) -> str | None:
@@ -248,12 +259,12 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
     Skip blank markers without compressing the numbering. Retain the total
     well count, including wells with no named channels.
     """
-    wells = _items(experiment.get("wells"))
+    wells = _items(experiment, "wells")
     version = experiment.get("formatVersion")
     channels = []
 
     for cycle_index, well in enumerate(wells, start=1):
-        for channel_index, item in enumerate(_items(_object(well).get("items")), start=1):
+        for channel_index, item in enumerate(_items(_object(well), "items"), start=1):
             record = _object(item)
             marker = marker_name(record.get("markerName"))
             if marker is None:
@@ -286,10 +297,11 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
 
 def declared_index(root: ET.Element, field: str, *, minimum: int = 0) -> int | None:
     """Distinguish a missing XML integer from an invalid declaration."""
-    if root.find(field) is None:
+    declaration = _field(root, field)
+    if declaration is None:
         return None
-    number = _nonnegative_integer(text(root, field))
-    if number is None or number < minimum or len(root.findall(field)) != 1:
+    number = _nonnegative_integer((declaration.text or "").strip())
+    if number is None or number < minimum:
         message = f"Expected a single integer >= {minimum}. Found invalid or repeated {field}."
         raise ReaderFormatError(message)
     return number
@@ -297,28 +309,43 @@ def declared_index(root: ET.Element, field: str, *, minimum: int = 0) -> int | N
 
 def profile_channels(root: ET.Element) -> tuple[ProfileChannel, ...]:
     """Extract the supported Fusion or CIM metadata from the first full-resolution page."""
-    if (experiment := root.find("ScanProfile/ExperimentV4")) is not None:
-        return tuple(
-            ProfileChannel(
-                marker,
-                declared_index(cycle, "Index", minimum=1),
-                declared_index(channel, "Index", minimum=1),
-                _number(text(channel, "ExposureTime_ms")),
-                _positive(text(channel, "Wavelength_nm")),
-                dye=_reagent_text(text(channel, "DyeName")),
-                marker_class=_reagent_text(text(channel, "MarkerClass")),
-            )
-            for cycle in experiment.iterfind("Cycles/Cycle")
-            for channel in cycle.iterfind("Channels/Channel")
-            if (marker := marker_name(text(channel, "MarkerName"))) is not None
-            and text(channel, "MarkerClass") != "Blank"
-        )
-
-    content = text(root, "ScanProfile")
-    if content is None or not content.startswith("{"):
+    profile = _field(root, "ScanProfile")
+    if profile is None:
         return ()
-    profile = parse_json_object(content)
-    return fusion_protocol(_object(profile.get("experimentDescription"))).channels
+    if (experiment := _field(profile, "ExperimentV4")) is not None:
+        channels = []
+        slots = set()
+        for cycle in experiment.iterfind("Cycles/Cycle"):
+            number = declared_index(cycle, "Index", minimum=1)
+            for channel in cycle.iterfind("Channels/Channel"):
+                marker = marker_name(text(channel, "MarkerName"))
+                role = text(channel, "MarkerClass")
+                if marker is None or role == "Blank":
+                    continue
+                index = declared_index(channel, "Index", minimum=1)
+                if number is not None and index is not None:
+                    if (number, index) in slots:
+                        message = f"Found duplicate CIM measurement at cycle {number}, channel {index}."
+                        raise ReaderFormatError(message)
+                    slots.add((number, index))
+                channels.append(
+                    ProfileChannel(
+                        marker,
+                        number,
+                        index,
+                        _number(text(channel, "ExposureTime_ms")),
+                        _positive(text(channel, "Wavelength_nm")),
+                        dye=_reagent_text(text(channel, "DyeName")),
+                        marker_class=_reagent_text(role),
+                    )
+                )
+        return tuple(channels)
+
+    content = (profile.text or "").strip()
+    if not content.startswith("{"):
+        return ()
+    decoded = parse_json_object(content)
+    return fusion_protocol(_object(decoded.get("experimentDescription"))).channels
 
 
 def _marker_key(name: str) -> str:

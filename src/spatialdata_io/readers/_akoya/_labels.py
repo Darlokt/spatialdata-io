@@ -22,6 +22,7 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,8 @@ import numpy as np
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
 
+from spatialdata_io.readers._akoya._layout import validate_path
+from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import Placement, validate_grid_extent, validate_xy_affine
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
@@ -38,11 +41,13 @@ from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 _XY = ("x", "y")
 
@@ -60,6 +65,46 @@ class MaskSource:
         return cls(path, None if affine is None else tuple(tuple(float(x) for x in row) for row in affine.matrix))
 
 
+@dataclass(frozen=True, slots=True)
+class MaskProduct:
+    """An emitted mask registered to the acquisition's reference grid."""
+
+    key: str
+    source: MaskSource
+
+
+def validate_masks(files: Mapping[str, str | Path] | None, registrations: Mapping[str, Affine] | None) -> None:
+    """Check mask keys, paths and registrations before either reader visits the input."""
+    for option, mapping in (("label_files", files), ("labels_to_image", registrations)):
+        if mapping is None:
+            continue
+        if not isinstance(mapping, Mapping):
+            msg = f"{option} must be a mapping keyed by region."
+            raise TypeError(msg)
+        if not mapping or any(not isinstance(key, str) or portable_text(key) is None for key in mapping):
+            msg = f"{option} requires nonempty portable region names."
+            raise ValueError(msg)
+
+    if files:
+        for path in files.values():
+            validate_path(path, "label_files")
+    if registrations:
+        if not files or registrations.keys() - files.keys():
+            msg = "labels_to_image keys must identify supplied label_files."
+            raise ValueError(msg)
+        for affine in registrations.values():
+            validate_xy_affine(affine, option="labels_to_image")
+
+
+def resolve_masks(
+    root: DatasetRoot, files: Mapping[str, str | Path], registrations: Mapping[str, Affine]
+) -> dict[str, MaskSource]:
+    """Resolve caller paths and freeze each registration with its mask."""
+    return {
+        name: MaskSource.from_affine(root.caller_file(path), registrations.get(name)) for name, path in files.items()
+    }
+
+
 def read_mask(
     source: MaskSource, grid: Placement, *, options: RasterOptions, context: SourceIdentity
 ) -> tuple[DataArray | DataTree, np.dtype[np.integer]]:
@@ -72,7 +117,6 @@ def read_mask(
     """
     with reading(context, source.path):
         metadata = inspect_tiff(source.path, include_pages=True)
-    with reading(context, metadata.path):
         selection = select_level(metadata, None, 0)
     raster = read_tiff(selection, identity=context)
     with reading(context, raster.path):

@@ -29,15 +29,15 @@ References
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._akoya._images import QpiChannel, QpiScan, inspect_scan
-from spatialdata_io.readers._akoya._labels import MaskSource
-from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, group_scans, is_qptiff, scan_stem
+from spatialdata_io.readers._akoya._labels import MaskProduct, resolve_masks
+from spatialdata_io.readers._akoya._layout import PANEL_SUFFIXES, ScanGroup, file_id, group_scans, is_qptiff, scan_stem
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import matching_pixel_sizes, matching_stage_positions
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
@@ -67,14 +67,6 @@ class ImageProduct:
 
     key: str
     scan: QpiScan
-
-
-@dataclass(frozen=True, slots=True)
-class MaskProduct:
-    """An emitted mask registered to the acquisition's reference grid."""
-
-    key: str
-    source: MaskSource
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,11 +114,9 @@ def _visible_entries(root: DatasetRoot) -> tuple[list[Path], list[Path]]:
             elif path.is_dir():
                 with reading(_LAYOUT, path):
                     target = root.directory(path).resolve(strict=True)
-                if target in ancestry:
-                    message = "Expected a directory tree without ancestry cycles. Found a recursive directory symlink."
-                    failure = ReaderFormatError(message)
-                    add_source_note(failure, _LAYOUT, path)
-                    raise failure
+                    if target in ancestry:
+                        message = "Expected a tree without ancestry cycles. Found a recursive directory symlink."
+                        raise ReaderFormatError(message)
                 directories.append((path, ancestry | {target}))
     return scans, sidecars
 
@@ -189,21 +179,15 @@ def _sidecars(
                         f"Expected one scan per generic panel or a scan-specific channels CSV. "
                         f"Found generic channels CSV for {counts[processed]} scans."
                     )
-                    failure = ReaderFormatError(message)
-                    add_source_note(failure, context, processed)
-                    raise failure
+                    with reading(context, processed):
+                        raise ReaderFormatError(message)
             if not matches:
                 continue
 
-            if len(matches) > 1 or owners[matches[0]] > 1:
-                message = (
-                    f"Expected one unambiguous owner and sidecar. "
-                    f"Found multiple sidecars or competing scan owners for {group.stem!r}: {matches}."
-                )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, context, matches[0])
-                raise failure
-            with reading(context):
+            with reading(context, matches[0]):
+                if len(matches) > 1 or owners[matches[0]] > 1:
+                    message = f"Found multiple sidecars or competing scan owners for {group.stem!r}: {matches}."
+                    raise ReaderFormatError(message)
                 result[group, kind] = root.file(matches[0])
     return result
 
@@ -265,17 +249,14 @@ def _pair_conflict(high: QpiScan, low: QpiScan) -> str | None:
 def _inspect_companion(primary: QpiScan, ordinary: ArtifactFile) -> QpiScan:
     """Validate measurements before treating the ordinary file as an alternate encoding."""
     companion = inspect_scan(ordinary, context=_COMPANION)
-    if issue := _pair_conflict(primary, companion):
-        version = f" (XML description version {primary.description_version})" if primary.description_version else ""
-        message = (
-            "Expected the same acquisition, ordered measurements and spatial grid. "
-            f"Found incompatible {issue} relative to {primary.tiff.path}{version}."
-        )
-        failure = ReaderFormatError(message)
-        add_source_note(
-            failure, SourceIdentity("akoya_qptiff", "ordinary companion", companion.description_version), ordinary
-        )
-        raise failure
+    with reading(replace(_COMPANION, version=companion.description_version), ordinary):
+        if issue := _pair_conflict(primary, companion):
+            version = f" (XML description version {primary.description_version})" if primary.description_version else ""
+            message = (
+                "Expected the same acquisition, ordered measurements and spatial grid. "
+                f"Found incompatible {issue} relative to {primary.tiff.path}{version}."
+            )
+            raise ReaderFormatError(message)
     return companion
 
 
@@ -283,9 +264,8 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
     """Assign IDs by full inventory rank and reject ambiguous selected stems."""
     if not groups:
         message = "Expected at least one .qptiff scan. Found no processed QPTIFF scans."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _LAYOUT, root.path)
-        raise failure
+        with reading(_LAYOUT, root.path):
+            raise ReaderFormatError(message)
     available = [group.stem for group in groups]
     requested = set(regions) if regions is not None else None
     if requested is not None and (unknown := requested.difference(available)):
@@ -298,19 +278,14 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
         if requested is not None and group.stem not in requested:
             continue
         selected[group] = f"region_{rank:03d}"
-        if portable_text(group.stem) is None:
-            message = "Expected a portable acquisition identifier. Found empty or unsafe scan stem."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, group.parent)
-            raise failure
-        if counts[group.stem.casefold()] > 1:
-            paths = [str(g.parent / g.stem) for g in groups if g.stem.casefold() == group.stem.casefold()]
-            message = (
-                f"Expected one exact scan stem, or an explicit file. Found ambiguous region {group.stem!r}: {paths}."
-            )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _LAYOUT, group.parent)
-            raise failure
+        with reading(_LAYOUT, group.parent):
+            if portable_text(group.stem) is None:
+                message = "Expected a portable acquisition identifier. Found empty or unsafe scan stem."
+                raise ReaderFormatError(message)
+            if counts[group.stem.casefold()] > 1:
+                paths = [str(g.parent / g.stem) for g in groups if g.stem.casefold() == group.stem.casefold()]
+                message = f"Found ambiguous region {group.stem!r}: {paths}. Select a file directly."
+                raise ReaderFormatError(message)
     return selected
 
 
@@ -324,9 +299,8 @@ def _inventory(
 
     if not is_qptiff(source) and source.suffix.lower() not in {".tif", ".tiff"}:
         message = f"Expected a .qptiff or QPI .tif/.tiff. Found filename {source.name!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE, source)
-        raise failure
+        with reading(_IMAGE, source):
+            raise ReaderFormatError(message)
     extended = source.name.lower().endswith(".er.qptiff")
     if elements != "all" and "companion_image" in elements and not extended:
         message = "companion_image requires a directory or an explicit .er.qptiff reference."
@@ -349,13 +323,6 @@ def _reference_encoding(group: ScanGroup) -> Literal["extended", "ordinary", "co
     if group.extended:
         return "extended"
     return "ordinary" if is_qptiff(group.ordinary[0]) else "component"
-
-
-def _file_id(path: ArtifactFile) -> tuple[int, int]:
-    """Compare selected roles across aliases and hard links with one stat per entry."""
-    with reading(_LAYOUT, path):
-        stat = path.stat()
-    return stat.st_dev, stat.st_ino
 
 
 def discover_layout(  # noqa: PLR0913 - Separate source, selection and registration inputs.
@@ -395,16 +362,14 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
         files[group] = reference, ordinary
 
     with reading(_MASK):
-        masks = {
-            key: MaskSource.from_affine(root.caller_file(file), labels_to_image.get(key))
-            for key, file in label_files.items()
-        }
+        masks = resolve_masks(root, label_files, labels_to_image)
     if masks:
-        image_ids = {_file_id(image) for variants in files.values() for image in variants if image is not None}
-        for mask in masks.values():
-            if _file_id(mask.path) in image_ids:
-                message = f"The same file cannot supply an image and labels: {mask.path}."
-                raise ValueError(message)
+        with reading(_LAYOUT, root.path):
+            image_ids = {file_id(image) for variants in files.values() for image in variants if image is not None}
+            for mask in masks.values():
+                if file_id(mask.path) in image_ids:
+                    message = f"The same file cannot supply an image and labels: {mask.path}."
+                    raise ValueError(message)
 
     grid_only = elements == {"instance_labels"}
     annotations = _sidecars(root, sidecars, groups, selected) if sidecars and not grid_only else {}

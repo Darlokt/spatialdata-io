@@ -30,7 +30,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._akoya._metadata import fusion_protocol, marker_name
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.csv.streams import csv_errors, open_csv_stream
+from spatialdata_io.readers._utils.csv.streams import csv_errors
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.akoya_qptiff._schemas import channel_schema, hubmap_annotations
@@ -42,32 +42,24 @@ if TYPE_CHECKING:
 _SIDECAR_BYTES = 4 * 1024 * 1024
 
 
-def _check_size(data: bytes) -> None:
-    """Enforce the byte limit before decoding a sidecar."""
+def _read_sidecar(path: ArtifactFile) -> bytes:
+    """Read at most one byte past the common protocol and panel limit."""
+    with path.open("rb") as source:
+        data = source.read(_SIDECAR_BYTES + 1)
     if len(data) > _SIDECAR_BYTES:
-        message = (
-            f"Expected a sidecar at most {_SIDECAR_BYTES} bytes long. Found metadata exceeding {_SIDECAR_BYTES} bytes."
-        )
+        message = f"Found sidecar metadata exceeding {_SIDECAR_BYTES} bytes."
         raise ReaderFormatError(message)
+    return data
 
 
 def _xpd(path: ArtifactFile) -> tuple[dict[str, JsonValue], set[str]]:
-    """Read a bounded Fusion protocol and return its cycle summary and distinct markers."""
-    with path.open("rb") as source:
-        data = source.read(_SIDECAR_BYTES + 1)
-    _check_size(data)
-
+    """Accept an optional UTF-8 byte order mark in the Fusion protocol."""
     try:
-        decoded = data.decode("utf-8-sig")
+        decoded = _read_sidecar(path).decode("utf-8-sig")
     except UnicodeDecodeError as error:
         message = "Expected a UTF-8 XPD protocol JSON object. Found invalid UTF-8."
         raise ReaderFormatError(message) from error
-    content = parse_json_object(decoded)
-    protocol = fusion_protocol(content)
-    if "wells" in content and not isinstance(content["wells"], list):
-        message = "Expected an array of Fusion protocol wells. Found a non-array wells field."
-        raise ReaderFormatError(message)
-
+    protocol = fusion_protocol(parse_json_object(decoded))
     details: dict[str, JsonValue] = {"cycle_count": protocol.cycles}
     if protocol.version is not None:
         details["format_version"] = protocol.version
@@ -81,9 +73,7 @@ def _channels_csv(path: ArtifactFile, names: set[str], channel_count: int) -> di
     A marker list instead describes a set of names for comparison with the
     scan, so repeated names count only once.
     """
-    with open_csv_stream(path) as source:
-        data = source.read(_SIDECAR_BYTES + 1)
-    _check_size(data)
+    data = _read_sidecar(path)
 
     header = csv_header(io.BytesIO(data))
     dialect, schema = channel_schema(header)
@@ -104,10 +94,7 @@ def _channels_csv(path: ArtifactFile, names: set[str], channel_count: int) -> di
 
     if dialect == "hubmap":
         return {"annotations": hubmap_annotations(rows, channel_count)}
-    markers: set[str] = set()
-    for value in rows.column(0):
-        if (name := marker_name(value.as_py())) is not None:
-            markers.add(name)
+    markers = {name for value in rows.column(0) if (name := marker_name(value.as_py())) is not None}
     return _summary(markers, names, path)
 
 

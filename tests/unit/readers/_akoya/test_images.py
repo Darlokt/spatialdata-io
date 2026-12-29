@@ -31,6 +31,9 @@ class TestInspectScan:
         ("pages", "message"),
         [
             ((_BASE, replace(_BASE, resolution_unit="INCH", resolution=(96, 96))), "mixed calibrated"),
+            ((replace(_BASE, extra_xml="<ImageType>Thumbnail</ImageType>"),), "repeated ImageType"),
+            ((replace(_BASE, extra_xml="<Biomarker>CD4</Biomarker>"),), "repeated Biomarker"),
+            ((replace(_BASE, extra_xml="<SlideId>different</SlideId>"),), "conflicting SlideID"),
             ((replace(_BASE, marker="../secret"),), "unsafe Biomarker"),
             ((replace(_BASE, extra_xml="<ImagingCycle>-1</ImagingCycle>"),), "ImagingCycle"),
             ((replace(_BASE, image_type="Thumbnail"),), "no FullResolution pages"),
@@ -49,6 +52,15 @@ class TestInspectScan:
         with pytest.raises(ReaderFormatError, match=message) as exc:
             inspect_scan(require_file(path), context=_CONTEXT)
         assert any(str(path) in note for note in exc.value.__notes__)
+
+    def test_cim_baseline_slide_spelling(self, tmp_path: Path) -> None:
+        path = tmp_path / "cim.qptiff"
+        description = (
+            "<PerkinElmer-QPI-ImageDescription><ImageType>FullResolution</ImageType>"
+            "<SlideId>Slide A</SlideId></PerkinElmer-QPI-ImageDescription>"
+        )
+        write_pages(path, [replace(_BASE, description=description)])
+        assert inspect_scan(require_file(path), context=_CONTEXT, grid_only=True).slide_id == "Slide A"
 
     def test_inconsistent_cim_evidence(self, tmp_path: Path) -> None:
         path = tmp_path / "conflict.qptiff"

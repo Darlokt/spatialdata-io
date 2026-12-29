@@ -66,13 +66,14 @@ from spatialdata.models import Image2DModel
 from spatialdata_io.readers._akoya._images import QpiScan, read_scan, unique_channel_ids
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._provenance import scan_record
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
+from spatialdata_io.readers.codex._inventory import IMAGE_CONTEXT
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
@@ -84,7 +85,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _IMAGE_AXES = ("c", "y", "x")
-_IMAGE_CONTEXT = SourceIdentity("codex", "stitched image")
 _MAX_CHANNEL_NAMES_BYTES = 1024 * 1024
 
 
@@ -121,16 +121,15 @@ def _pixel_sizes(selection: TiffLevelSelection, override: str | None, grid: dict
     # An override moving Y or X changes the association of metadata to axes.
     if override is not None and any(source[override.lower().index(axis)].lower() != axis for axis in ("x", "y")):
         return None, None
-    with reading(_IMAGE_CONTEXT, selection.metadata.path):
-        sizes = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
-        for axis, size in zip("xy", sizes, strict=True):
-            if size is not None and (not math.isfinite(1.0 / size) or not math.isfinite(size * grid[axis])):
-                message = (
-                    f"Expected a finite inverse and extent for OME PhysicalSize{axis.upper()}. "
-                    f"Found {size} µm over {grid[axis]} pixels."
-                )
-                raise ReaderFormatError(message)
-        return sizes
+    sizes = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
+    for axis, size in zip("xy", sizes, strict=True):
+        if size is not None and (not math.isfinite(1.0 / size) or not math.isfinite(size * grid[axis])):
+            message = (
+                f"Expected a finite inverse and extent for OME PhysicalSize{axis.upper()}. "
+                f"Found {size} µm over {grid[axis]} pixels."
+            )
+            raise ReaderFormatError(message)
+    return sizes
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,28 +189,20 @@ def _grid(level: TiffLevelSelection, override: str | None, *, montage: bool) -> 
     shape = level.storage.shape
     axes = tuple((override or "".join(level.storage.axes)).lower().replace("s", "c"))
     allowed = "tcyx" if montage else "cyx"
-    reason = None
+    error = ReaderFormatError if override is None else ValueError
     if len(axes) != len(shape):
-        reason = f"source_axes rank {len(axes)} does not match array rank {len(shape)}"
-    elif len(set(axes)) != len(axes) or not {"y", "x"}.issubset(axes):
-        reason = f"ambiguous or missing spatial axes {axes}"
-    else:
-        for axis, size in zip(axes, shape, strict=True):
-            if axis not in allowed and size != 1:
-                reason = f"Axis {axis!r} has length {size} and is absent from {allowed}"
-                break
-
-    if reason is not None:
-        if override is not None:
-            error = ValueError(reason)
-            add_source_note(error, _IMAGE_CONTEXT, level.path)
-            raise error
-        expected = "an Uploader montage with declared cycle and channel axes" if montage else "axes convertible to CYX"
-        message = f"Expected {expected}. Found {reason}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, level.path)
-        raise failure
-    return dict(zip(axes, shape, strict=True))
+        message = f"Source axes {axes} have rank {len(axes)} for shape {shape}."
+        raise error(message)
+    grid = dict(zip(axes, shape, strict=True))
+    if len(grid) != len(axes) or not {"y", "x"}.issubset(grid):
+        message = f"Expected unique axes including Y and X. Found {axes}."
+        raise error(message)
+    for axis, size in grid.items():
+        if axis not in allowed and size != 1:
+            expected = "an Uploader montage convertible to TCYX" if montage else "an image convertible to CYX"
+            message = f"Expected {expected}. Found axis {axis!r} of length {size}."
+            raise error(message)
+    return grid
 
 
 def _check_orientation(level: TiffLevelSelection) -> None:
@@ -228,9 +219,7 @@ def _check_orientation(level: TiffLevelSelection) -> None:
             f"Expected a top-left reference grid for masks, supply a single-series export if ambiguous. "
             f"Found conflicting or ambiguous TIFF orientation for series {level.series}."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _IMAGE_CONTEXT, level.path)
-        raise failure
+        raise ReaderFormatError(message)
 
 
 def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from reference and emission requirements.
@@ -254,38 +243,30 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
     first_shape: tuple[int, int] | None = None
     grid: dict[str, int] = {}
     for path in files:
-        with reading(_IMAGE_CONTEXT, path):
+        with reading(IMAGE_CONTEXT, path):
             metadata = inspect_tiff(path, include_imagej_labels=montage and emit, include_pages=masked)
-        with reading(_IMAGE_CONTEXT, metadata.path):
             level = select_level(metadata, tiff_series, 0, option="tiff_series")
-        grid = _grid(level, data_axes, montage=montage)
-        if masked:
-            _check_orientation(level)
+            grid = _grid(level, data_axes, montage=montage)
+            if masked:
+                _check_orientation(level)
 
-        shape = (grid["y"], grid["x"])
-        if markers and (
-            grid.get("c", 1) != 1
-            or (levels and (shape != first_shape or level.storage.dtype != levels[0].storage.dtype))
-        ):
-            message = (
-                f"Expected one plane per marker, all sharing the same YX shape and dtype. "
-                f"Found marker grid {grid} and dtype {level.storage.dtype}."
-            )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _IMAGE_CONTEXT, path)
-            raise failure
-        if not levels:
-            first_shape = shape
-
-        declared = _pixel_sizes(level, data_axes, grid)
-        if markers:
-            with reading(_IMAGE_CONTEXT, path):
-                require_matching_pixel_sizes(
-                    declared,
-                    sizes,
-                    axes="xy",
+            shape = (grid["y"], grid["x"])
+            if not levels:
+                first_shape = shape
+            if markers and (
+                grid.get("c", 1) != 1
+                or shape != first_shape
+                or (levels and level.storage.dtype != levels[0].storage.dtype)
+            ):
+                message = (
+                    f"Expected one plane per marker, all sharing the same YX shape and dtype as {files[0]}. "
+                    f"Found marker grid {grid} and dtype {level.storage.dtype}."
                 )
-        sizes = tuple(a if a is not None else b for a, b in zip(sizes, declared, strict=True))
+                raise ReaderFormatError(message)
+            declared = _pixel_sizes(level, data_axes, grid)
+            if levels:
+                require_matching_pixel_sizes(declared, sizes, axes="xy")
+            sizes = tuple(a if a is not None else b for a, b in zip(sizes, declared, strict=True))
         levels.append(level)
 
     source: TiffLevelSelection | MarkerSet | Montage = levels[0]
@@ -297,7 +278,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
         if labels is not None and (len(labels) != cycles * channels or not all(label.strip() for label in labels)):
             labels = None
         if labels is not None:
-            with reading(_IMAGE_CONTEXT, levels[0].path):
+            with reading(IMAGE_CONTEXT, levels[0].path):
                 _check_labels(labels)
         source = Montage(levels[0], tuple(grid), cycles, channels, labels)
     x, y = sizes
@@ -310,14 +291,14 @@ def read_image(
     """Build the lazy CYX image and its import record from one ordered set of measurements."""
     if isinstance(image, QpiScan):
         coordinates = image.channel_ids
-        scan = read_scan(image, options=raster, channel_names=coordinates, placement=placement, context=_IMAGE_CONTEXT)
+        scan = read_scan(image, options=raster, channel_names=coordinates, placement=placement, context=IMAGE_CONTEXT)
         return scan, scan_record(image, acquisition_id, coordinates)
 
     record: dict[str, JsonValue] = {"acquisition_id": acquisition_id}
     source = image.source
     names: list[str] | None
     if isinstance(source, Montage):
-        montage = read_tiff(source.level, identity=_IMAGE_CONTEXT)
+        montage = read_tiff(source.level, identity=IMAGE_CONTEXT)
         stack = normalize_raster_axes(
             montage.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c")
         )
@@ -326,8 +307,8 @@ def read_image(
     elif isinstance(source, MarkerSet):
         planes = []
         for level, _ in source.planes:
-            plane = read_tiff(level, identity=_IMAGE_CONTEXT)
-            with reading(_IMAGE_CONTEXT, plane.path):
+            plane = read_tiff(level, identity=IMAGE_CONTEXT)
+            with reading(IMAGE_CONTEXT, plane.path):
                 cyx, _ = normalize_cyx_image(plane, image.data_axes)
             planes.append(cyx[0])  # Inspection guarantees one channel per marker file.
         pixels = da.stack(planes)
@@ -342,9 +323,9 @@ def read_image(
             for name, (_, (cycle, channel, marker)) in zip(names, source.planes, strict=True)
         ]
     else:
-        with reading(_IMAGE_CONTEXT):
+        with reading(IMAGE_CONTEXT):
             pixels, names = normalize_cyx_image(
-                read_tiff(source, identity=_IMAGE_CONTEXT),
+                read_tiff(source, identity=IMAGE_CONTEXT),
                 image.data_axes,
             )
 

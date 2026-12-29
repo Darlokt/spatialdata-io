@@ -31,6 +31,20 @@ if TYPE_CHECKING:
 class TestDiscoverLayout:
     """Reject missing, ambiguous, wrong-kind, and escaping artifacts."""
 
+    @pytest.mark.parametrize("filename", ["reg001_X01_Y01_t005_z003_c001.tif", "1_00001_Z001_CH1.tif"])
+    def test_tile_cannot_be_a_stitched_reference(self, tmp_path: Path, filename: str) -> None:
+        tile = tmp_path / filename
+        write_image(tile)
+        for source in (tile, tmp_path):
+            with pytest.raises(ReaderFormatError, match="tile"):
+                discover_layout(source)
+
+    def test_marker_role_is_independent_of_tiff_extension(self, tmp_path: Path) -> None:
+        for i, suffix in enumerate((".ome.tif", ".btf"), start=1):
+            tifffile.imwrite(tmp_path / f"reg01_cyc1_ch{i}_M{i}{suffix}", np.full((8, 9), i, dtype=np.uint8))
+        image = codex(tmp_path, scale_factors=()).images["reg001_fullres_image"]
+        assert image.coords["c"].values.tolist() == ["M1", "M2"]
+
     def test_selected_flat_and_cim_images_cannot_share_a_key(self, tmp_path: Path) -> None:
         write_image(tmp_path / "image.tif")
         write_cim(tmp_path / "scan.qptiff")
@@ -138,11 +152,14 @@ class TestDiscoverLayout:
             "reg001_fullres_image"
         ]
 
-    def test_invalid_marker_cannot_disappear_from_a_stack(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "filename", ["reg001_cyc001_ch002_.tif", "reg001_cyc001_ch002.tif", "reg001_cyc001_chX_CD4.tif"]
+    )
+    def test_invalid_marker_cannot_disappear_from_a_stack(self, tmp_path: Path, filename: str) -> None:
         region = tmp_path / "stitched" / "reg001"
         region.mkdir(parents=True)
         (region / "reg001_cyc001_ch001_CD3.tif").touch()
-        (region / "reg001_cyc001_ch002_.tif").touch()
+        (region / filename).touch()
 
         with pytest.raises(ReaderFormatError, match="positive cycle and channel"):
             discover_layout(tmp_path)

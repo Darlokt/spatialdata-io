@@ -1,11 +1,12 @@
-"""Group processed QPTIFF names by parent and stem before resolving selected files.
+"""Validate Akoya selectors and group processed QPTIFF names by parent and stem.
 
 Use the staged names, so pairing does not depend on symlink targets.
 After filtering out raw acquisitions with ``is_qptiff``, group files such as
 ``A.er.qptiff`` and ``A.qptiff`` in the same directory as encodings of one
 scan. Prefer the extended range and reject duplicates of the selected
 encoding. The shared panel suffixes identify possible annotations for the
-scan reader and exclude them from implicit CODEX tables. No files are opened.
+scan reader and exclude them from implicit CODEX tables. Compare selected
+artifacts by physical file identity.
 
 References
 ----------
@@ -19,18 +20,56 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from pathlib import Path
+
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 PANEL_SUFFIXES = (".channels.csv", "_channels.csv", "-channels.csv")
-_EXTENSION = re.compile(r"(?:\.er\.qptiff|\.qptiff|\.ome\.tiff?|\.tiff?)$", re.IGNORECASE)
+_EXTENSION = re.compile(r"(?:\.er)?\.qptiff\Z|(?:\.ome)?\.(?:tiff?|btf)\Z", re.IGNORECASE)
+
+
+def selected_names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
+    """Keep portable identifiers in caller order and reject empty or repeated entries."""
+    if values is None:
+        return None
+    if (
+        isinstance(values, str | bytes)
+        or not isinstance(values, Sequence)
+        or any(not isinstance(value, str) for value in values)
+    ):
+        message = f"{option} must be a sequence of strings."
+        raise TypeError(message)
+    names = tuple(values)
+    if not names or len(set(names)) != len(names) or any(portable_text(name) is None for name in names):
+        message = f"{option} must contain unique, nonempty portable names."
+        raise ValueError(message)
+    return names
+
+
+def validate_path(value: str | Path, option: str) -> None:
+    """Reject blank paths before they can select the working directory."""
+    if not isinstance(value, str | Path):
+        msg = f"{option} paths must be strings or Path objects."
+        raise TypeError(msg)
+    if not str(value).strip():
+        msg = f"{option} paths must be nonblank."
+        raise ValueError(msg)
+
+
+def file_id(path: ArtifactFile) -> tuple[int, int]:
+    """Identify a physical file across staged symlinks and hard links."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino
 
 
 def scan_stem(path: Path) -> str:

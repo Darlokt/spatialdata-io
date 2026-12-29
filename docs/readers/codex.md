@@ -236,7 +236,10 @@ run/
 ```
 
 Regional files also work at the root. The processing folder is optional.
-Marker planes must share shape, dtype and any declared physical spacing.
+The reader identifies marker planes and montages from the stem after removing
+the TIFF, OME-TIFF or BTF suffix. Both `ch` and `cha` identify a stitched
+channel. A selected `regNNN_cyc…` plane must give positive cycle and channel
+numbers and a marker name. Marker planes must share shape, dtype and any declared physical spacing.
 Channels follow numeric cycle then channel order. Repeated markers keep
 their original names in metadata. Display
 labels `DAPI`, `DAPI`, `DAPI-1` become `DAPI`, `DAPI-2`, `DAPI-1`.
@@ -254,7 +257,9 @@ Montages can also sit in `bestFocus`, `stitched` or the root.
 Complete ImageJ labels take precedence over the nearest `channelNames.txt`.
 When both are absent, labels start at `cyc001_ch001`.
 Convert tile-local segmentations to regional coordinates first.
-Raw tiles are unsupported.
+The reader rejects [acquisition tiles](https://help.codex.bio/codex/processor/technical-notes/expected-input)
+such as `1_00001_Z001_CH1.tif` and [Processor tiles](https://help.codex.bio/codex/processor/technical-notes/expected-output)
+such as `reg001_X01_Y01_t005_z003_c001.tif` as stitched references.
 
 For [sample 6371v1](https://www.ebi.ac.uk/biostudies/bioimages/studies/S-BIAD859),
 select the sample folder and first region.
@@ -338,7 +343,10 @@ CIM, Fusion 1 and 2 references, and experiments declaring `version` values
 Use unique named `cell_id`, `region`, `x`, `y` and at least one complete
 `cyc<digits>_ch<digits>` feature in any order. Extra columns such as
 `cyc001_ch002_note` remain annotations. Processor cycle and channel numbers
-are positive. Plain flat CSV also accepts zero.
+are positive. Plain flat CSV also accepts zero. The reader keeps the original
+field spelling but compares cycle and channel numbers without leading zeros.
+A table containing both `cyc1_ch02` and `cyc001_ch2` repeats one measurement
+and fails, even when selecting only circles.
 
 - CSV uses one physical header line. Qualify all fields as
   `short_name:long_label` or keep required and cycle names plain. Quoted

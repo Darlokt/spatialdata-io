@@ -148,6 +148,9 @@ A single scan uses `global` in µm or `image_pixels`. Several scans share
 origins. Otherwise they use frames such as `region_001_um` or
 `region_002_pixels`. Check the frame after subsetting. The reader warns
 about missing spacing and incomplete placement on a shared slide.
+The reader compares both the documented `SlideID` and the `SlideId`
+spelling observed on the baseline page of the [CIM tonsil](https://zenodo.org/records/22107401).
+All known slide IDs must agree across the measured pages.
 
 ### Segmentation masks
 
@@ -289,7 +292,10 @@ declared biomarker or matched profile supplies `marker`.
   has 42 channels with zero-based `imaging_cycle_zero_based` and one-based
   `profile_cycle` and `profile_channel`. Only CIM reconciles these cycles.
   Unresolved groups of equal multiplicity use occurrence order.
-  Conflicting evidence fails.
+  Two named CIM measurements cannot occupy the same declared cycle and
+  channel. Repeated scalar XML fields used by the reader are ambiguous
+  and fail. In Fusion protocols, `wells` and `items` must be arrays when
+  supplied. Empty positions still count toward the original numbering.
 :::
 
 ## References

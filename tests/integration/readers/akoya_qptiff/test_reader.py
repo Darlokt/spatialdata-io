@@ -597,7 +597,7 @@ class TestAkoyaQptiff:
             ],
         )
         assert result.exit_code == 1
-        assert "label_files paths cannot be blank" in str(result.exception)
+        assert "label_files paths must be nonblank" in str(result.exception)
         assert not output.exists()
 
     @pytest.mark.cli

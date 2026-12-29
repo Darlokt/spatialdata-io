@@ -30,16 +30,14 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._akoya._labels import read_mask
+from spatialdata_io.readers._akoya._labels import read_mask, validate_masks
+from spatialdata_io.readers._akoya._layout import selected_names, validate_path
 from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source
-from spatialdata_io.readers._akoya._transforms import validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
@@ -59,6 +57,9 @@ from spatialdata_io.readers.codex._transforms import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
     from anndata import AnnData
     from geopandas import GeoDataFrame
     from spatialdata.transformations import Affine
@@ -220,7 +221,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     >>> sdata.attrs["spatialdata_io"]["elements"]["reg001_table"]["region_id"]
     'reg001'
     """
-    names = _names(regions, "regions")
+    names = selected_names(regions, "regions")
     selection = select_elements(elements, get_args(Element))
     # Default discovery already resolves images and cells independently per region.
     products = None if selection == "all" else selection
@@ -228,14 +229,11 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     axes = validate_data_axes(data_axes)
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     raster = make_raster_options(scale_factors, chunks)
-    _validate_masks(label_files, labels_to_image)
+    validate_masks(label_files, labels_to_image)
     _validate_selection(selection, names, table_target, label_files, image_to_table)
 
-    need_cells = (
-        compensation is not None
-        or table_pixel_size_um is not None
-        or cell_table_file is not None
-        or experiment_file is not None
+    need_cells = any(
+        value is not None for value in (compensation, table_pixel_size_um, cell_table_file, experiment_file)
     )
     need_raster = (
         fullres_image_file is not None or axes is not None or tiff_series is not None or raster != DEFAULT_RASTER
@@ -264,9 +262,10 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         msg = "A file override requires exactly one selected region."
         raise ValueError(msg)
 
-    for value in (path, cell_table_file, fullres_image_file, experiment_file):
+    validate_path(path, "input")
+    for value in (cell_table_file, fullres_image_file, experiment_file):
         if value is not None:
-            _path(value)
+            validate_path(value, "CODEX")
 
     layout = discover_layout(
         path,
@@ -297,39 +296,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         raise ValueError(msg)
 
     calibration = resolve_calibration(table_pixel_size_um, layout.experiment)
-    return _assemble(
-        layout,
-        calibration=calibration,
-        registration=image_to_table,
-        options=raster,
-    )
-
-
-def _path(value: str | Path) -> None:
-    """Reject non-path and blank file options before discovery."""
-    if not isinstance(value, (str, Path)):
-        msg = "CODEX paths must be strings or Path objects."
-        raise TypeError(msg)
-    if not str(value).strip():
-        msg = "CODEX paths must be nonblank."
-        raise ValueError(msg)
-
-
-def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | None:
-    """Keep caller order and reject empty, duplicate or blank selectors."""
-    if values is None:
-        return None
-    if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
-        msg = f"{option} must be a sequence of distinct strings."
-        raise TypeError(msg)
-    result = tuple(values)
-    if any(not isinstance(v, str) for v in result):
-        msg = f"{option} must contain only strings."
-        raise TypeError(msg)
-    if not result or any(not v.strip() for v in result) or len(set(result)) != len(result):
-        msg = f"{option} must be nonempty and contain distinct nonblank strings."
-        raise ValueError(msg)
-    return result
+    return _assemble(layout, calibration=calibration, registration=image_to_table, options=raster)
 
 
 def _validate_selection(
@@ -340,8 +307,9 @@ def _validate_selection(
     registration: Affine | None,
 ) -> None:
     """Require the chosen table target and an explicit mask for each requested label product."""
-    if regions and not all(map(is_region_selector, regions)):
-        msg = "regions must contain flat, canonical positive region names or portable scan stems."
+    selectors = set(regions or ()) | (files or {}).keys()
+    if not all(map(is_region_selector, selectors)):
+        msg = "regions and label_files keys must contain flat, canonical positive region names or portable scan stems."
         raise ValueError(msg)
     explicit = isinstance(elements, frozenset)
     if target not in ("cell_circles", "cell_labels") or (explicit and "table" in elements and target not in elements):
@@ -365,29 +333,6 @@ def _validate_selection(
     if registration is not None and (len(regions or ()) > 1 or len(files or {}) > 1):
         msg = "image_to_table requires one selected region."
         raise ValueError(msg)
-
-
-def _validate_masks(files: Mapping[str, str | Path] | None, registrations: Mapping[str, Affine] | None) -> None:
-    """Match each optional mask-to-image affine to a supplied segmentation."""
-    for option, mapping in (("label_files", files), ("labels_to_image", registrations)):
-        if mapping is None:
-            continue
-        if not isinstance(mapping, Mapping):
-            msg = f"{option} must be a mapping."
-            raise TypeError(msg)
-        if not mapping or any(not isinstance(k, str) or not is_region_selector(k) for k in mapping):
-            msg = f"{option} requires valid region selectors."
-            raise ValueError(msg)
-
-    if files:
-        for path in files.values():
-            _path(path)
-    if registrations:
-        if not files or not registrations.keys() <= files.keys():
-            msg = "labels_to_image keys must identify supplied masks."
-            raise ValueError(msg)
-        for affine in registrations.values():
-            validate_xy_affine(affine, option="labels_to_image")
 
 
 def _check_dependencies(

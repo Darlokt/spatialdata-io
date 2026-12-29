@@ -116,12 +116,20 @@ def _csv_expression(batch: pa.RecordBatch, features: list[str]) -> sparse.csr_ar
     return _csr_expression(values)
 
 
+def _feature_annotations(columns: list[str], features: list[str], labels: list[str] | None) -> pd.DataFrame:
+    """Align long labels to expression by source field, retaining repeated markers."""
+    var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
+    if labels is not None:
+        var["marker"] = pd.Series(labels, index=columns, dtype=STRING_DTYPE).reindex(features)
+    return var
+
+
 def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataFrame, Expression | None]:
     """Read typed CSV batches, retaining expression sparsely and annotations in Arrow."""
     columns, labels = csv_column_names(list(csv_header(path)))
     features, metadata = cell_columns(columns, native=native or labels is not None)
     if not full:
-        metadata = ["cell_id", "region", "x", "y"]
+        metadata = list(REQUIRED_COLUMNS)
     types = csv_types(columns, features)
 
     blocks: list[sparse.csr_array] = []
@@ -157,10 +165,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
         return obs, None
 
     expression = blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format="csr")
-    var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
-    if labels is not None:
-        var["marker"] = pd.Series(labels, index=columns, dtype=STRING_DTYPE).reindex(features)
-    return obs, Expression(expression, var)
+    return obs, Expression(expression, _feature_annotations(columns, features, labels))
 
 
 def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expression | None, str]:
@@ -183,17 +188,16 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
     columns = fcs_columns(source.meta, source.channels, frame.shape)
     features, metadata = cell_columns(columns, native=True)
     frame.columns = columns
-    obs = frame[metadata if full else ["cell_id", "region", "x", "y"]]
+    obs = frame[metadata if full else list(REQUIRED_COLUMNS)]
     validate_fcs_metadata(obs)
     obs["cell_id"] = fcs_cell_ids(obs["cell_id"])
     if not full:
         return obs, None, version
 
     values = frame[features].to_numpy(dtype=expression_dtype(frame, features), copy=False)
-    var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
-    if any(f"p{i}s" in source.meta for i in range(1, len(columns) + 1)):
-        markers = [source.meta.get(f"p{i}s", "") for i in range(1, len(columns) + 1)]
-        var["marker"] = pd.Series(markers, index=columns, dtype=STRING_DTYPE).reindex(features)
+    labels = [source.meta.get(f"p{i}s") for i in range(1, len(columns) + 1)]
+    markers = None if all(label is None for label in labels) else [label or "" for label in labels]
+    var = _feature_annotations(columns, features, markers)
     return obs, Expression(_csr_expression(values), var), version
 
 

@@ -21,18 +21,16 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._akoya._images import read_scan
-from spatialdata_io.readers._akoya._labels import read_mask
-from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._akoya._labels import read_mask, validate_masks
+from spatialdata_io.readers._akoya._layout import selected_names, validate_path
 from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source, scan_record
-from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
+from spatialdata_io.readers._akoya._transforms import scan_placements
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -41,6 +39,9 @@ from spatialdata_io.readers.akoya_qptiff._layout import Element, discover_layout
 from spatialdata_io.readers.akoya_qptiff._sidecars import read_sidecars
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
     from spatialdata.transformations import Affine
     from xarray import DataArray, DataTree
 
@@ -49,48 +50,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.akoya_qptiff._layout import QpiLayout, Region
-
-
-def _names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
-    """Keep portable identifiers in caller order and reject empty or repeated entries."""
-    if values is None:
-        return None
-    if (
-        isinstance(values, str | bytes)
-        or not isinstance(values, Sequence)
-        or any(not isinstance(value, str) for value in values)
-    ):
-        message = f"{option} must be a sequence of strings."
-        raise TypeError(message)
-    names = tuple(values)
-    if not names or len(set(names)) != len(names) or any(portable_text(name) is None for name in names):
-        message = f"{option} must contain unique, nonempty portable names."
-        raise ValueError(message)
-    return names
-
-
-def _check_mapping(values: Mapping[str, object], option: str) -> None:
-    """Require nonempty mappings keyed by portable scan stems."""
-    if not isinstance(values, Mapping):
-        message = f"{option} must be a mapping keyed by region."
-        raise TypeError(message)
-    if not values or any(not isinstance(key, str) or portable_text(key) is None for key in values):
-        message = f"{option} requires nonempty portable region names."
-        raise ValueError(message)
-
-
-def _check_files(files: Mapping[str, str | Path], chosen: tuple[str, ...] | None) -> None:
-    """Check each mask path and its membership in any explicit region selection."""
-    _check_mapping(files, "label_files")
-    if any(not isinstance(file, str | Path) for file in files.values()):
-        message = "label_files values must be paths."
-        raise TypeError(message)
-    if any(not str(file).strip() for file in files.values()):
-        message = "label_files paths cannot be blank."
-        raise ValueError(message)
-    if chosen is not None and files.keys() - set(chosen):
-        message = "label_files must name selected regions."
-        raise ValueError(message)
 
 
 def _selection(
@@ -107,13 +66,16 @@ def _selection(
     Each registration must refer to a supplied mask.
     """
     selected = select_elements(elements, get_args(Element)) or frozenset[Element]({"fullres_image"})
-    chosen = _names(regions, "regions")
+    chosen = selected_names(regions, "regions")
     if selected != "all" and ("instance_labels" in selected) != (files is not None):
         message = "instance_labels and label_files must be supplied together."
         raise ValueError(message)
 
+    validate_masks(files, registrations)
     if files is not None:
-        _check_files(files, chosen)
+        if chosen is not None and files.keys() - set(chosen):
+            message = "label_files must name selected regions."
+            raise ValueError(message)
         if selected == {"instance_labels"}:
             if channel_names is not None:
                 message = "channel_names requires an intensity image."
@@ -123,13 +85,6 @@ def _selection(
                 raise ValueError(message)
             chosen = tuple(files)
 
-    if registrations is not None:
-        _check_mapping(registrations, "labels_to_image")
-        if files is None or registrations.keys() - files.keys():
-            message = "labels_to_image keys must identify supplied label_files."
-            raise ValueError(message)
-        for affine in registrations.values():
-            validate_xy_affine(affine, option="labels_to_image")
     return selected, chosen
 
 
@@ -327,8 +282,9 @@ def akoya_qptiff(  # noqa: PLR0913 - Explicit scientific selections and raster o
     >>> [(ch["source_name"], ch["name"]) for ch in products["fullres_image"]["channels"]]
     [('DAPI', 'Nuclei'), ('CD3', 'CD3')]
     """
+    validate_path(path, "input")
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
-    names = _names(channel_names, "channel_names")
+    names = selected_names(channel_names, "channel_names")
     raster = make_raster_options(scale_factors, chunks)
 
     layout = discover_layout(

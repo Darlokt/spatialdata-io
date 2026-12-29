@@ -33,6 +33,10 @@ class TestCellColumns:
         with pytest.raises(ReaderFormatError):
             cell_columns(columns)
 
+    def test_cycle_channel_identity_is_numeric(self) -> None:
+        with pytest.raises(ReaderFormatError, match=r"cyc1_ch02.*cyc001_ch2"):
+            cell_columns(["cell_id", "region", "x", "y", "cyc1_ch02", "cyc001_ch2"])
+
     def test_cycle_substring_in_metadata_is_not_expression(self) -> None:
         """Require complete cycle-channel names when identifying expression fields."""
         features, metadata = cell_columns(["cell_id", "region", "x", "y", "cyc002_ch003", "recycle_score"])

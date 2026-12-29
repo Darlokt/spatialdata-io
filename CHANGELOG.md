@@ -410,6 +410,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Akoya QPTIFF](docs/readers/akoya_qptiff.md) and [CODEX](docs/readers/codex.md)
+  reconcile both observed slide ID spellings and reject repeated QPI fields,
+  duplicate named CIM cycle/channel pairs and malformed Fusion protocol arrays.
+  CODEX recognizes stitched planes across supported TIFF suffixes and rejects
+  tile references, malformed marker filenames and duplicate numeric measurement
+  pairs in cell tables.
+
 - [Pyxa](docs/readers/pyxa.md) checks GeoParquet `geometry_types` against
   the decoded outlines and rejects ambiguous mosaic transforms, repeated
   array paths across selected levels, blank feature names and NUL characters
