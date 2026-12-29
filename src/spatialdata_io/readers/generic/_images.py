@@ -8,6 +8,7 @@ micrometres requires complete base-level OME sizes on unchanged spatial axes.
 References
 ----------
 https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html
+https://www.openmicroscopy.org/Schemas/OME/2016-06/ome.xsd
 """
 
 from __future__ import annotations
@@ -18,125 +19,60 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import channel_names
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um
-from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
-from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import (
-    TiffLevelSelection,
-    TiffRaster,
-    select_level,
-    validate_tiff_index,
-)
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
-    from pathlib import Path
+    from collections.abc import Mapping
 
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.raster import ImageFormat, LazyRaster
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection, TiffRaster
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_VOLUME_AXES = ("c", "z", "y", "x")
-_CANONICAL_AXES: dict[frozenset[str], tuple[str, ...]] = {
-    frozenset("yx"): ("c", "y", "x"),
-    frozenset("cyx"): ("c", "y", "x"),
-    frozenset("zyx"): _VOLUME_AXES,
-    frozenset("czyx"): _VOLUME_AXES,
-}
-_SPATIAL_AXES = ("x", "y", "z")
-_CONTEXT = SourceIdentity("generic", "image")
+
+def _validate_channels(selection: TiffLevelSelection) -> None:
+    """Check OME channel records against storage even if the caller reassigns C or S."""
+    ome = selection.metadata.ome
+    if ome is None:
+        return
+    pixels = ome.images[selection.series].pixels
+    storage = selection.storage
+    sizes = dict(zip(storage.axes, storage.shape, strict=True))
+    channels, samples = sizes.get("C", 1), sizes.get("S", 1)
+    # All planes in a decoded TIFF level share one sample layout.
+    declared_samples = {channel.samples_per_pixel or 1 for channel in pixels.channels}
+    if len(pixels.channels) != channels or declared_samples != {samples} or pixels.size_c != channels * samples:
+        message = (
+            f"Found {len(pixels.channels)} OME channels with SizeC={pixels.size_c} and "
+            f"SamplesPerPixel values {sorted(declared_samples)[:5]}. "
+            f"TIFF series {selection.series} level {selection.level} requires C={channels}, S={samples}."
+        )
+        raise ReaderFormatError(message)
 
 
-def _source_axes(data_axes: str) -> tuple[str, ...]:
-    """Return the caller's lowercase axes, one string permuting a supported axis set."""
-    if not isinstance(data_axes, str):
-        message = f"data_axes must be a string such as 'cyx'; found {type(data_axes).__name__}."
-        raise TypeError(message)
-    axes = tuple(data_axes.lower())
-    # The length check rejects repeated axes, which collapse in the set.
-    if frozenset(axes) not in _CANONICAL_AXES or len(axes) != len(set(axes)):
-        message = f"data_axes must be a permutation of 'yx', 'cyx', 'zyx', or 'czyx'; found {data_axes!r}."
-        raise ValueError(message)
-    return axes
-
-
-def prepare_image(  # noqa: PLR0913
-    path: str | Path,
-    *,
-    coordinate_system: str,
-    data_axes: str | None,
-    tiff_series: int | None,
-    tiff_level: int,
-    scale_factors: Sequence[int] | Literal["auto"],
-    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
-) -> ImageInput:
-    """Validate the selected decoder, axes, indices and rank-specific options before I/O."""
-    kind = image_format(path)
-    if data_axes is None:
-        message = "data_axes must be provided for image inputs."
-        raise ValueError(message)
-    axes = _source_axes(data_axes)
-
-    validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
-    validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
-    if kind != "tiff" and (tiff_series is not None or tiff_level != 0):
-        message = "tiff_series and tiff_level can only select TIFF-family inputs."
-        raise ValueError(message)
-
-    if "z" not in axes and isinstance(chunks, tuple) and len(chunks) == len(_VOLUME_AXES):
-        message = "Four chunks require a volume with a z axis."
-        raise ValueError(message)
-    return ImageInput(
-        coordinate_system,
-        kind,
-        axes,
-        tiff_series,
-        tiff_level,
-        make_raster_options(scale_factors, chunks, allow_volume=True),
-    )
-
-
-def _spatial_positions(axes: tuple[str, ...]) -> tuple[str | None, ...]:
-    """Keep each spatial axis in its source position for comparison with the declared OME axes."""
-    return tuple(axis if axis in _SPATIAL_AXES else None for axis in axes)
-
-
-def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) -> Identity | Scale:
-    """Map native pixels to micrometres when every retained axis has an OME size.
-
-    A stored level above zero or a reinterpretation of a spatial axis breaks
-    the association with base-level OME sizes. In either case keep the whole
-    image in a single pixel frame.
-    """
-    if (
-        not isinstance(raster, TiffRaster)
-        or not isinstance(selection := raster.selection, TiffLevelSelection)
-        or selection.level != 0
-    ):
+def _physical_transform(selection: TiffLevelSelection, axes: str) -> Identity | Scale:
+    """Use complete base-level OME sizes only on unchanged spatial axes."""
+    if selection.level != 0 or selection.metadata.ome is None:
         return Identity()
-    metadata, series = selection.metadata, selection.series
-    if metadata.ome is None:
+    declared = "".join(selection.storage.axes).lower()
+    if any(axes.find(axis) != declared.find(axis) for axis in "xyz"):
         return Identity()
 
-    # An explicit reinterpretation of spatial axes breaks their OME association.
-    declared = tuple(axis.lower() for axis in raster.axes)
-    if _spatial_positions(declared) != _spatial_positions(axes):
-        return Identity()
-
-    spatial_axes: tuple[Literal["x", "y", "z"], ...] = tuple(axis for axis in _SPATIAL_AXES if axis in axes)
-    declared_sizes = ome_pixel_sizes_um(metadata, series=series, axes=spatial_axes)
-    sizes = [size for size in declared_sizes if size is not None]
+    spatial: tuple[Literal["x", "y", "z"], ...] = ("x", "y", "z") if "z" in axes else ("x", "y")
+    sizes = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=spatial)
     # Mixing physical and pixel axes in one frame is not a valid calibration.
-    return Scale(sizes, axes=spatial_axes) if len(sizes) == len(spatial_axes) else Identity()
+    calibrated = [size for size in sizes if size is not None]
+    return Scale(calibrated, axes=spatial) if len(calibrated) == len(spatial) else Identity()
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,54 +86,43 @@ class ImageInput:
 
     coordinate_system: str
     kind: ImageFormat
-    axes: tuple[str, ...]
+    axes: str
     series: int | None
     level: int
     options: RasterOptions
-    context = _CONTEXT
+    context = SourceIdentity("generic", "image")
 
-    def _read_raster(self, file: ArtifactFile, chunks: Mapping[str, int]) -> LazyRaster | TiffRaster:
-        """Choose the lazy decoder and size TIFF row reads in the caller's storage axes."""
-        if self.kind == "tiff":
-            with reading(_CONTEXT, file):
-                metadata = inspect_tiff(file)
-            with reading(_CONTEXT, metadata.path):
-                selection = select_level(metadata, self.series, self.level, option="tiff_series")
-                rows = selection.storage.row_target(chunks, self.axes)
-                return read_tiff(selection, identity=_CONTEXT, row_target=rows)
+    def _read_raster(
+        self, file: ArtifactFile, chunks: Mapping[str, int]
+    ) -> tuple[LazyRaster | TiffRaster, Identity | Scale]:
+        """Resolve TIFF selection and calibration while the storage axes are available."""
         if self.kind == "png":
-            return read_png(file, identity=_CONTEXT)
-        return read_jpeg(file, identity=_CONTEXT)
+            return read_png(file, identity=self.context), Identity()
+        if self.kind == "jpeg":
+            return read_jpeg(file, identity=self.context), Identity()
+
+        with reading(self.context, file):
+            selection = select_level(inspect_tiff(file), self.series, self.level, option="tiff_series")
+            _validate_channels(selection)
+            rows = selection.storage.row_target(chunks, self.axes)
+            raster = read_tiff(selection, identity=self.context, row_target=rows)
+            return raster, _physical_transform(selection, self.axes)
 
     def read(self, file: ArtifactFile) -> DataArray | DataTree:
-        """Build a lazy CYX or CZYX image from the caller's decoded storage axes.
-
-        Normalize axes before generating levels. Resolve physical spacing and
-        channel labels against the original storage order, where the source
-        metadata can still be matched to the caller's interpretation.
-        """
-        source_axes = self.axes
-        target_axes = _CANONICAL_AXES[frozenset(source_axes)]
-        chunks_by_axis = self.options.image_chunks(volume="z" in source_axes)
-        raster = self._read_raster(file, chunks_by_axis)
-
-        with reading(_CONTEXT, raster.path):
-            normalized = normalize_raster_axes(
-                raster.data,
-                source_axes,
-                target_axes=target_axes,
-                add_missing=("c",) if "c" not in source_axes else (),
-            )
+        """Normalize the decoded axes before generating pyramid levels."""
+        volume = "z" in self.axes
+        model = Image3DModel if volume else Image2DModel
+        chunks = self.options.image_chunks(volume=volume)
+        raster, transform = self._read_raster(file, chunks)
+        with reading(self.context, file):
+            normalized = normalize_raster_axes(raster.data, self.axes, target_axes=model.dims, add_missing=("c",))
             factors = self.options.image_scale_factors(normalized, element="the image")
-            transform = _physical_transform(raster, source_axes)
-            channels = channel_names(raster, source_axes, count=int(normalized.shape[0]))
+            channels = channel_names(raster, self.axes, count=int(normalized.shape[0]))
 
-        model = Image2DModel if target_axes == ("c", "y", "x") else Image3DModel
         return model.parse(
             normalized,
-            dims=target_axes,
             c_coords=channels,
             transformations={self.coordinate_system: transform},
             scale_factors=factors,
-            chunks=chunks_by_axis,
+            chunks=chunks,
         )

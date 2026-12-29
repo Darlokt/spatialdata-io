@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 import pytest
 
@@ -11,6 +11,7 @@ from spatialdata_io import generic_to_zarr
 from spatialdata_io.readers.generic import generic, geojson, image
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
     from typing import Literal
 
@@ -96,6 +97,15 @@ class TestGeneric:
 
         with pytest.raises(ValueError, match="scale_factors and chunks cannot be used with GeoJSON"):
             generic(path, coordinate_system="global", scale_factors=scale_factors, chunks=chunks)
+
+    def test_geojson_rejects_raster_factors_without_iterating(self, tmp_path: Path) -> None:
+        class UnreadFactors(list[int]):
+            @override
+            def __iter__(self) -> Iterator[int]:
+                pytest.fail("GeoJSON must reject the sequence before reading its values")
+
+        with pytest.raises(ValueError, match="scale_factors"):
+            generic(tmp_path / "missing.geojson", coordinate_system="pixels", scale_factors=UnreadFactors())
 
     def test_rejects_unknown_suffix(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="Unsupported image suffix"):

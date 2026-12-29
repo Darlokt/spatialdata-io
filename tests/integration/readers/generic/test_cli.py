@@ -13,8 +13,9 @@ from shapely.geometry import box
 from spatialdata import read_zarr
 from spatialdata.transformations import Identity, Scale, get_transformation
 
-from spatialdata_io import __version__, generic_to_zarr
+from spatialdata_io import __version__
 from spatialdata_io._cli import cli
+from tests.integration._guides import run_cli_example, run_guide
 from tests.integration.readers.generic._fixtures import write_geojson, write_markers, write_series
 
 if TYPE_CHECKING:
@@ -39,56 +40,15 @@ def test_staged_conversion_matches_python(tmp_path: Path, runner: CliRunner, mon
     image.symlink_to(raw)
     regions.symlink_to(annotations)
 
-    generic_to_zarr(
-        "slide.ome.tif", output="python.zarr", coordinate_system="global", data_axes="cyx", scale_factors=()
-    )
-    generic_to_zarr(
-        "regions.geojson",
-        output="python.zarr",
-        name="regions",
-        append=True,
-        coordinate_system="source_pixels",
-        use_feature_ids=True,
-    )
-    created = runner.invoke(
-        cli,
-        [
-            "generic",
-            "-i",
-            "slide.ome.tif",
-            "-o",
-            "cli.zarr",
-            "--coordinate-system",
-            "global",
-            "--data-axes",
-            "cyx",
-            "--scale-factors",
-            "none",
-        ],
-    )
-    assert created.exit_code == 0, created.output
-    assert "Created cli.zarr" in created.output
-    appended = runner.invoke(
-        cli,
-        [
-            "generic",
-            "-i",
-            "regions.geojson",
-            "-o",
-            "cli.zarr",
-            "--name",
-            "regions",
-            "--append",
-            "--coordinate-system",
-            "source_pixels",
-            "--use-feature-ids",
-        ],
-    )
-    assert appended.exit_code == 0, appended.output
-    assert "Appended to cli.zarr" in appended.output
+    guide = "readers/generic.md"
+    run_guide(guide, {})
+    (work / "sample.zarr").rename(work / "python.zarr")
+    for heading, action in [("Quick conversion", "Created"), ("Coordinate systems and stores", "Appended to")]:
+        output = run_cli_example(runner, guide, heading=heading)
+        assert f"{action} sample.zarr" in output
 
     inputs.rename(tmp_path / "offline")
-    for store in ("python.zarr", "cli.zarr"):
+    for store in ("python.zarr", "sample.zarr"):
         result = read_zarr(work / store)
         assert set(result.images) == {"image"}
         assert set(result.shapes) == {"regions"}

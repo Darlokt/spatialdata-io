@@ -122,7 +122,11 @@ and multipart order. The reader applies no reprojection.
 Use UTF-8 JSON with 2D Polygon or MultiPolygon geometries and closed
 rings. Each Feature needs an object or null `properties`. Duplicate keys,
 empty geometries, nonfinite coordinates and malformed rings always fail.
-Coordinates become float64, so integers above 2⁵³ in magnitude may round.
+Keep [GeoJSON members](https://www.rfc-editor.org/rfc/rfc7946.html#section-7.1)
+on the objects they describe. For example, a collection containing both
+`features` and `geometries` is ambiguous and fails. Extra metadata and
+keys inside `properties` are ignored. Coordinates become float64, so
+integers above 2⁵³ in magnitude may round.
 
 `invalid_geometries="keep"` preserves invalid topology. Use `"raise"` to
 identify affected features or `"drop"` to remove whole rows without
@@ -179,8 +183,8 @@ See [output encoding](../reference/cli.md#output-encoding) and the
 
 For `data_axes`, give every decoded axis in order using a permutation of
 `yx`, `cyx`, `zyx` or `czyx`. The result uses CYX or CZYX order.
-Grayscale images gain a channel. Values, dtype and channel order stay
-unchanged. Display rotations and EXIF corrections are ignored.
+Grayscale images gain a channel. The native grid preserves decoded values,
+dtype and channel order. Display rotations and EXIF corrections are ignored.
 
 ### Which units does my image use?
 
@@ -208,10 +212,14 @@ the full frame, even for a small window.
 
 :::{dropdown} Check a multi-file or multi-series OME-TIFF
 
-The entry file needs unique OME channel IDs across series, matching
-channel counts and dimensions consistent with the base grid. Check these
-even when reading a smaller level. Pages in a level must agree on sample
-type, grid and storage layout. Linked file UUIDs must match when present.
+The entry file needs unique OME channel IDs across series and dimensions
+consistent with the base grid. The selected level needs one `Channel`
+record per logical channel. `SizeC` counts all samples, so two three-sample
+RGB channels require `SizeC=6`. These checks apply even when you reinterpret
+the channel axis as Z or select a smaller level.
+
+Pages in a level must agree on sample type, grid and storage layout.
+Linked file UUIDs must match when present.
 Without a UUID, check that the correct files and planes are referenced.
 
 An interleaved OME channel can contain several samples. When they lack a

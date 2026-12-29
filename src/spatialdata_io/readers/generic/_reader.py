@@ -14,14 +14,19 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.generic._geometry import PolygonInput
-from spatialdata_io.readers.generic._images import ImageInput, prepare_image
+from spatialdata_io.readers.generic._images import ImageInput
 
 if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from xarray import DataArray, DataTree
+
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 # Explicit public options keep format and model contracts inspectable.
@@ -140,9 +145,7 @@ def generic(  # noqa: PLR0913, RUF100
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    with reading(source.context):
-        file = require_file(path)
-    return source.read(file)
+    return source.read(input_file(path, source))
 
 
 def image(  # noqa: PLR0913, RUF100
@@ -212,8 +215,10 @@ def image(  # noqa: PLR0913, RUF100
 
     Notes
     -----
-    For an RGB samples axis declared as ``c``, channel names are ``r, g, b``
-    with ``a`` for declared alpha. RGB sources include TIFF RGB or
+    OME channel and sample counts must match the selected level even if
+    ``data_axes`` reassigns the channel axis. For an RGB samples axis
+    declared as ``c``, channel names are ``r, g, b`` with ``a`` for declared
+    alpha. RGB sources include TIFF RGB or
     JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, and three-component
     JPEG. Other OME channels use their names or, for incomplete or repeated
     names, their IDs. Samples of a single OME channel use
@@ -245,18 +250,10 @@ def image(  # noqa: PLR0913, RUF100
     [24, 25, 26, 27]
     """
     _validate_frame(coordinate_system)
-    source = prepare_image(
-        path,
-        coordinate_system=coordinate_system,
-        data_axes=data_axes,
-        tiff_series=tiff_series,
-        tiff_level=tiff_level,
-        scale_factors=scale_factors,
-        chunks=chunks,
+    source = _image(
+        path, coordinate_system, data_axes, tiff_series, tiff_level, scale_factors=scale_factors, chunks=chunks
     )
-    with reading(source.context):
-        file = require_file(path)
-    return source.read(file)
+    return source.read(input_file(path, source))
 
 
 def geojson(
@@ -314,8 +311,9 @@ def geojson(
 
     Notes
     -----
-    Each feature requires an object or null ``properties``. Properties and
-    ``crs`` are discarded without reprojection. All requested IDs are validated
+    Each feature requires an object or null ``properties``. Conflicting
+    members such as both ``features`` and ``geometries`` fail. Properties
+    and ``crs`` are discarded without reprojection. All requested IDs are validated
     before topology filtering. Every policy requires nonempty polygons with
     finite 2D coordinates and closed rings of at least four positions. The
     reader never closes or repairs a ring.
@@ -342,9 +340,7 @@ def geojson(
     """
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
-    with reading(source.context):
-        file = require_file(path)
-    return source.read(file)
+    return source.read(input_file(path, source))
 
 
 def _validate_frame(coordinate_system: str) -> None:
@@ -355,6 +351,49 @@ def _validate_frame(coordinate_system: str) -> None:
     if not coordinate_system.strip():
         message = "coordinate_system must contain a non-whitespace character."
         raise ValueError(message)
+
+
+def input_file(path: str | Path, source: ImageInput | PolygonInput) -> ArtifactFile:
+    """Resolve the staged path only after selecting the decoder and validating options."""
+    with reading(source.context):
+        return require_file(path)
+
+
+def _validate_tiff_selection(series: int | None, level: int) -> None:
+    """Validate even default-looking values such as False, which compares equal to zero."""
+    validate_tiff_index(series, parameter="tiff_series", optional=True)
+    validate_tiff_index(level, parameter="tiff_level", optional=False)
+
+
+def _image(  # noqa: PLR0913
+    path: str | Path,
+    coordinate_system: str,
+    data_axes: str | None,
+    tiff_series: int | None,
+    tiff_level: int,
+    *,
+    scale_factors: Sequence[int] | Literal["auto"],
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
+) -> ImageInput:
+    """Bind the decoder and rank to the caller's validated axes before opening the file."""
+    kind = image_format(path)
+    axes = validate_data_axes(data_axes)
+    if axes is None:
+        message = "data_axes must be provided for image inputs."
+        raise ValueError(message)
+    if set(axes).difference("czyx"):
+        message = f"data_axes accepts only X, Y, Z and C. Found {data_axes!r}."
+        raise ValueError(message)
+
+    _validate_tiff_selection(tiff_series, tiff_level)
+    if kind != "tiff" and (tiff_series is not None or tiff_level != 0):
+        message = "tiff_series and tiff_level can only select TIFF-family inputs."
+        raise ValueError(message)
+    if "z" not in axes and isinstance(chunks, tuple) and len(chunks) == len("czyx"):
+        message = "Four chunks require a volume with a z axis."
+        raise ValueError(message)
+    options = make_raster_options(scale_factors, chunks, allow_volume=True)
+    return ImageInput(coordinate_system, kind, axes, tiff_series, tiff_level, options)
 
 
 def _polygons(
@@ -387,24 +426,18 @@ def prepare_input(  # noqa: PLR0913
     """
     _validate_frame(coordinate_system)
     if Path(path).suffix.lower() == ".geojson":
-        # Validate types first because False compares equal to the default TIFF level zero.
-        validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
-        validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
+        _validate_tiff_selection(tiff_series, tiff_level)
         if data_axes is not None or tiff_series is not None or tiff_level != 0:
             message = "data_axes, tiff_series and tiff_level cannot be used with GeoJSON inputs."
             raise ValueError(message)
-
-        if (
-            (isinstance(scale_factors, str) and scale_factors != DEFAULT_SCALE_FACTORS)
-            or not isinstance(scale_factors, Sequence)
-            or isinstance(scale_factors, bytes)
-        ):
+        # No sequence is valid here. Reject it without materializing its contents.
+        explicit = isinstance(scale_factors, Sequence) and not isinstance(scale_factors, str | bytes)
+        if not explicit and not (isinstance(scale_factors, str) and scale_factors == DEFAULT_SCALE_FACTORS):
             message = "scale_factors must be an integer sequence or 'auto'."
             raise TypeError(message)
-        if not isinstance(scale_factors, str) or chunks is not None:
+        if explicit or chunks is not None:
             message = "Explicit scale_factors and chunks cannot be used with GeoJSON inputs."
             raise ValueError(message)
-
         return _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
 
     if use_feature_ids is not False:
@@ -414,12 +447,6 @@ def prepare_input(  # noqa: PLR0913
         message = "invalid_geometries is only applicable to GeoJSON inputs."
         raise ValueError(message)
 
-    return prepare_image(
-        path,
-        coordinate_system=coordinate_system,
-        data_axes=data_axes,
-        tiff_series=tiff_series,
-        tiff_level=tiff_level,
-        scale_factors=scale_factors,
-        chunks=chunks,
+    return _image(
+        path, coordinate_system, data_axes, tiff_series, tiff_level, scale_factors=scale_factors, chunks=chunks
     )

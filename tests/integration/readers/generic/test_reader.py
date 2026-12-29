@@ -287,6 +287,34 @@ class TestImage:
         assert result.coords["c"].values.tolist() == ["r", "g", "b"]
         np.testing.assert_array_equal(result.data.compute(), source.transpose(3, 0, 1, 2))
 
+    @pytest.mark.parametrize(
+        ("shape", "axes", "samples", "size_c"),
+        [
+            ((3, 16, 24), "zyx", 1, 3),  # Missing a Channel record when reinterpreting C as Z.
+            ((2, 16, 24, 3), "zyxc", 3, 7),  # Two RGB planes account for six samples.
+        ],
+    )
+    def test_ome_channels_are_checked_before_axis_reinterpretation(
+        self, tmp_path: Path, shape: tuple[int, ...], axes: str, samples: int, size_c: int
+    ) -> None:
+        path = tmp_path / "conflict.ome.tif"
+        xml = f"""<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06"><Image ID="Image:0">
+        <Pixels ID="Pixels:0" Type="uint8" DimensionOrder="XYCZT"
+                SizeX="24" SizeY="16" SizeC="{size_c}" SizeT="1" SizeZ="1">
+        <Channel ID="Channel:0" SamplesPerPixel="{samples}"/>
+        <Channel ID="Channel:1" SamplesPerPixel="{samples}"/>
+        <TiffData IFD="0" PlaneCount="{shape[0]}"/></Pixels></Image></OME>"""
+        tifffile.imwrite(
+            path,
+            np.zeros(shape, dtype=np.uint8),
+            photometric="rgb" if samples == 3 else "minisblack",
+            metadata=None,
+            description=xml,
+        )
+        with pytest.raises(ReaderFormatError, match=rf"2 OME channels.*SizeC={size_c}") as caught:
+            image(path, coordinate_system="pixels", data_axes=axes)
+        assert any(str(path) in note for note in caught.value.__notes__)
+
     def test_reinterpreted_channel_axis_is_positional(self, tmp_path: Path) -> None:
         path = tmp_path / "markers.ome.tif"
         values = write_markers(path)
@@ -499,8 +527,10 @@ class TestPersistence:
             shapes = data.shapes["regions"]
             polygon = shapes.geometry.iloc[0]
             assert isinstance(polygon, Polygon)
+            transform = get_transformation(shapes, "slide")
+            assert not isinstance(transform, dict)
             check_mapping(
-                get_transformation(shapes, "slide"),
+                transform,
                 np.asarray(polygon.exterior.coords),
                 np.asarray(box(2, 5, 7, 9).exterior.coords),
             )

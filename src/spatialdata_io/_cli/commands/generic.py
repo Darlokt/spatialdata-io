@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import click
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
 
-    class _GenericOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _GenericOptions(RasterWriteOptions, ShapesWriteOptions, closed=True):
         """Single-file conversion arguments, including append and encoding choices."""
 
         name: str | None
@@ -102,22 +102,7 @@ def generic_command(input_path: Path, output_path: Path, **options: Unpack[_Gene
     from spatialdata_io.converters.generic_to_zarr import generic_to_zarr  # noqa: PLC0415, RUF100
 
     try:
-        generic_to_zarr(
-            path=input_path,
-            output=output_path,
-            name=options["name"],
-            append=options["append"],
-            coordinate_system=options["coordinate_system"],
-            use_feature_ids=options["use_feature_ids"],
-            invalid_geometries=options["invalid_geometries"],
-            data_axes=options["data_axes"],
-            tiff_series=options["tiff_series"],
-            tiff_level=options["tiff_level"],
-            scale_factors=options["scale_factors"],
-            chunks=options["chunks"],
-            raster_compressor=options["raster_compressor"],
-            shapes_geometry_encoding=options["shapes_geometry_encoding"],
-        )
+        generic_to_zarr(path=input_path, output=output_path, **options)
     except OSError as error:
         if (
             isinstance(error, FileExistsError)

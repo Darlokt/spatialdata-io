@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import MultiPolygon, Polygon, box
 from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
@@ -263,3 +263,40 @@ class TestGeojson:
         )
         with pytest.raises(ReaderFormatError, match="properties"):
             geojson(path, coordinate_system="source", invalid_geometries="drop")
+
+    @pytest.mark.parametrize(
+        ("kind", "unexpected"),
+        [
+            ("FeatureCollection", "geometries"),
+            ("GeometryCollection", "features"),
+            ("Feature", "coordinates"),
+            ("Polygon", "properties"),
+            ("Polygon", "geometries"),
+        ],
+    )
+    def test_conflicting_geojson_members_fail_before_filtering(
+        self, tmp_path: Path, kind: str, unexpected: str
+    ) -> None:
+        path = write_geojson(tmp_path / "conflict.geojson", [box(0, 0, 1, 1)], collection=kind == "GeometryCollection")
+        document = json.loads(path.read_bytes())
+        target = document
+        if kind == "Feature":
+            target = document["features"][0]
+        elif kind == "Polygon":
+            target = document["features"][0]["geometry"]
+        target[unexpected] = []
+        path.write_text(json.dumps(document))
+
+        with pytest.raises(ReaderFormatError, match=rf"{kind}.*{unexpected}") as caught:
+            geojson(path, coordinate_system="pixels", invalid_geometries="drop")
+        assert any(str(path) in note for note in caught.value.__notes__)
+
+    def test_foreign_members_and_feature_properties_do_not_define_geometry(self, tmp_path: Path) -> None:
+        path = tmp_path / "regions.geojson"
+        path.write_text(
+            '{"type":"FeatureCollection","metadata":{"features":[]},'
+            '"features":[{"type":"Feature","properties":{"coordinates":[1,2]},'
+            '"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[0,1],[0,0]]]}}]}'
+        )
+        shapes = geojson(path, coordinate_system="pixels")
+        assert shapes.geometry.iloc[0].equals_exact(Polygon([(0, 0), (1, 0), (0, 1)]), 0)

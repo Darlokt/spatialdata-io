@@ -254,8 +254,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Shuffled rows remain supported, and duplicate sites are checked across the
   entire grid. [Visium HD coordinates](docs/readers/visium_hd.md#coordinates-and-transformations)
 - **Raster options.** Use `chunks` and `scale_factors` to control lazy rasters. The
-  default is a single scale, one channel per image chunk, and 1024 × 1024 spatial tiles.
-  Generic 3D images also use one Z plane per chunk. Pass `data_axes` as a string such as
+  default generates a pyramid as needed, with one channel per chunk and 1024 × 1024
+  spatial tiles for 2D images. Generic 3D images default to eight Z planes and
+  256 × 256 spatial tiles per chunk. Pass `data_axes` as a string such as
   `"CYX"` where supported. TIFF reads follow native tiles or strips. PNG and JPEG decode
   an entire frame when computed. [Raster options](docs/user-guide/spatialdata/rasters.md)
 - **Standardized spatial calibration.** Readers with verified calibration express
@@ -408,6 +409,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   use Ruff and Pyrefly. [Contributing](docs/development/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
+
+- [Generic](docs/readers/generic.md) rejects conflicting GeoJSON members
+  and checks OME channel and sample counts even when `data_axes` reassigns
+  the channel axis or RGB labels take precedence.
 
 - [Curio Seeker](docs/readers/curio.md#supported-layouts) now rejects H5AD
   files missing `obs` or `var`. Without `var`, earlier versions could
