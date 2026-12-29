@@ -50,7 +50,8 @@ def pixel_scale(metadata: TiffMetadata) -> Scale:
         raise ReaderFormatError(message)
     pixels = ome.images[0].pixels
     for axis, size, spacing in (("x", pixels.size_x, x), ("y", pixels.size_y, y)):
-        if not isfinite((size - 0.5) * spacing) or not isfinite((size - 1) * spacing):
+        # The far edge bounds all pixel centres for positive spacing.
+        if not isfinite((size - 0.5) * spacing):
             message = (
                 f"Expected finite pixel centres and edges. "
                 f"Found nonfinite transformed {axis} extent ({size} pixels at {spacing} µm)."

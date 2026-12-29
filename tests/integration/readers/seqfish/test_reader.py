@@ -49,7 +49,9 @@ def _check_roi(data: SpatialData, name: str, frame: str, index: int) -> None:
     boundaries = data.shapes[f"cell_boundaries_{name}"]
     corners = np.asarray(boundaries.geometry.loc[9].bounds).reshape(2, 2)
     assert_array_equal(corners, [[2, 1], [4, 3]])
-    check_mapping(get_transformation(boundaries, to_coordinate_system=frame), corners, [[1, 0.25], [2, 0.75]])
+    boundary_transform = get_transformation(boundaries, to_coordinate_system=frame)
+    assert not isinstance(boundary_transform, dict)
+    check_mapping(boundary_transform, corners, [[1, 0.25], [2, 0.75]])
     table = data.tables[f"table_{name}"]
     assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == frame
     assert_array_equal(table.obsm["spatial"], [[1.5, 0.5], [4.5, 1.25]])
@@ -57,12 +59,13 @@ def _check_roi(data: SpatialData, name: str, frame: str, index: int) -> None:
     events = points.compute()
     assert events["cell"].tolist() == [9] * (3 + index) + [2 + index] * 5 + [0]
     xy = events[["x", "y"]].to_numpy()
-    check_mapping(
-        get_transformation(points, to_coordinate_system=frame), xy[[0, -2, -1]], [[0.9, 0.5], [4.5, 1.25], [0, 0]]
-    )
+    point_transform = get_transformation(points, to_coordinate_system=frame)
+    assert not isinstance(point_transform, dict)
+    check_mapping(point_transform, xy[[0, -2, -1]], [[0.9, 0.5], [4.5, 1.25], [0, 0]])
     labels = data.labels[f"cell_labels_{name}"]
-    inverse = get_transformation(labels, to_coordinate_system=frame).inverse()
-    matrix = inverse.to_affine_matrix(("x", "y"), ("x", "y"))
+    transform = get_transformation(labels, to_coordinate_system=frame)
+    assert not isinstance(transform, dict)
+    matrix = transform.inverse().to_affine_matrix(("x", "y"), ("x", "y"))
     x, y = np.floor(xy @ matrix[:2, :2].T + matrix[:2, 2]).astype(np.intp).T
     assert_array_equal(labels.data.compute()[y, x], events["cell"])
     assert events["name"].cat.categories.tolist() == table.var_names.tolist() == ["GeneB", "GeneA", "Zero"]

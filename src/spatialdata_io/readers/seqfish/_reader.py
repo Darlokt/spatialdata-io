@@ -12,7 +12,6 @@ Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-t
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as np
@@ -33,12 +32,10 @@ from spatialdata_io.readers.seqfish._tables import make_table, read_cells, read_
 from spatialdata_io.readers.seqfish._transcripts import inspect_transcripts, read_transcripts
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
-    from anndata import AnnData
     from dask.dataframe import DataFrame
-    from geopandas import GeoDataFrame
-    from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
@@ -47,58 +44,44 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.seqfish._tables import Counts
 
 
-@dataclass(slots=True)
-class _Elements:
-    """Own the selected products as each independent ROI is read."""
-
-    images: dict[str, DataArray | DataTree] = field(default_factory=dict)
-    labels: dict[str, DataArray | DataTree] = field(default_factory=dict)
-    points: dict[str, DataFrame] = field(default_factory=dict)
-    shapes: dict[str, GeoDataFrame] = field(default_factory=dict)
-    tables: dict[str, AnnData] = field(default_factory=dict)
-
-
-def _selection[T: str](values: Sequence[T], name: str) -> tuple[T, ...]:
-    """Require a nonempty sequence of distinct names in caller order."""
-    if isinstance(values, str | bytes) or not isinstance(values, Sequence):
-        message = f"{name} must be a sequence of strings."
+def _roi_prefixes(rois: Sequence[str] | None) -> tuple[str, ...] | None:
+    """Preserve caller order and the valid empty filename prefix."""
+    if rois is None:
+        return None
+    if isinstance(rois, str | bytes) or not isinstance(rois, Sequence):
+        message = "rois must be a sequence of strings."
         raise TypeError(message)
-    items = tuple(values)
-    if not all(isinstance(item, str) for item in items):
-        message = f"{name} must contain only strings."
+    prefixes = tuple(rois)
+    if not all(isinstance(prefix, str) for prefix in prefixes):
+        message = "rois must contain only strings."
         raise TypeError(message)
-    if not items or len(set(items)) != len(items):
-        message = f"{name} must be nonempty and contain no duplicates."
+    if not prefixes or len(set(prefixes)) != len(prefixes):
+        message = "rois must be nonempty and contain no duplicates."
         raise ValueError(message)
-    return items
+    if any(prefix in (".", "..") or any(c in prefix for c in "/\\\x00") for prefix in prefixes):
+        message = "rois must be literal filename prefixes without paths or NUL."
+        raise ValueError(message)
+    return prefixes
 
 
-def _validate_options(
-    elements: frozenset[Element],
-    rois: tuple[str, ...] | None,
+def _require_products(
+    selections: Iterable[tuple[str | None, frozenset[Element]]],
     table_target: str | None,
     policy: InvalidGeometryPolicy,
     options: RasterOptions,
 ) -> None:
-    """Reject missing link targets and options that have no selected consumer."""
-    if rois is not None and any(r in (".", "..") or any(c in r for c in "/\\\x00") for r in rois):
-        message = "rois must be literal filename prefixes without paths or NUL."
+    """Require each table's own target and at least one consumer per non-default option."""
+    elements: set[Element] = set()
+    for prefix, selected in selections:
+        if "table" in selected and table_target is not None and table_target not in selected:
+            source = "Selection" if prefix is None else f"ROI {prefix!r}"
+            message = f"{source} has no table target {table_target!r}. Include it or set table_target=None."
+            raise ValueError(message)
+        elements.update(selected)
+
+    if "table" not in elements and table_target not in (None, "cell_labels"):
+        message = "A shape table_target requires the table element."
         raise ValueError(message)
-
-    if table_target is not None:
-        if not isinstance(table_target, str):
-            message = "table_target must be a string or None."
-            raise TypeError(message)
-        if table_target not in ("cell_labels", "cell_boundaries", "cell_circles"):
-            message = "table_target must be cell_labels, cell_boundaries, cell_circles or None."
-            raise ValueError(message)
-        if "table" in elements and table_target not in elements:
-            message = f"Select table_target {table_target!r} in elements or set table_target=None."
-            raise ValueError(message)
-        if "table" not in elements and table_target != "cell_labels":
-            message = "A shape table_target requires the table element."
-            raise ValueError(message)
-
     if policy != "keep" and "cell_boundaries" not in elements:
         message = "invalid_geometries requires cell_boundaries."
         raise ValueError(message)
@@ -245,42 +228,27 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     >>> list(cells.shapes)
     ['cell_circles_Roi1']
     """
-    selection = select_elements(elements, get_args(Element))
-    selected = frozenset(DEFAULT_ELEMENTS) if selection is None else selection
-    prefixes = None if rois is None else _selection(rois, "rois")
+    selected = select_elements(elements, get_args(Element)) or frozenset(DEFAULT_ELEMENTS)
+    prefixes = _roi_prefixes(rois)
     policy = validate_invalid_geometry_policy(invalid_geometries)
     options = make_raster_options(scale_factors=scale_factors, chunks=chunks)
-    _validate_options(
-        frozenset(get_args(Element)) if selected == "all" else selected, prefixes, table_target, policy, options
-    )
+    if table_target is not None and not isinstance(table_target, str):
+        message = "table_target must be a string or None."
+        raise TypeError(message)
+    if table_target not in (None, "cell_labels", "cell_boundaries", "cell_circles"):
+        message = f"Invalid table_target {table_target!r}."
+        raise ValueError(message)
 
+    if selected != "all":
+        _require_products([(None, selected)], table_target, policy, options)
     layout = discover_layout(path, selected, rois=prefixes, path_policy=path_policy)
     if selected == "all":
-        available = frozenset(kind for roi in layout.rois for kind in roi.elements)
-        _validate_options(available, prefixes, table_target, policy, options)
-        for roi in layout.rois:
-            if "table" in roi.elements and table_target is not None and table_target not in roi.elements:
-                message = (
-                    f"ROI {roi.prefix!r} has no table target {table_target!r}. Choose an available target or None."
-                )
-                raise ValueError(message)
+        _require_products(((roi.prefix, roi.elements) for roi in layout.rois), table_target, policy, options)
 
-    output = _Elements()
-    records: list[JsonValue] = []
-    for roi in layout.rois:
-        features = _read_roi(roi, output, options, policy=policy, table_target=table_target)
-        record: dict[str, JsonValue] = {
-            "prefix": roi.prefix,
-            "discriminator": roi.discriminator,
-            "frame": roi.frame,
-        }
-        if features is not None:
-            record["features"] = list(features)
-        records.append(record)
-
-    result = SpatialData(
-        images=output.images, labels=output.labels, shapes=output.shapes, points=output.points, tables=output.tables
-    )
+    result = SpatialData()
+    records: list[JsonValue] = [
+        _read_roi(roi, result, options, policy=policy, table_target=table_target) for roi in layout.rois
+    ]
     provenance = set_reader_provenance(result.attrs, reader="seqfish")
     provenance["dataset"] = {"source": {"rois": records}}
     return result
@@ -288,19 +256,14 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
 
 def _read_roi(
     roi: RoiLayout,
-    output: _Elements,
+    output: SpatialData,
     options: RasterOptions,
     *,
     policy: InvalidGeometryPolicy,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None,
-) -> tuple[str, ...] | None:
-    """Reconcile complete populations before selecting rows or linking a table.
-
-    Add one acquisition to ``output`` and return the feature vocabulary
-    when transcripts are requested. Use original IDs for event ownership
-    and label capacity. Only the aligned table, circles and polygons share
-    the geometry filter.
-    """
+) -> dict[str, JsonValue]:
+    """Build one ROI and describe its frame and original transcript vocabulary."""
+    record: dict[str, JsonValue] = {"prefix": roi.prefix, "discriminator": roi.discriminator, "frame": roi.frame}
     files = roi.expression
     pixels = roi.pixels
     grid = None
@@ -311,8 +274,13 @@ def _read_roi(
         if "dapi_image" in roi.elements:
             output.images[roi.key("dapi_image")] = read_image(grid, frame=roi.frame, options=options)
 
-    counts = _read_expression(roi, files, output) if files is not None else None
+    counts, points = _read_expression(files, roi.frame)
+    if points is not None and counts is not None:
+        output.points[roi.key("transcripts")] = points
+        record["features"] = list(counts.features)
+
     original_ids = counts.ids if counts is not None else None
+    # Count IDs alone constrain membership. Only a table requires count-row order.
     cell_path = files.cells if isinstance(files, TableFiles) else roi.standalone_cells
     cells = None
     if cell_path is not None:
@@ -339,31 +307,29 @@ def _read_roi(
             max_instance_id=int(original_ids.max()) if original_ids is not None and len(original_ids) else 0,
         )
 
-    if cells is not None and cell_path is not None:
-        cells = cells if keep is None else cells.loc[keep]
-        xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
-        if "cell_circles" in roi.elements:
-            with reading(CELLS_CONTEXT, cell_path):
-                output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame)
+    if cells is None or cell_path is None:
+        return record
 
-        if isinstance(files, TableFiles) and counts is not None:
-            region = roi.key(table_target) if table_target is not None else None
-            target = output.shapes[region].index if region is not None and region in output.shapes else None
-            with reading(SourceIdentity("seqfish", "table"), files.counts):
-                output.tables[roi.key("table")] = make_table(
-                    counts, cells, xy, frame=roi.frame, keep=keep, region=region, target=target
-                )
+    cells = cells if keep is None else cells.loc[keep]
+    xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
+    if "cell_circles" in roi.elements:
+        with reading(CELLS_CONTEXT, cell_path):
+            output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame)
 
-    return counts.features if counts is not None and "transcripts" in roi.elements else None
+    if isinstance(files, TableFiles) and counts is not None:
+        region = roi.key(table_target) if table_target is not None else None
+        target = output.shapes[region].index if region is not None and table_target != "cell_labels" else None
+        with reading(SourceIdentity("seqfish", "table"), files.counts):
+            table = make_table(counts, cells, xy, frame=roi.frame, keep=keep, region=region, target=target)
+            output.validate_table_in_spatialdata(table)
+            output.tables[roi.key("table")] = table
+    return record
 
 
-def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _Elements) -> Counts:
-    """Read the full matrix for tables, otherwise only features and any required owner IDs.
-
-    A transcript file with a ``cell`` column requires the complete ID
-    projection even when every event happens to be unassigned. The header
-    alone supplies the ordered feature vocabulary in the other case.
-    """
+def _read_expression(files: TableFiles | EventFiles | None, frame: str) -> tuple[Counts | None, DataFrame | None]:
+    """Share one count projection between the table and any lazy transcript partitions."""
+    if files is None:
+        return None, None
     events = inspect_transcripts(files.events) if files.events is not None else None
     if isinstance(files, TableFiles):
         counts = read_counts(files.counts, "matrix")
@@ -372,8 +338,6 @@ def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _El
     else:
         counts = read_counts(files.counts, "features")
 
-    if events is not None:
-        output.points[roi.key("transcripts")] = read_transcripts(
-            events, features=counts.features, ids=counts.ids, counts=files.counts, frame=roi.frame
-        )
-    return counts
+    if events is None:
+        return counts, None
+    return counts, read_transcripts(events, features=counts.features, ids=counts.ids, counts=files.counts, frame=frame)

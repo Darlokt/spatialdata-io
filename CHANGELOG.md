@@ -409,6 +409,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [seqFISH](docs/readers/seqfish.md#coordinates-and-transformations) checks
+  TIFF orientation on the planes that supply the full-resolution image or
+  mask. This catches flipped channels in linked OME-TIFF files and ignores
+  unused pages of the same size.
+
 - [MCMICRO](docs/readers/mcmicro.md) ignores unnumbered Coreograph
   outputs and recognizes Cellpose masks for sample names ending in
   `Outlines`. The reader pairs nf-core MCQuant measurements for dotted

@@ -99,3 +99,24 @@ class TestDiscovery:
         path.touch()
         with pytest.raises(NotADirectoryError):
             discover_layout(path, frozenset(DEFAULT_ELEMENTS))
+
+
+def test_primary_evidence_depends_on_selection(tmp_path: Path) -> None:
+    for name in ("A_CellxGene.csv", "A_1_CellxGene.csv", "A_1_CellCoordinates.csv", "B_CellCoordinates.csv"):
+        (tmp_path / name).touch()
+
+    # Either CSV is evidence of a requested table. Discovery needs the pair to offer one.
+    with pytest.raises(FileNotFoundError) as caught:
+        discover_layout(tmp_path, frozenset(["table"]))
+    assert caught.value.filename == str(tmp_path / "A_CellCoordinates.csv")
+    layout = discover_layout(tmp_path, "all")
+    assert [(roi.prefix, roi.elements) for roi in layout.rois] == [
+        ("A_1", {"table", "cell_circles"}),
+        ("B", {"cell_circles"}),
+    ]
+    with pytest.raises(ReaderFormatError, match="no ROI files"):
+        discover_layout(tmp_path, frozenset(["transcripts"]))
+    (tmp_path / "C_TranscriptList.csv").touch()
+    with pytest.raises(FileNotFoundError) as missing:
+        discover_layout(tmp_path, "all")
+    assert missing.value.filename == str(tmp_path / "C_CellxGene.csv")

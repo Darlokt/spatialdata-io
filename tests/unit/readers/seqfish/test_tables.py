@@ -174,8 +174,8 @@ class TestReadTable:
     @pytest.mark.parametrize(
         ("cells", "found"),
         [
-            ("label,area,center_x,center_y\n", "different count and metadata IDs"),
-            ("label,area,center_x,center_y\n1,2,3,4\n", "different count and metadata IDs"),
+            ("label,area,center_x,center_y\n", "cell ID disagreement"),
+            ("label,area,center_x,center_y\n1,2,3,4\n", "cell ID disagreement"),
             ("label,area,center_x,center_y\n0,2,3,4\n", "nonpositive cell IDs"),
             ("label,area,center_x,center_y\n-1,2,3,4\n", "malformed CSV"),
             ("label,area,center_x,center_y\n1,2,3,4\n1,2,3,4\n", "duplicate cell IDs"),

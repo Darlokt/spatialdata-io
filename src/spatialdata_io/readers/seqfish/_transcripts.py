@@ -103,7 +103,6 @@ def inspect_transcripts(path: ArtifactFile) -> TranscriptSource:
     """Validate the event header without reading any partitions."""
     with reading(TRANSCRIPTS_CONTEXT, path):
         header = csv_header(path)
-    with reading(TRANSCRIPTS_CONTEXT, path):
         return TranscriptSource(path, header, pa.schema(transcript_types(header)))
 
 

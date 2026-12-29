@@ -49,6 +49,7 @@ from spatialdata_io.readers.seqfish._schemas import (
     CELL_TYPES,
     CELLS_CONTEXT,
     COUNTS_CONTEXT,
+    cell_order,
     count_types,
     validate_cell_columns,
     validate_cell_ids,
@@ -138,16 +139,9 @@ def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.D
 
         validate_cell_values(source)
         index = validate_cell_ids(source["label"])
+        order = cell_order(index, ids, align=align)
         cells = source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(index)
-
-        if ids is not None and not index.equals(ids):
-            positions = index.get_indexer(ids)
-            if len(index) != len(ids) or (positions < 0).any():
-                message = "Expected identical unique cell populations. Found different count and metadata IDs."
-                raise ReaderFormatError(message)
-            if align:
-                return cells.iloc[positions]
-    return cells
+        return cells if order is None else cells.iloc[order]
 
 
 def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and final linkage.
@@ -172,9 +166,8 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
         message = "A table requires the matrix projection."
         raise TypeError(message)
 
-    rows = np.arange(expression.shape[0])
+    rows = np.arange(expression.shape[0]) if keep is None else np.flatnonzero(keep)
     if keep is not None:
-        rows = rows[keep]
         (expression,) = finalize_count_arrays((expression[keep],))
 
     observations = pd.DataFrame({"area": cells["area"].array}, index=pd.Index(rows.astype(str)))

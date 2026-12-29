@@ -85,7 +85,7 @@ class TestReadCalibration:
             )
         else:
             _write_dapi(path)
-            metadata = inspect_tiff(ArtifactFile(path), include_pages=True)
+            metadata = inspect_tiff(ArtifactFile(path), include_base_planes=True)
             ome = metadata.ome
             assert ome is not None
             ome.images[0].pixels.channels = []
@@ -153,7 +153,7 @@ class TestReadDapi:
     def test_invalid_external_channel_metadata(self, tmp_path: Path, mocker: MockerFixture, invalid: str) -> None:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path)
-        metadata = inspect_tiff(ArtifactFile(path), include_pages=True)
+        metadata = inspect_tiff(ArtifactFile(path), include_base_planes=True)
         ome = metadata.ome
         assert ome is not None
         ome.images[0].pixels.channels = (
@@ -185,6 +185,7 @@ class TestReadImage:
         assert image.data.chunks == ((1, 1), (16, 16, 16), (16, 16, 16, 16))
         assert image.coords["c"].values.tolist() == ["DAPI", "CD3"]
         transformation = get_transformation(image, to_coordinate_system="Roi1")
+        assert not isinstance(transformation, dict)
         np.testing.assert_array_equal(
             transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
             [[0.2, 0, -0.1], [0, 0.5, -0.25], [0, 0, 1]],
@@ -398,3 +399,50 @@ def test_orientation_of_each_grid(tmp_path: Path, dapi_tag: int, mask_tag: int) 
     )
     assert isinstance(labels, DataArray)
     np.testing.assert_array_equal(labels.data.compute(), data)
+
+
+@pytest.mark.parametrize("flipped", ["unused", "linked"])
+def test_orientation_follows_ome_channel_mapping(tmp_path: Path, flipped: str) -> None:
+    """The second channel lives in a peer, not the same-sized second IFD of the entry file."""
+    path = ArtifactFile(tmp_path / "DAPI.tiff")
+    peer = tmp_path / "second.tiff"
+    first = "urn:uuid:11111111-1111-4111-8111-111111111111"
+    second = "urn:uuid:22222222-2222-4222-8222-222222222222"
+    xml = f"""<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06" UUID="{first}">
+    <Image ID="Image:0"><Pixels ID="Pixels:0" Type="uint16" DimensionOrder="XYCZT"
+    PhysicalSizeX="0.2" PhysicalSizeY="0.5" SizeX="16" SizeY="16" SizeC="2" SizeT="1" SizeZ="1">
+    <Channel ID="Channel:0"/><Channel ID="Channel:1"/>
+    <TiffData IFD="0" FirstC="0" PlaneCount="1"><UUID FileName="{path.name}">{first}</UUID></TiffData>
+    <TiffData IFD="0" FirstC="1" PlaneCount="1"><UUID FileName="{peer.name}">{second}</UUID></TiffData>
+    </Pixels></Image></OME>"""
+    data = np.arange(256, dtype=np.uint16).reshape(16, 16)
+    flip = (274, "H", 1, 4, False)
+    with tifffile.TiffWriter(path) as writer:
+        writer.write(data, description=xml, metadata=None)
+        writer.write(data + 2, metadata=None, extratags=[flip] if flipped == "unused" else [])
+    tifffile.imwrite(peer, data + 1, metadata=None, extratags=[flip] if flipped == "linked" else [])
+    if flipped == "linked":
+        with pytest.raises(ReaderFormatError, match=r"orientation tag 274.*second.tiff"):
+            inspect_dapi(path)
+    else:
+        image = read_image(inspect_dapi(path), frame="global", options=DEFAULT_OPTIONS)
+        assert isinstance(image, DataArray)
+        np.testing.assert_array_equal(image.data.compute(), np.stack([data, data + 1]))
+
+
+def test_strip_reads_respect_requested_rows(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = ArtifactFile(tmp_path / "DAPI.tiff")
+    data = np.arange(128 * 64, dtype=np.uint16).reshape(128, 64)
+    tifffile.imwrite(
+        path,
+        data,
+        ome=True,
+        rowsperstrip=4,
+        compression="deflate",
+        metadata={"PhysicalSizeX": 0.2, "PhysicalSizeY": 0.5},
+    )
+    pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
+    image = read_image(inspect_dapi(path), frame="global", options=NATIVE_CHUNKS)
+    assert isinstance(image, DataArray)
+    np.testing.assert_array_equal(image.data[0, 20:22, :4].compute(), data[20:22, :4])
+    assert [call.args[1][-2] for call in pixels.call_args_list] == [slice(16, 32)]

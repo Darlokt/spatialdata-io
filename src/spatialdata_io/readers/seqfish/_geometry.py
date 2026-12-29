@@ -39,6 +39,7 @@ from spatialdata_io.readers.seqfish._schemas import (
     BOUNDARIES_CONTEXT,
     boundary_features,
     boundary_properties,
+    cell_order,
 )
 
 if TYPE_CHECKING:
@@ -61,6 +62,7 @@ def read_boundaries(
     """
     with reading(BOUNDARIES_CONTEXT, path):
         features, identifiers = boundary_features(read_json_object(path))
+        order = cell_order(identifiers, instance_ids, align=align)
 
         geometries = geojson_polygons([feature["geometry"] for feature in features])
         shapes = gpd.GeoDataFrame(
@@ -73,14 +75,7 @@ def read_boundaries(
             message = "Expected finite boundary coordinates in micrometres. Found nonfinite transformed bounds."
             raise ReaderFormatError(message)
 
-        if instance_ids is not None and not shapes.index.equals(instance_ids):
-            positions = shapes.index.get_indexer(instance_ids)
-            if len(shapes) != len(instance_ids) or (positions < 0).any():
-                message = "Expected identical cell populations. Found boundary/cell ID disagreement."
-                raise ReaderFormatError(message)
-            if align:
-                return shapes.iloc[positions]
-    return shapes
+        return shapes if order is None else shapes.iloc[order]
 
 
 def retained_rows(shapes: gpd.GeoDataFrame, policy: InvalidGeometryPolicy) -> NDArray[np.bool_] | None:

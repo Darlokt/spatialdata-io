@@ -156,13 +156,15 @@ For spacings `sx` and `sy` in µm the raster transform maps intrinsic
 `(x, y)` to `((x - 0.5) * sx, (y - 0.5) * sy)`. The centre of the pixel
 at row 2, column 3 lands at `(3 * sx, 2 * sy)`. Polygon vertices already
 use integer-centred indices and scale directly. Centroids, circles and
-transcript XY use identity. The optional unsigned `z_raw` plane index
-has no physical calibration.
+transcript XY use identity. The reader treats optional unsigned `z` as
+a plane index and preserves it as `z_raw` without physical calibration.
 
 DAPI needs positive OME spacing on both axes. Mask spacing must agree
 where declared and inherits missing values from DAPI. Both TIFFs need one
-top-left series with named XY axes and matching grids. The reader keeps
-level zero and source dtypes. Only a selected image needs valid CYX channels.
+series with named XY axes and matching grids. Each plane contributing to
+level zero must have top-left orientation, including planes in linked
+OME-TIFF files. The reader keeps level zero and source dtypes. Only a
+selected image needs valid CYX channels.
 
 ## Cell IDs and geometry
 
@@ -175,8 +177,9 @@ mask dtype. Verify membership on the [native mask](../user-guide/spatialdata/ras
 polygons and `"drop"` removes their polygons, circles and table rows together.
 Labels and events stay unchanged. At least one polygon must survive.
 
-Molecules retain categorical `name`, optional `z_raw` and optional `cell`
-(zero for unassigned or an original cell ID, including dropped cells).
+Molecules retain categorical `name`, optional `z_raw` and optional `cell`.
+When `cell` is present, the reader accepts zero for unassigned events
+or an original cell ID, including dropped cells.
 Names must occur in the count header. Event errors can surface during writing.
 
 :::{dropdown} Check CSV columns and numeric values

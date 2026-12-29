@@ -136,13 +136,15 @@ class TestBoundaryFeatures:
         features[0]["id"] = identifier
         assert boundary_features(document)[1].tolist() == [expected]
 
-    @pytest.mark.parametrize("identifier", ["1.0", -1, 2**64], ids=["fraction", "negative", "overflow"])
+    @pytest.mark.parametrize(
+        "identifier", ["1.0", -1, 2**64, "\ud800"], ids=["fraction", "negative", "overflow", "invalid-utf8"]
+    )
     def test_ids_that_are_not_uint64(self, identifier: str | int) -> None:
         document = _boundary_document()
         features = document["features"]
         assert isinstance(features, list)
         features[0]["id"] = identifier
-        with pytest.raises(ReaderFormatError, match="feature ids that are not integers"):
+        with pytest.raises(ReaderFormatError, match="invalid feature ids"):
             boundary_features(document)
 
     @pytest.mark.parametrize("patch", [{"type": "Feature"}, {"features": "not a list"}, {"features": []}])

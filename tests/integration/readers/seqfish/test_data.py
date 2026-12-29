@@ -62,6 +62,19 @@ class TestManagedSample:
         table = result.tables["table_Roi1"]
         assert isinstance(table.X, sparse.csr_array)
         assert table.shape == (62, 12)
+        # This crop agrees with mask centroids rounded to pixel indices
+        # and physical measurements printed to six significant digits.
+        ids = table.obs["instance_id"].to_numpy()
+        labels_present, sizes = np.unique(mask, return_counts=True)
+        assert_array_equal(labels_present, [0, *ids])
+        spacing = 0.107161
+        np.testing.assert_allclose(table.obs["area"], sizes[1:] * spacing**2, rtol=5e-6)
+        rows_y, cols_x = np.nonzero(mask)
+        owners = mask[rows_y, cols_x]
+        centroids = np.column_stack([np.bincount(owners, weights=axis)[1:] / sizes[1:] for axis in (cols_x, rows_y)])
+        xy = np.asarray(table.obsm["spatial"], dtype=np.float64)
+        np.testing.assert_allclose(xy, np.rint(centroids) * spacing, rtol=5e-6)
+
         assigned = cell_ids != 0
         rows = pd.Index(table.obs["instance_id"]).get_indexer(cell_ids[assigned])
         columns = table.var_names.get_indexer(points.loc[assigned, "name"])

@@ -51,6 +51,9 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdenti
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    import numpy as np
+    from numpy.typing import NDArray
+
 
 COUNTS_CONTEXT = SourceIdentity("seqfish", "CellxGene")
 CELLS_CONTEXT = SourceIdentity("seqfish", "CellCoordinates")
@@ -132,6 +135,25 @@ def validate_cell_ids(ids: pa.Array | pa.ChunkedArray) -> pd.Index:
     return index
 
 
+def cell_order(index: pd.Index, expected: pd.Index | None, *, align: bool) -> NDArray[np.intp] | None:
+    """Match complete unique populations, even when only checking transcript owners.
+
+    An ID projection supplies membership alone. Only an emitted table or
+    circle layer sets the order for subsequent products.
+    """
+    if expected is None or index.equals(expected):
+        return None
+    positions = index.get_indexer(expected)
+    if len(index) != len(expected) or (positions < 0).any():
+        message = (
+            "Expected identical unique cell populations. Found cell ID disagreement. "
+            f"Missing {expected[positions < 0][:3].tolist()!r}, "
+            f"extra {index.difference(expected, sort=False)[:3].tolist()!r}."
+        )
+        raise ReaderFormatError(message)
+    return positions if align else None
+
+
 def boundary_features(document: dict[str, object]) -> tuple[list[BoundaryFeature], pd.Index]:
     """Validate the Feature schema and cast the independent top-level feature IDs to the cell-ID type.
 
@@ -171,11 +193,10 @@ def boundary_features(document: dict[str, object]) -> tuple[list[BoundaryFeature
             raise ReaderFormatError(message)
         feature["properties"] = properties
 
-    expected = "unique positive uint64 feature ids"
     try:
         identifiers = pc.cast(pa.array(raw_ids, pa.string()), CELL_ID)
-    except pa.ArrowInvalid as error:
-        message = f"Expected {expected}. Found feature ids that are not integers ({error})."
+    except (pa.ArrowInvalid, UnicodeEncodeError) as error:
+        message = f"Expected positive uint64 feature ids. Found invalid feature ids ({error})."
         raise ReaderFormatError(message) from error
 
     index = validate_cell_ids(identifiers)
@@ -194,10 +215,9 @@ def boundary_properties(features: list[BoundaryFeature]) -> dict[str, pd.arrays.
     columns = {}
     for name in dict.fromkeys(key for row in rows for key in row):
         values = [row.get(name) for row in rows]
-        kinds = {type(value) for value in values if value is not None}
         try:
             name.encode("utf-8")
-            dtype = _property_type(kinds, values)
+            dtype = _property_type(values)
             columns[name] = pd.arrays.ArrowExtensionArray(pa.array(values, type=dtype))
         except (ValueError, OverflowError, pa.ArrowTypeError) as error:
             message = (
@@ -208,8 +228,9 @@ def boundary_properties(features: list[BoundaryFeature]) -> dict[str, pd.arrays.
     return columns
 
 
-def _property_type(kinds: set[type], values: list[object]) -> pa.DataType:
+def _property_type(values: list[object]) -> pa.DataType:
     """Choose one lossless scalar type for all non-null source values."""
+    kinds = {type(value) for value in values if value is not None}
     if not kinds or kinds == {str}:
         return pa.string()
     if kinds == {bool}:
