@@ -12,14 +12,14 @@ from anndata.tests.helpers import assert_equal
 from scipy import sparse
 from spatialdata import SpatialData
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import get_transformation
+from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io import __version__, curio
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import numeric_array
 from tests.integration._coordinates import check_mapping
-from tests.integration.readers.curio._fixtures import write_curio
+from tests.integration.readers.curio._fixtures import write_curio, write_r_reports
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -112,7 +112,9 @@ def _check_result(result: SpatialData, *, analysis: bool) -> None:
     assert circles.index.equals(table.obs_names)
     xy = np.column_stack((circles.geometry.x, circles.geometry.y))
     np.testing.assert_array_equal(xy, table.obsm["spatial_pixels"])
-    check_mapping(get_transformation(circles, "global"), xy, numeric_array(table.obsm["spatial"]))
+    transform = get_transformation(circles, "global")
+    assert isinstance(transform, Scale)
+    check_mapping(transform, xy, numeric_array(table.obsm["spatial"]))
     np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
     assert result.attrs == {
         "spatialdata_io": {"reader": "curio", "package_version": __version__, "dataset": {"sample_id": "sample"}},
@@ -277,3 +279,26 @@ def test_docstring_curio(tmp_path: Path, run_docstring: RunDocstring) -> None:
     sample.mkdir()
     write_curio(sample, analysis=True)
     run_docstring(curio)
+
+
+def test_r_report_row_names_and_logical_values(tmp_path: Path) -> None:
+    write_r_reports(tmp_path)
+    result = curio(tmp_path, analysis=True)
+    store = tmp_path / "seeker.zarr"
+    result.write(store)
+    for data in (result, SpatialData.read(store)):
+        table = data.tables["table"]
+        assert table.obs["cluster"].tolist() == ["1", "0", "1"]
+        assert table.uns["curio_metrics"].to_dict("records") == [
+            {"Metric": "Total_raw_fastq_readpairs", "Value": "007", "Category": "read_quality"}
+        ]
+        features = table.uns["curio_cluster_features"]
+        assert features.index.tolist() == ["b", "b.1"]
+        assert features["gene"].tolist() == ["b", "b"]
+        assert features["cluster"].tolist() == ["0", "1"]
+        assert table.var_names.tolist() == ["b", "a", "c", "d"]
+        np.testing.assert_array_equal(table.var["MoransI_observed"], [0.4, np.nan, 0.8, np.nan])
+        np.testing.assert_array_equal(table.var["moransi.spatially.variable.rank"], [2, np.nan, 1, np.nan])
+        flag = table.var["moransi.spatially.variable"]
+        assert flag.dtype == pd.BooleanDtype()
+        assert flag.tolist() == [False, pd.NA, True, pd.NA]

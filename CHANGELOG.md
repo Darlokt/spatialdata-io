@@ -409,6 +409,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Curio Seeker](docs/readers/curio.md#report-formats) reads R row names
+  in analysis reports and preserves the Seurat variability flag as boolean.
+  Missing H5AD axes and ambiguous coordinate key spellings now fail before
+  linkage.
+
 - [DBiT](docs/readers/dbit.md#supported-layouts) rejects incomplete or
   misplaced quotes in the axis map. Previously, a truncated field could
   be read as a valid barcode.

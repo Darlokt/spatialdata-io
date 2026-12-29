@@ -54,7 +54,10 @@ explicitly. With `null_values=[]` and `strings_can_be_null=False`,
 strings retain literal values including `NA` and the empty string. Check
 required values independently of Arrow nullability metadata. Enable
 `newlines_in_values=True` where eager formats allow quoted multiline
-records. Curio reopens each report after validating its named header.
+records. Curio validates each named header with `csv_header(stream)` and
+rewinds the same plain file. Supplying the normalized field names and
+skipping one row supports R feature reports whose first data field has no
+corresponding header field. Rewinding also keeps a header-only file valid.
 
 ```{literalinclude} ../../../src/spatialdata_io/readers/curio/_tables.py
 :language: python

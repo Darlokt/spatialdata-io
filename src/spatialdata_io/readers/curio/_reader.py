@@ -6,7 +6,7 @@ independent of the source files.
 
 References
 ----------
-https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
+https://spatialomics.umn.edu/analysis/data-deliverables
 """
 
 from __future__ import annotations
@@ -59,8 +59,9 @@ def curio(
         5 µm. Circles depict capture locations.
 
         With analysis, ``obs["cluster"]`` categories follow first appearance
-        in H5AD bead order. ``var`` gains float64 Moran statistics with NaN for unlisted
-        features. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
+        in H5AD bead order. ``var`` gains float64 Moran statistics and, for R
+        reports, an optional boolean variability flag. Unlisted features have
+        missing values. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
         are ordered text DataFrames.
 
     Raises

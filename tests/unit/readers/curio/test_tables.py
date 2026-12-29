@@ -41,12 +41,12 @@ class TestReports:
             b'\xef\xbb\xbfMetric,Description,Category,Value\r\n\r\n"reads, total","a\nb",QC,007\r\n'
             b"zarr.json,unused,QC,NA\r\n"
         )
-        frame = _read_metrics(path)
+        frame, _ = _read_metrics(path)
         pd.testing.assert_frame_equal(
             frame,
             pd.DataFrame(
                 {"Metric": ["reads, total", "zarr.json"], "Value": ["007", "NA"], "Category": ["QC", "QC"]},
-                dtype=pd.ArrowDtype(pa.string()),
+                dtype=pd.StringDtype(storage="pyarrow"),
             ),
         )
 
@@ -85,6 +85,19 @@ class TestReports:
             _cluster_labels(pd.Index(["a"]), path)
         assert sum("cluster assignments" in note and str(path) in note for note in error.value.__notes__) == 1
         assert all(stream.closed for stream in opened.spy_return_list)
+
+    @pytest.mark.parametrize("names", [("a", "a"), ("a", "")])
+    def test_r_marker_row_names(self, tmp_path: Path, names: tuple[str, str]) -> None:
+        path = ArtifactFile(tmp_path / "features.txt")
+        path.write_text(f"gene\tcluster\n{names[0]}\ta\t1\n{names[1]}\ta\t2\n", encoding="utf-8")
+        with pytest.raises(ReaderFormatError, match="row names"):
+            _read_cluster_features(path, r_row_names=True)
+
+    def test_extra_field_does_not_imply_r_row_names(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "features.txt")
+        path.write_text("gene\tcluster\na\ta\t1\n", encoding="utf-8")
+        with pytest.raises(ReaderFormatError, match="width"):
+            _read_cluster_features(path)
 
     def test_header_only_defining_features(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "features.txt")
@@ -146,6 +159,23 @@ class TestMoran:
         var = pd.DataFrame(index=["a"])
         with pytest.raises(ReaderFormatError, match="Moran features"):
             _add_moran(var, var.columns, path)
+
+    @pytest.mark.parametrize("row", ["0.3\tTRUE", "a\t0.3\t1", "a\t0.3\t", "a\t0.3\tFALSE\textra"])
+    def test_r_row_width_and_logical_spellings(self, tmp_path: Path, row: str) -> None:
+        path = ArtifactFile(tmp_path / "moran")
+        path.write_text(f"MoransI_observed\tmoransi.spatially.variable\n{row}\n", encoding="utf-8")
+        var = pd.DataFrame(index=["a"])
+        with pytest.raises(ReaderFormatError, match="Moran features"):
+            _add_moran(var, var.columns, path, r_row_names=True)
+        assert var.columns.empty
+
+    def test_bom_only_at_file_start(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "moran")
+        path.write_text("\ufeffid\tI\n\ufeffa\t1\n", encoding="utf-8")
+        var = pd.DataFrame(index=["a", "\ufeffa"])
+        _add_moran(var, var.columns, path)
+        assert pd.isna(var["I"].iloc[0])
+        assert var["I"].iloc[1] == 1
 
     def test_header_only_and_precision(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "moran")
@@ -212,6 +242,16 @@ class TestBuildBeads:
         warning = pytest.warns(UserWarning, match="my_note") if name == "my_note" else nullcontext()
         with warning, pytest.raises(ReaderFormatError, match=name):
             curio(tmp_path, analysis=True)
+
+    @pytest.mark.parametrize("axis", ["obs", "var"])
+    def test_missing_axis_cannot_generate_positional_ids(self, tmp_path: Path, axis: str) -> None:
+        write_curio(tmp_path)
+        path = tmp_path / "sample_anndata.h5ad"
+        with h5py.File(path, "a") as source:
+            del source[axis]
+        with pytest.raises(ReaderFormatError, match=axis) as caught:
+            curio(tmp_path)
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("error", [KeyError, IORegistryError])
     def test_hdf5_failure_names_input_and_closes(

@@ -63,14 +63,13 @@ def _xy(table: ad.AnnData, key: str) -> NDArray[np.integer | np.floating]:
 
 
 def prepare_positions(table: ad.AnnData) -> NDArray[np.integer | np.floating]:
-    """Preserve native XY under ``spatial_pixels`` and put micrometres in ``spatial``.
-
-    The owned table may contain a second native array named ``spatial``.
-    Require it to agree with ``X_spatial`` before replacing it. Return the
-    unaltered pixel coordinates for circle construction so the shapes and
-    the calibrated table refer to the same bead centres.
-    """
-    conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
+    """Keep the original pixel array and replace only an agreeing spatial repeat."""
+    # Reserve both output names and the primary embedding regardless of case.
+    conflicts = [
+        key
+        for key in table.obsm
+        if key.lower() in {"x_spatial", "spatial", "spatial_pixels"} and key not in {"X_spatial", "spatial"}
+    ]
     if conflicts:
         message = (
             f"Expected primary X_spatial with optional agreeing spatial and a free spatial_pixels destination. "

@@ -45,3 +45,23 @@ def write_curio(path: Path, *, analysis: bool = False) -> None:
         (path / "sample_variable_features_spatial_moransi.txt").write_text(
             "\tMoransI_observed\tMoransI_p.value\nc\t0.8\t0.01\nb\t0.4\t0.05\n", encoding="utf-8"
         )
+
+
+def write_r_reports(path: Path) -> None:
+    """Model the pipeline's write.csv metrics and write.table Seurat reports."""
+    write_curio(path)
+    (path / "sample_cluster_assignment.txt").write_text("001\t1\nNA\t0\n002\t1\n", encoding="utf-8")
+    (path / "sample_Metrics.csv").write_text(
+        ",Values,Category\nTotal_raw_fastq_readpairs,007,read_quality\n", encoding="utf-8"
+    )
+    (path / "sample_variable_features_clusters.txt").write_text(
+        "p_val\tavg_log2FC\tpct.1\tpct.2\tp_val_adj\tcluster\tgene\n"
+        "b\t0.001\t2\t0.5\t0.1\t0.01\t0\tb\n"
+        "b.1\t0.002\t1\t0.4\t0.2\t0.02\t1\tb\n",
+        encoding="utf-8",
+    )
+    (path / "sample_variable_features_spatial_moransi.txt").write_text(
+        "MoransI_observed\tMoransI_p.value\tmoransi.spatially.variable\tmoransi.spatially.variable.rank\n"
+        "c\t0.8\t0.01\tTRUE\t1\nb\t0.4\t0.05\tFALSE\t2\n",
+        encoding="utf-8",
+    )

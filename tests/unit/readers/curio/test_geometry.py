@@ -40,6 +40,9 @@ class TestPreparePositions:
             ("spatial", np.ones((1, 2), dtype=np.complex128)),
             ("spatial_pixels", np.ones((1, 2))),
             ("X_SPATIAL", np.ones((1, 2))),
+            ("X_Spatial", np.ones((1, 2))),
+            ("Spatial", np.ones((1, 2))),
+            ("Spatial_Pixels", np.ones((1, 2))),
         ],
     )
     def test_conflict_or_invalid_pair(self, key: str, value: np.ndarray) -> None:

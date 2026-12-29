@@ -1,15 +1,12 @@
 """Resolve one Seeker primary export and its requested analysis files.
 
-The sample directory contains one ``<sample>_anndata.h5ad``. Its logical
-prefix identifies the companions even when files are staged via links.
-The manual lists the files without an artifact-level version marker.
-With analysis enabled, the reader requires all four reports with the same
-prefix. Otherwise it leaves the reports unopened.
+The staged H5AD prefix identifies the sample and any selected reports.
+These filenames do not establish a pipeline version.
 
 References
 ----------
-Takara Bio USA, Cloud Analysis of Seeker and Trekker Data (050525), pp. 13-14.
-https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
+University of Minnesota Spatialomics Initiative, Curio Seeker deliverables.
+https://spatialomics.umn.edu/analysis/data-deliverables
 """
 
 from __future__ import annotations
@@ -17,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
@@ -55,14 +52,8 @@ class CurioLayout:
 
 
 def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy) -> CurioLayout:
-    """Resolve the primary file once and only inspect companions when requested.
-
-    Use the staged H5AD filename to identify the sample. With analysis
-    enabled, all four reports must share that prefix even when their
-    symlinks point to differently named targets.
-    """
-    context = SourceIdentity("curio", "dataset layout")
-    with reading(context):
+    """Select by staged filename before resolving any symlink targets."""
+    with reading(SourceIdentity("curio", "dataset layout")):
         root = DatasetRoot.open(path, path_policy=path_policy)
         entries = list_directory(root.path)
 
@@ -71,13 +62,11 @@ def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy
             (entry for entry in entries if entry.name.endswith(_SUFFIX)),
             search_path=root.path,
         )
-    sample_id = primary.name.removesuffix(_SUFFIX)
-    if not sample_id:
-        message = f"Expected a nonempty sample prefix. Found {primary.name}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, primary)
-        raise failure
-    with reading(H5AD):
+    with reading(H5AD, primary):
+        sample_id = primary.name.removesuffix(_SUFFIX)
+        if not sample_id:
+            message = f"Expected a nonempty sample prefix. Found {primary.name}."
+            raise ReaderFormatError(message)
         h5ad = root.file(primary)
 
     reports = None

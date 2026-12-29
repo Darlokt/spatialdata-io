@@ -1,19 +1,22 @@
 """Validate Seeker's decoded H5AD and the supported analysis fields.
 
-The reader treats bead and feature IDs as literal strings. It preserves
-the defining-feature report as text because its relationship to the H5AD
-feature axis is unknown. Of the four reports, only Moran statistics are
-parsed as numbers. Metrics and cluster labels keep their original spelling.
+The public pipeline scripts use R row names for metrics and both
+feature reports. The named-column layout is a separate reader convention.
+Treat IDs and marker annotations as literal text in both layouts.
 
 References
 ----------
-https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
+https://github.com/wzheng0520/curio_pipeline/blob/252c9a2bd3ec7334068f6d26f2065dd1228d6da5/bin/genmetrics.R#L85-L139
+https://github.com/wzheng0520/curio_pipeline/blob/252c9a2bd3ec7334068f6d26f2065dd1228d6da5/bin/analysis.R#L148-L158
+https://stat.ethz.ch/R-manual/R-devel/library/utils/html/write.table.html
+https://github.com/satijalab/seurat/blob/v4.3.0/R/preprocessing.R#L3820-L3829
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 from spatialdata.models import TableModel
@@ -23,7 +26,6 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     import anndata as ad
-    import pandas as pd
 
 
 CLUSTER_TYPES = pa.schema([("bead_id", pa.string()), ("cluster", pa.string())])
@@ -34,20 +36,27 @@ LINK_COLUMNS = ("region", "bead_id")
 LINK_METADATA = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 
 
-def validate_h5ad(table: ad.AnnData) -> None:
+def validate_ids(ids: pd.Index, role: str) -> None:
+    """Require literal, unique identifiers before any alignment."""
+    if ids.inferred_type != "string" or not ids.is_unique or ids.hasnans or "" in ids:
+        message = f"Expected unique nonempty string IDs. Found invalid {role}."
+        raise ReaderFormatError(message)
+
+
+def validate_h5ad(table: ad.AnnData) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Require nonempty expression, unique string IDs and keys distinct from Zarr metadata."""
     if table.X is None or not table.n_obs or not table.n_vars:
         message = f"Expected nonempty bead-by-feature X. Found shape {table.shape}, X present: {table.X is not None}."
         raise ReaderFormatError(message)
+    if not isinstance(table.obs, pd.DataFrame) or not isinstance(table.var, pd.DataFrame):
+        message = "Curio requires eager H5AD annotation frames."
+        raise TypeError(message)
     for slot, frame in (("obs", table.obs), ("var", table.var)):
-        ids = frame.index
-        if ids.inferred_type != "string" or not ids.is_unique or ids.hasnans or "" in ids:
-            message = f"Expected unique nonempty string IDs. Found invalid {slot} index."
-            raise ReaderFormatError(message)
+        validate_ids(frame.index, f"{slot} index")
         if not frame.columns.is_unique or frame.columns.hasnans:
             message = f"Expected unique non-null annotation names. Found invalid {slot} columns."
             raise ReaderFormatError(message)
-        if ids.name == "zarr.json" or "zarr.json" in frame.columns:
+        if frame.index.name == "zarr.json" or "zarr.json" in frame.columns:
             message = f"Expected names distinct from Zarr group metadata. Found zarr.json in {slot}."
             raise ReaderFormatError(message)
 
@@ -55,15 +64,11 @@ def validate_h5ad(table: ad.AnnData) -> None:
         if "zarr.json" in getattr(table, slot):
             message = f"Expected keys distinct from Zarr group metadata. Found zarr.json in {slot}."
             raise ReaderFormatError(message)
+    return table.obs, table.var
 
 
 def validate_destinations(table: ad.AnnData, obs_keys: tuple[str, ...], uns_keys: tuple[str, ...]) -> None:
-    """Reject exact overwrites before shared sanitization handles case variants.
-
-    The index may itself be named ``bead_id`` because the new column will
-    contain exactly those same values. Other reserved names must be free,
-    including the report destinations when analysis is enabled.
-    """
+    """Only the bead_id index can share a destination, since it supplies that column."""
     conflicts = set(obs_keys).intersection(table.obs.columns) | set(uns_keys).intersection(table.uns)
     if table.obs_names.name in obs_keys and table.obs_names.name != "bead_id":
         conflicts.add(table.obs_names.name)
@@ -73,49 +78,50 @@ def validate_destinations(table: ad.AnnData, obs_keys: tuple[str, ...], uns_keys
         raise ReaderFormatError(message)
 
 
-def validate_index_name(frame: pd.DataFrame, names: list[str], slot: str) -> None:
-    """Prevent a repaired annotation from taking the H5AD index's storage key."""
-    if frame.index.name in names and frame.index.name not in frame.columns:
-        message = f"Expected a column distinct from the index. Found {slot} name repaired to {frame.index.name!r}."
+def _check_header(columns: tuple[str, ...], *, required: tuple[str, ...] = ()) -> None:
+    """Require named roles while allowing extra fields in any order."""
+    if not columns or any(not name or "\x00" in name for name in columns):
+        message = f"Expected nonempty named fields without NUL. Found invalid header {columns[:10]!r}."
+        raise ReaderFormatError(message)
+    if not set(required).issubset(columns):
+        message = f"Expected named columns {required!r}. Found columns {columns[:10]!r}."
         raise ReaderFormatError(message)
 
 
-def _check_header(columns: tuple[str, ...]) -> None:
-    """Reject empty names and NUL characters in named report columns."""
-    if not columns or not all(columns) or any("\x00" in name for name in columns):
-        message = f"Expected nonempty named fields without NUL. Found invalid header {columns!r}."
-        raise ReaderFormatError(message)
+def metric_types(columns: tuple[str, ...]) -> tuple[pa.Schema, bool]:
+    """Normalize write.csv row names and Values without guessing unnamed fields."""
+    r_row_names = columns[:1] == ("",) and "Values" in columns and not {"Metric", "Value"}.intersection(columns)
+    if r_row_names:
+        columns = ("Metric", *("Value" if field == "Values" else field for field in columns[1:]))
+    _check_header(columns, required=METRIC_COLUMNS)
+    return pa.schema([(name, pa.string()) for name in columns]), r_row_names
 
 
-def metric_types(columns: tuple[str, ...]) -> pa.Schema:
-    """Read every field as text, even when only three will be stored."""
-    _check_header(columns)
-    if not set(METRIC_COLUMNS).issubset(columns):
-        message = f"Expected named columns {METRIC_COLUMNS!r}. Found columns {columns!r}."
-        raise ReaderFormatError(message)
-    return pa.schema([(name, pa.string()) for name in columns])
-
-
-def cluster_feature_types(columns: tuple[str, ...]) -> pa.Schema:
+def cluster_feature_types(columns: tuple[str, ...], *, r_row_names: bool = False) -> pa.Schema:
     """Retain the complete text report with its original storage keys."""
-    _check_header(columns)
+    _check_header(columns, required=("gene", "cluster") if r_row_names else ())
     for name in columns:
         if name in {"_index", ".", "..", "zarr.json"} or "/" in name:
             message = f"Expected storable AnnData report headers. Found unsafe column {name!r}."
             raise ReaderFormatError(message)
+    if r_row_names:
+        columns = ("", *columns)
     return pa.schema([(name, pa.string()) for name in columns])
 
 
-def moran_types(columns: tuple[str, ...]) -> pa.Schema:
-    """Treat the first field as feature IDs even when unnamed."""
-    _check_header(columns[1:])
-    if "\x00" in columns[0]:
-        message = "Expected text without NUL characters. Found NUL in feature ID header."
+def moran_types(columns: tuple[str, ...], *, r_row_names: bool = False) -> pa.Schema:
+    """R omits the row-name header, while named exports include a feature ID field."""
+    if r_row_names:
+        columns = ("", *columns)
+    _check_header(columns[1:], required=("MoransI_observed",) if r_row_names else ())
+    if "\x00" in columns[0] or "zarr.json" in columns[1:]:
+        message = f"Expected storable Moran fields. Found invalid header {columns[:10]!r}."
         raise ReaderFormatError(message)
-    if "zarr.json" in columns[1:]:
-        message = "Expected statistics distinct from Zarr group metadata. Found zarr.json."
-        raise ReaderFormatError(message)
-    return pa.schema([(columns[0], pa.string()), *((name, pa.float64()) for name in columns[1:])])
+    fields = [
+        (name, pa.bool_() if r_row_names and name == "moransi.spatially.variable" else pa.float64())
+        for name in columns[1:]
+    ]
+    return pa.schema([(columns[0], pa.string()), *fields])
 
 
 def validate_fields(data: pa.Table) -> None:
@@ -126,15 +132,18 @@ def validate_fields(data: pa.Table) -> None:
             if pc.call_function("any", [matches]).as_py():
                 message = f"Expected text without NUL characters. Found NUL in {name!r}."
                 raise ReaderFormatError(message)
-        elif column.null_count or pc.call_function("all", [pc.call_function("is_finite", [column])]).as_py() is False:
-            message = f"Expected finite float64 Moran statistics. Found nonfinite statistic {name!r}."
-            raise ReaderFormatError(message)
+        elif pa.types.is_floating(column.type):
+            finite = pc.call_function("is_finite", [column])
+            if column.null_count or pc.call_function("all", [finite]).as_py() is False:
+                message = f"Expected finite float64 Moran statistics. Found invalid statistic {name!r}."
+                raise ReaderFormatError(message)
 
 
 def validate_clusters(ids: pd.Index, labels: pd.Series) -> None:
     """Check headerless assignment fields before looking up the H5AD population."""
-    if not ids.is_unique or "" in ids or labels.eq("").any():
-        message = "Expected unique bead IDs and nonempty cluster labels. Found empty field or duplicate bead ID."
+    validate_ids(ids, "bead IDs")
+    if labels.eq("").any():
+        message = "Expected one nonempty cluster label per bead. Found an empty label."
         raise ReaderFormatError(message)
 
 
