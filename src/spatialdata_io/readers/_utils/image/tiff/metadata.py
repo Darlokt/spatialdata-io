@@ -438,30 +438,14 @@ def inspect_tiff_if_recognized(
     include_base_planes: bool = False,
     include_imagej_labels: bool = False,
 ) -> TiffMetadata | None:
-    """Inspect a TIFF by content. Return None for other signatures and propagate failures of recognized TIFFs."""
+    """Return None for unrelated signatures and propagate failures of recognized TIFFs.
+
+    Validate OME references before discovering series and comparing each base
+    grid with its declaration. Close all members before returning metadata.
+    """
     if not has_tiff_signature(path):
         return None
-    return _inspect(
-        path,
-        include_pages=include_pages,
-        include_base_planes=include_base_planes,
-        include_imagej_labels=include_imagej_labels,
-    )
 
-
-def _inspect(
-    path: ArtifactFile,
-    *,
-    include_pages: bool,
-    include_base_planes: bool,
-    include_imagej_labels: bool,
-) -> TiffMetadata:
-    """Inspect the TIFF and its linked members without decoding pixels.
-
-    Validate OME file references before discovering series. Then check
-    the declared dimensions against each series' base grid. All file handles
-    close before the returned metadata can enter a lazy task.
-    """
     with tifffile.TiffFile(path) as tiff, ExitStack() as members:
         ome = parse_ome_xml(tiff.ome_metadata)
         if ome is not None:

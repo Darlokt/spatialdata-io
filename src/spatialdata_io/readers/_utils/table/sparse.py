@@ -9,23 +9,6 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.table._duplicates import reduce_duplicates
 
-_SUPPORTED_VALUE_DTYPES = frozenset(
-    np.dtype(dtype)
-    for dtype in (
-        np.bool_,
-        np.int8,
-        np.int16,
-        np.int32,
-        np.int64,
-        np.uint8,
-        np.uint16,
-        np.uint32,
-        np.uint64,
-        np.float32,
-        np.float64,
-        np.longdouble,
-    )
-)
 _FINITE_VALIDATION_CHUNK_SIZE = 1_048_576
 _MATRIX_DIMENSIONS = 2
 
@@ -46,28 +29,24 @@ class _ShapedArray(Protocol):
         """Return the array shape."""
 
 
-def _validate_value_dtype(dtype: np.dtype[np.generic], *, parameter: str) -> None:
+def _validate_value_dtype(dtype: np.dtype[np.generic]) -> None:
     """Reject value dtypes that SciPy sparse arrays do not support."""
-    if dtype not in _SUPPORTED_VALUE_DTYPES:
+    if not dtype.isnative or (dtype.kind not in "biu" and dtype.type not in (np.float32, np.float64, np.longdouble)):
         message = (
-            f"{parameter} must have a SciPy-supported boolean, integer, or real floating dtype; "
+            "data must have a SciPy-supported boolean, integer, or real floating dtype; "
             f"found {dtype}. Float16, complex, object, structured, and string values are unsupported."
         )
         raise TypeError(message)
 
 
-def _validate_finite_values(
-    data: np.ndarray[tuple[int, ...], np.dtype[np.generic]],
-    *,
-    parameter: str,
-) -> None:
+def _validate_finite_values(data: np.ndarray[tuple[int, ...], np.dtype[np.number | np.bool_]]) -> None:
     """Reject nonfinite floating values, scanning in bounded batches."""
     if data.dtype.kind != "f":
         return
     for start in range(0, data.size, _FINITE_VALIDATION_CHUNK_SIZE):
         values = data[start : start + _FINITE_VALIDATION_CHUNK_SIZE]
         if not np.isfinite(values).all():
-            message = f"{parameter} must contain only finite values."
+            message = "data must contain only finite values."
             raise ValueError(message)
 
 
@@ -134,7 +113,7 @@ def _sparse_expression(data: sparse.sparray | sparse.spmatrix) -> sparse.csr_arr
     """
     # scipy-stubs omits shape, ndim and dtype from the abstract sparse bases.
     metadata = cast("_ShapedArray", data)
-    _validate_value_dtype(metadata.dtype, parameter="data")
+    _validate_value_dtype(metadata.dtype)
 
     if isinstance(data, (sparse.csr_array, sparse.csc_array, sparse.csr_matrix, sparse.csc_matrix)):
         compressed = _validate_compressed_sparse(data)
@@ -220,7 +199,7 @@ def as_csr_array(
         result = _sparse_expression(cast("sparse.sparray | sparse.spmatrix", data))
     elif type(data) is np.ndarray:
         _validate_two_dimensions(data)
-        _validate_value_dtype(data.dtype, parameter="data")
+        _validate_value_dtype(data.dtype)
         # Runtime dtype validation narrows the generic NumPy dtype to the
         # scalar families supported by the SciPy constructor.
         result = sparse.csr_array(
@@ -234,5 +213,5 @@ def as_csr_array(
         message = f"data must be a plain NumPy ndarray or a SciPy sparse array or matrix; found {type(data).__name__}."
         raise TypeError(message)
 
-    _validate_finite_values(result.data, parameter="data")
+    _validate_finite_values(result.data)
     return result

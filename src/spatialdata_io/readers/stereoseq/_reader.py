@@ -27,7 +27,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.stereoseq._analysis import read_analyses
 from spatialdata_io.readers.stereoseq._cells import read_cells
@@ -143,7 +143,7 @@ def _check_products(*, cells: bool, images: bool, polygons: bool, raster: Raster
     if polygons and not cells:
         message = "Polygon cell_geometry requires cells or adjusted_cells."
         raise ValueError(message)
-    if not images and (raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS):
+    if not images and raster != DEFAULT_RASTER:
         message = "Non-default scale_factors and chunks require a raster product."
         raise ValueError(message)
 

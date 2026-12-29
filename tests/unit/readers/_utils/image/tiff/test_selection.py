@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff.metadata import TiffLevelMetadata, TiffMetadata, TiffSeriesMetadata
+from spatialdata_io.readers._utils.image.tiff.metadata import (
+    TiffLevelMetadata,
+    TiffMetadata,
+    TiffPlaneMetadata,
+    TiffSeriesMetadata,
+)
 from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -79,3 +85,22 @@ class TestSelectLevel:
 
         assert f"{count} TIFF series" in str(caught.value)
         assert expected in str(caught.value)
+
+
+class TestRequireTopLeft:
+    def test_requires_plane_inspection(self) -> None:
+        level = select_level(_metadata(1), None, 0)
+        with pytest.raises(ValueError, match="include_base_planes"):
+            level.require_top_left()
+
+    @pytest.mark.parametrize("orientation", [1, 4])
+    def test_checks_every_contributing_plane(self, orientation: int) -> None:
+        planes = (TiffPlaneMetadata(_PATH, 0, None, 1), TiffPlaneMetadata(Path("linked.tif"), 3, orientation, 1))
+        level = replace(_metadata(1).series[0].levels[0], planes=planes)
+        metadata = TiffMetadata(ArtifactFile(_PATH), (TiffSeriesMetadata((level,)),), None)
+        selected = select_level(metadata, None, 0)
+        if orientation == 1:
+            selected.require_top_left()
+        else:
+            with pytest.raises(ReaderFormatError, match=r"orientation.*4.*linked.tif.*IFD 3"):
+                selected.require_top_left()

@@ -38,7 +38,7 @@ def categorize_features(values: pd.Series, vocabulary: pd.Index, /) -> pd.Catego
     return pd.Categorical.from_codes(codes[inverse], categories=vocabulary)
 
 
-def parse_transcript_points(  # noqa: PLR0913 - Keep model choices and vocabulary diagnostics explicit.
+def parse_transcript_points(
     frame: DataFrame,
     /,
     *,
@@ -46,24 +46,25 @@ def parse_transcript_points(  # noqa: PLR0913 - Keep model choices and vocabular
     feature_key: str,
     transformations: Mapping[str, BaseTransformation],
     instance_key: str | None = None,
-    sort: bool = False,
 ) -> DataFrame:
     """Parse normalized XY or XYZ transcripts without scanning features or the index.
 
     The reader supplies native coordinate columns and a categorical feature
     column. Report an unknown vocabulary against its declaring artifact.
-    Pass an explicit sort flag to PointsModel even for independent partitions
-    with intentionally unknown divisions.
+    Derive the explicit PointsModel sort flag from the known divisions.
+    Omitting the flag would trigger an eager index scan.
     """
+    from dask.dataframe.utils import UNKNOWN_CATEGORIES  # noqa: PLC0415 - Keep Dask out of feature encoding.
     from spatialdata.models import PointsModel  # noqa: PLC0415 - Partition encoding needs only pandas.
 
     if not frame[feature_key].cat.known:
         message = (
             "Expected a known categorical vocabulary for lazy transcripts. "
-            "Found a feature name reserved by Dask for unknown categories (__UNKNOWN_CATEGORIES__)."
+            f"Found a feature name reserved by Dask for unknown categories ({UNKNOWN_CATEGORIES})."
         )
         raise ReaderFormatError(message)
 
+    sort = frame.known_divisions
     with warnings.catch_warnings():
         if not sort:
             warnings.filterwarnings(

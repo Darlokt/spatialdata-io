@@ -20,6 +20,7 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.table.annotations import reject_nul
 
 if TYPE_CHECKING:
     import anndata as ad
@@ -114,10 +115,7 @@ def validate_fields(data: pa.Table) -> None:
     """Validate all supplied text and numeric values before projection or alignment."""
     for name, column in zip(data.column_names, data.columns, strict=True):
         if pa.types.is_string(column.type):
-            matches = pc.call_function("match_substring", [column], options=pc.MatchSubstringOptions("\x00"))
-            if pc.call_function("any", [matches]).as_py():
-                message = f"Expected text without NUL characters. Found NUL in {name!r}."
-                raise ReaderFormatError(message)
+            reject_nul(column, name)
         else:
             finite = pc.call_function("is_finite", [column])
             if column.null_count or pc.call_function("all", [finite]).as_py() is False:

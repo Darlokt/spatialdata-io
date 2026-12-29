@@ -14,6 +14,7 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.streams import open_binary_stream, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.table.annotations import reject_nul
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
@@ -54,32 +55,29 @@ class MtxFiles:
 def read_10x_mtx_fields(member: MtxMember, fields: Mapping[str, int], /) -> pd.DataFrame:
     """Read named projections of zero-based fields in a headerless MEX annotation TSV.
 
-    UTF-8 fields retain their literal spelling and the returned Arrow-backed
-    columns follow the order of the supplied field names.
+    Projected fields must be NUL-free UTF-8. Preserve their literal spelling
+    and return Arrow-backed columns in the requested order.
     """
-    path = member.file
     types = {f"f{i}": pa.large_string() for i in fields.values()}
     try:
-        with open_csv_stream(path, compressed=member.compressed) as stream:
-            if not stream.peek(1):
-                return (
-                    pa.schema({name: pa.large_string() for name in fields})
-                    .empty_table()
-                    .to_pandas(types_mapper=pd.ArrowDtype)
+        with open_csv_stream(member.file, compressed=member.compressed) as stream:
+            if stream.peek(1):
+                table = pacsv.read_csv(
+                    stream,
+                    read_options=pacsv.ReadOptions(autogenerate_column_names=True),
+                    parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
+                    convert_options=pacsv.ConvertOptions(
+                        column_types=types, include_columns=list(types), null_values=[], strings_can_be_null=False
+                    ),
                 )
-
-            table = pacsv.read_csv(
-                stream,
-                read_options=pacsv.ReadOptions(autogenerate_column_names=True),
-                parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types, include_columns=list(types), null_values=[], strings_can_be_null=False
-                ),
-            )
+            else:
+                table = pa.schema(types).empty_table()
     except pa.ArrowKeyError as error:
         message = f"Expected MEX annotation fields {dict(fields)}. Found {error!s}."
         raise ReaderFormatError(message) from error
 
+    for name, column in zip(fields, table.columns, strict=True):
+        reject_nul(column, name)
     return table.rename_columns(list(fields)).to_pandas(types_mapper=pd.ArrowDtype)
 
 

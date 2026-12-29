@@ -43,7 +43,7 @@ from spatialdata_io.readers._akoya._transforms import validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.codex._images import read_image
@@ -238,11 +238,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         or experiment_file is not None
     )
     need_raster = (
-        fullres_image_file is not None
-        or axes is not None
-        or tiff_series is not None
-        or raster.chunks != DEFAULT_CHUNKS
-        or raster.scale_factors != DEFAULT_SCALE_FACTORS
+        fullres_image_file is not None or axes is not None or tiff_series is not None or raster != DEFAULT_RASTER
     )
     # Explicit selections can reject unused options before discovery. Defaults depend on the files found.
     if products is not None:

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import mmap
 from dataclasses import dataclass
+from functools import partial
+from math import prod
 from typing import TYPE_CHECKING
 
 import imagecodecs
@@ -20,7 +22,7 @@ from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_n
 from spatialdata_io.readers._utils.image.raster import LazyRaster
 
 if TYPE_CHECKING:
-    from typing import Literal
+    from typing import BinaryIO, Literal
 
     from numpy.typing import NDArray
 
@@ -33,58 +35,58 @@ if TYPE_CHECKING:
 class _EncodedHeader:
     """Private decoder output facts established by bounded inspection."""
 
-    shape: tuple[int, ...]
+    shape: tuple[int, int] | tuple[int, int, int]
     dtype: np.dtype[np.generic]
-    axes: tuple[str, ...]
     color: SampleColor | None
 
-
-@dataclass(frozen=True, slots=True)
-class _EncodedReadSpec:
-    """Minimal immutable state embedded in an encoded-image task."""
-
-    path: ArtifactFile
-    codec: Literal["png", "jpeg"]
-    identity: SourceIdentity
-    shape: tuple[int, ...]
-    dtype: np.dtype[np.generic]
-
-
-def validate_decoded_size(metadata: _EncodedHeader) -> None:
-    """Reject dimensions whose decoded allocation cannot fit in a NumPy array."""
-    elements = 1
-    for size in metadata.shape:
-        if size <= 0:
-            message = f"Encoded raster dimensions must be positive; found {metadata.shape}."
+    def __post_init__(self) -> None:
+        """Reject invalid dimensions before constructing a lazy array."""
+        if min(self.shape) <= 0:
+            message = f"Encoded raster dimensions must be positive; found {self.shape}."
             raise RasterFormatError(message)
-        elements *= size
-    if elements > np.iinfo(np.intp).max // metadata.dtype.itemsize:
-        message = f"Decoded raster allocation overflows platform address space: {metadata.shape}, {metadata.dtype}."
+        if prod(self.shape) * self.dtype.itemsize > np.iinfo(np.intp).max:
+            message = f"Decoded raster allocation overflows platform address space: {self.shape}, {self.dtype}."
+            raise RasterFormatError(message)
+
+    @property
+    def axes(self) -> tuple[str, ...]:
+        """Both decoders return YX with an optional trailing samples axis."""
+        return ("y", "x", "s")[: len(self.shape)]
+
+
+def read_exact(stream: BinaryIO, size: int, /, *, field: str) -> bytes:
+    """Read one fixed-size header field and identify it on truncation."""
+    data = stream.read(size)
+    if len(data) != size:
+        message = f"Truncated {field}."
         raise RasterFormatError(message)
+    return data
 
 
-def _decode_encoded(spec: _EncodedReadSpec) -> NDArray[np.generic]:
+def _decode_encoded(
+    path: ArtifactFile, codec: Literal["png", "jpeg"], header: _EncodedHeader, identity: SourceIdentity
+) -> NDArray[np.generic]:
     """Decode one PNG or JPEG file and check it against the inspected shape and dtype."""
     try:
         with (
-            spec.path.open("rb") as stream,
+            path.open("rb") as stream,
             mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as encoded,
         ):
-            result = imagecodecs.png_decode(encoded) if spec.codec == "png" else imagecodecs.jpeg8_decode(encoded)
+            result = imagecodecs.png_decode(encoded) if codec == "png" else imagecodecs.jpeg8_decode(encoded)
     except Exception as error:
-        error.add_note(f"Failed to decode {spec.codec.upper()} source.")
-        add_source_note(error, spec.identity, spec.path)
+        error.add_note(f"Failed to decode {codec.upper()} source.")
+        add_source_note(error, identity, path)
         raise
 
-    if result.shape != spec.shape or result.dtype != spec.dtype:
+    if result.shape != header.shape or result.dtype != header.dtype:
         message = (
-            f"Decoded {spec.codec.upper()} result does not match "
+            f"Decoded {codec.upper()} result does not match "
             "inspected metadata: "
-            f"expected shape={spec.shape}, dtype={spec.dtype}; "
+            f"expected shape={header.shape}, dtype={header.dtype}; "
             f"got shape={result.shape}, dtype={result.dtype}."
         )
         error = RasterFormatError(message)
-        add_source_note(error, spec.identity, spec.path)
+        add_source_note(error, identity, path)
         raise error
     return result
 
@@ -93,16 +95,11 @@ def encoded_result(
     path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: _EncodedHeader, *, identity: SourceIdentity
 ) -> LazyRaster:
     """Construct a one-task lazy array for a previously inspected encoded image."""
-    spec = _EncodedReadSpec(
-        path=path,
-        codec=codec,
-        identity=identity,
-        shape=metadata.shape,
-        dtype=metadata.dtype,
-    )
-    name = f"spatialdata-io-{codec}-{tokenize(spec)}"
+    name = f"spatialdata-io-{codec}-{tokenize(path, codec, metadata, identity)}"
     key = (name, *(0 for _ in metadata.shape))
-    graph = {key: (_decode_encoded, spec)}
+    # A bare codec string in a tuple task can refer to a key in another Dask graph.
+    decode = partial(_decode_encoded, path, codec)
+    graph = {key: (decode, metadata, identity)}
     chunks = tuple((size,) for size in metadata.shape)
     meta = np.empty((0,) * len(metadata.shape), dtype=metadata.dtype)
     data = Array(graph, name, chunks, dtype=metadata.dtype, meta=meta)

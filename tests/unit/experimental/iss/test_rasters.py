@@ -52,8 +52,9 @@ def test_unsafe_mask_encoding(tmp_path: Path, tag: int, value: int) -> None:
     if value != 7:
         with tifffile.TiffFile(path, mode="r+") as file:
             file.pages.first.tags[tag].overwrite(value)
-    with pytest.raises(ReaderFormatError, match=rf"IFD 0 .*={value}") as error:
+    with pytest.raises(ReaderFormatError, match=rf"= *{value}\b") as error:
         iss(tmp_path, elements=("cell_labels",), cell_labels_file=path)
+    assert "IFD 0" in str(error.value)
     assert "\n".join([str(error.value), *error.value.__notes__]).count(str(path)) == 1
 
 
@@ -68,7 +69,7 @@ def test_second_image_plane_orientation(tmp_path: Path) -> None:
     )
     with tifffile.TiffFile(path, mode="r+") as file:
         file.pages[1].aspage().tags[274].overwrite(2)
-    with pytest.raises(ReaderFormatError, match="IFD 1 Orientation=2"):
+    with pytest.raises(ReaderFormatError, match=r"orientation.*= *2\b.*IFD 1"):
         iss(tmp_path, elements=("fullres_image",))
 
 

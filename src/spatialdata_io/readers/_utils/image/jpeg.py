@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, reading
-from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
+from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, read_exact
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -38,23 +38,14 @@ _SOF_FIXED_BYTES = 6
 _SUPPORTED_PRECISION = 8
 
 
-def _read_exact(stream: BinaryIO, size: int, *, field: str) -> bytes:
-    """Read exactly ``size`` bytes, raising ``RasterFormatError`` on truncation."""
-    data = stream.read(size)
-    if len(data) != size:
-        message = f"Truncated JPEG while reading {field}."
-        raise RasterFormatError(message)
-    return data
-
-
 def _next_marker(stream: BinaryIO) -> int:
     """Return the next marker code, skipping ``0xFF`` fill bytes before it."""
-    if _read_exact(stream, 1, field="marker prefix") != b"\xff":
+    if read_exact(stream, 1, field="JPEG marker prefix") != b"\xff":
         message = "JPEG contains non-marker data before the first scan."
         raise RasterFormatError(message)
-    marker = _read_exact(stream, 1, field="marker")
+    marker = read_exact(stream, 1, field="JPEG marker")
     while marker == b"\xff":
-        marker = _read_exact(stream, 1, field="marker padding")
+        marker = read_exact(stream, 1, field="JPEG marker padding")
     if marker == b"\x00":
         message = "JPEG contains a stuffed zero byte before the first scan."
         raise RasterFormatError(message)
@@ -90,19 +81,14 @@ def _sof_metadata(marker: int, payload: bytes) -> _EncodedHeader:
         raise RasterFormatError(message)
 
     if components == 1:
-        metadata = _EncodedHeader(shape=(height, width), dtype=np.dtype(np.uint8), axes=("y", "x"), color=None)
-    else:
-        metadata = _EncodedHeader(
-            shape=(height, width, components), dtype=np.dtype(np.uint8), axes=("y", "x", "s"), color="rgb"
-        )
-    validate_decoded_size(metadata)
-    return metadata
+        return _EncodedHeader((height, width), np.dtype(np.uint8), None)
+    return _EncodedHeader((height, width, components), np.dtype(np.uint8), "rgb")
 
 
 def inspect_jpeg_header(path: Path) -> _EncodedHeader:
     """Inspect JPEG frame metadata without decoding pixels or retaining ancillary data."""
     with path.open("rb") as stream:
-        if _read_exact(stream, 2, field="SOI") != b"\xff\xd8":
+        if read_exact(stream, 2, field="JPEG SOI") != b"\xff\xd8":
             message = "File does not contain a JPEG SOI marker."
             raise RasterFormatError(message)
         while True:
@@ -113,13 +99,13 @@ def inspect_jpeg_header(path: Path) -> _EncodedHeader:
                 message = f"JPEG reached marker 0xFF{marker:02X} before a supported SOF marker."
                 raise RasterFormatError(message)
 
-            length = int.from_bytes(_read_exact(stream, _SEGMENT_LENGTH_BYTES, field="segment length"), "big")
+            length = int.from_bytes(read_exact(stream, _SEGMENT_LENGTH_BYTES, field="JPEG segment length"), "big")
             if length < _SEGMENT_LENGTH_BYTES:
                 message = f"JPEG has invalid segment length {length} at marker 0xFF{marker:02X}."
                 raise RasterFormatError(message)
             payload_size = length - _SEGMENT_LENGTH_BYTES
             if marker in _ALL_SOF:
-                payload = _read_exact(stream, payload_size, field=f"0xFF{marker:02X} segment")
+                payload = read_exact(stream, payload_size, field=f"JPEG 0xFF{marker:02X} segment")
                 return _sof_metadata(marker, payload)
             stream.seek(payload_size, 1)
 

@@ -45,6 +45,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
+from spatialdata_io.readers._utils.table.annotations import reject_nul
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -176,14 +177,9 @@ def csv_types(columns: list[str], features: list[str]) -> pa.Schema:
 
 def validate_csv_annotations(annotations: pa.Table) -> None:
     """Reject NUL in source text; typed CSV ingestion validates numeric fields and widths."""
-    options = pc.MatchSubstringOptions("\x00")
     for field in annotations.schema:
-        if not pa.types.is_string(field.type):
-            continue
-        matches = pc.call_function("match_substring", [annotations[field.name]], options=options)
-        if pc.call_function("any", [matches]).as_py():
-            message = f"Expected text fields without NUL characters. Found NUL character in {field.name!r}."
-            raise ReaderFormatError(message)
+        if pa.types.is_string(field.type):
+            reject_nul(annotations[field.name], field.name)
 
 
 def validate_fcs_metadata(frame: pd.DataFrame) -> None:

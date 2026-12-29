@@ -76,6 +76,14 @@ def _write_mex(path: Path, *, prefix: str = "", compressed: bool = False, legacy
 
 
 class TestRead10xMtxFields:
+    def test_checks_only_projected_text_for_nul(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "features.tsv")
+        path.write_bytes(b"gene-id\tgene\0name\tGene Expression\n")
+        member = MtxMember(path, compressed=False)
+        assert read_10x_mtx_fields(member, {"id": 0})["id"].tolist() == ["gene-id"]
+        with pytest.raises(ReaderFormatError, match=r"NUL.*symbol"):
+            read_10x_mtx_fields(member, {"symbol": 1})
+
     def test_projection_preserves_order_and_literal_utf8(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "features.tsv")
         path.write_text('007\t"样本"\tGene Expression\tunused\nNULL\tNA\tAntibody Capture\tother\n', encoding="utf-8")

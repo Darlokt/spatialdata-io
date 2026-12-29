@@ -397,9 +397,10 @@ applies before protein division. Integer Matrix Market records at repeated
 coordinates add. Duplicate HDF5 entries fail. Protein divisors must be
 exactly representable in float64.
 
+Barcodes and feature annotations in either format must be free of NUL
+characters, except for trailing padding in fixed-width HDF5 strings.
 HDF5 reserves `gene_ids`, `probe_ids` and `feature_types`. Extra datasets
-with those names fail before filtering. Trailing fixed-width NUL padding
-is removed and embedded NULs fail. Extra text tags may be empty.
+with those names fail before filtering. Extra text tags may be empty.
 Unusable names in tags or cell annotations gain unique spellings with
 a warning. Exact conflicts with reader columns fail.
 

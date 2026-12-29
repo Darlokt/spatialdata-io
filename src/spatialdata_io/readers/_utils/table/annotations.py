@@ -1,4 +1,4 @@
-"""Prepare explicitly owned annotation frames for AnnData storage."""
+"""Validate Arrow text and prepare reader-owned annotation frames for AnnData storage."""
 
 from __future__ import annotations
 
@@ -7,11 +7,35 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from pandas.api.extensions import ExtensionArray
+
+
+def contains_nul(values: pa.Array, /) -> bool:
+    """Check a string or large_string array for NUL within its visible values."""
+    if values.null_count:
+        # A null may cover arbitrary bytes. Only inspect valid strings.
+        matches = pc.call_function("match_substring", [values], options=pc.MatchSubstringOptions("\0"))
+        return bool(pc.call_function("any", [matches]).as_py())
+
+    # Only NUL encodes a zero byte in UTF-8. Scan the selected bytes once
+    # instead of running a substring search on millions of short barcodes.
+    _, offsets, utf8 = values.buffers()
+    width = np.int64 if pa.types.is_large_string(values.type) else np.int32
+    bounds = np.frombuffer(offsets, dtype=width, count=values.offset + len(values) + 1)
+    return not np.frombuffer(utf8, dtype=np.uint8)[bounds[values.offset] : bounds[-1]].all()
+
+
+def reject_nul(column: pa.Array | pa.ChunkedArray, name: str, /) -> None:
+    """Reject NUL before string conversion can truncate a value or H5AD storage fails."""
+    chunks = column.iterchunks() if isinstance(column, pa.ChunkedArray) else (column,)
+    if any(contains_nul(chunk) for chunk in chunks):
+        message = f"Expected text without embedded NUL. Found NUL in {name!r}."
+        raise ReaderFormatError(message)
 
 
 def constant_categorical(value: str, size: int) -> pd.Categorical[str]:

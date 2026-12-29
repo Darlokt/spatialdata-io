@@ -20,7 +20,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.cosmx._counts import read_counts
 from spatialdata_io.readers.cosmx._layout import (
@@ -42,9 +42,6 @@ if TYPE_CHECKING:
     from dask.dataframe import DataFrame
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
-
-
-_DEFAULT_RASTER = make_raster_options()
 
 
 def _pixel_size(value: float | None) -> float | None:
@@ -204,7 +201,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     validate_file_prefix(file_prefix)
     size = _pixel_size(pixel_size_um)
     options = make_raster_options(scale_factors, chunks)
-    custom = options != _DEFAULT_RASTER
+    custom = options != DEFAULT_RASTER
     message = "Nondefault scale_factors or chunks require composite_images or cell_labels."
     if custom and isinstance(selected, frozenset) and selected.isdisjoint(RASTER_DIRECTORIES):
         raise ValueError(message)

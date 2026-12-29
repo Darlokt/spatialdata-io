@@ -72,9 +72,7 @@ class RasterOptions:
         del sizes["c"]
         return sizes
 
-    def pyramid_scale_factors(
-        self, shape: tuple[int, ...], /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
-    ) -> list[int | dict[str, int]] | None:
+    def pyramid_scale_factors(self, shape: tuple[int, ...], /, *, element: str) -> list[int | dict[str, int]] | None:
         """Choose model factors for a YX or ZYX grid.
 
         Automatic levels halve only axes larger than 1.5 chunks, rounding
@@ -82,17 +80,16 @@ class RasterOptions:
         together. Return ``None`` when the base grid is the only level.
         """
         if self.scale_factors == "auto":
-            axes = _SPATIAL_AXES[-len(shape) :]
-            chunks = spatial_chunks
-            if chunks is None:
-                chunks = tuple(self.label_chunks(volume=len(shape) == len(_SPATIAL_AXES)).values())
+            chunks = self.label_chunks(volume=len(shape) == len(_SPATIAL_AXES))
             levels: list[int | dict[str, int]] = []
             while True:
                 # Compare against 1.5 times the chunk size with integer arithmetic.
-                factors = tuple(2 if 2 * size > 3 * chunk else 1 for size, chunk in zip(shape, chunks, strict=True))
+                factors = tuple(
+                    2 if 2 * size > 3 * chunk else 1 for size, chunk in zip(shape, chunks.values(), strict=True)
+                )
                 if all(factor == 1 for factor in factors):
                     return levels or None
-                levels.append(dict(zip(axes, factors, strict=True)))
+                levels.append(dict(zip(chunks, factors, strict=True)))
                 shape = tuple(size // factor for size, factor in zip(shape, factors, strict=True))
 
         if self.scale_factors and min(shape) < prod(self.scale_factors):
@@ -104,9 +101,7 @@ class RasterOptions:
             raise ValueError(message)
         return list(self.scale_factors) or None
 
-    def image_scale_factors(
-        self, data: da.Array, /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
-    ) -> list[int | dict[str, int]] | None:
+    def image_scale_factors(self, data: da.Array, /, *, element: str) -> list[int | dict[str, int]] | None:
         """Resolve the generated levels for an image without reading its pixels.
 
         Parameters
@@ -115,9 +110,6 @@ class RasterOptions:
             Lazy CYX or CZYX image. Only its shape is inspected.
         element
             Reader description of the element for the error message.
-        spatial_chunks
-            Output sizes in spatial axis order for readers using custom or native
-            chunks. Defaults to the configured spatial chunk sizes.
 
         Raises
         ------
@@ -125,11 +117,9 @@ class RasterOptions:
             If the product of the factors exceeds a spatial extent.
         """
         shape = tuple(int(size) for size in data.shape[1:])
-        return self.pyramid_scale_factors(shape, element=element, spatial_chunks=spatial_chunks)
+        return self.pyramid_scale_factors(shape, element=element)
 
-    def label_scale_factors(
-        self, data: da.Array, /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
-    ) -> list[int | dict[str, int]] | None:
+    def label_scale_factors(self, data: da.Array, /, *, element: str) -> list[int | dict[str, int]] | None:
         """Choose pyramid levels without reading labels.
 
         Labels wider than 32 bits stay single-scale in automatic mode.
@@ -142,8 +132,6 @@ class RasterOptions:
             Lazy YX or ZYX labels. Only the shape and dtype are inspected.
         element
             Reader description of the element for error messages.
-        spatial_chunks
-            Optional output chunk sizes in YX or ZYX order for automatic levels.
 
         Raises
         ------
@@ -162,7 +150,7 @@ class RasterOptions:
                 raise ValueError(message)
 
         shape = tuple(int(size) for size in data.shape)
-        return self.pyramid_scale_factors(shape, element=element, spatial_chunks=spatial_chunks)
+        return self.pyramid_scale_factors(shape, element=element)
 
 
 def _validated_factors(scale_factors: Sequence[int] | Literal["auto"]) -> tuple[int, ...] | Literal["auto"]:
@@ -219,28 +207,26 @@ def make_raster_options(
     """
     factors = _validated_factors(scale_factors)
 
-    if chunks is None:
-        if allow_volume:
-            return RasterOptions(factors, None)
-        message = "chunks must be a positive integer or a tuple of positive integers."
-        raise TypeError(message)
+    if chunks is None and allow_volume:
+        return RasterOptions(factors, None)
 
-    sizes = chunks if isinstance(chunks, tuple) else (chunks,)
-    if any(isinstance(size, bool) or not isinstance(size, int) for size in sizes):
+    if isinstance(chunks, int):
+        chunks = (chunks, chunks, chunks, chunks) if allow_volume else (chunks, chunks, chunks)
+    if not isinstance(chunks, tuple) or any(isinstance(size, bool) or not isinstance(size, int) for size in chunks):
         message = "chunks must be a positive integer or a tuple of positive integers."
         raise TypeError(message)
 
     ranks = (len(_IMAGE_AXES), len(_VOLUME_AXES)) if allow_volume else (len(_IMAGE_AXES),)
-    wrong_rank = isinstance(chunks, tuple) and len(sizes) not in ranks
-    if wrong_rank or any(size <= 0 for size in sizes):
+    if len(chunks) not in ranks or any(size <= 0 for size in chunks):
         orders = "three c, y, x sizes or four c, z, y, x sizes" if allow_volume else "three c, y, x sizes"
         message = f"chunks must be positive, with {orders} when a tuple is given."
         raise ValueError(message)
 
-    if isinstance(chunks, tuple):
-        return RasterOptions(factors, chunks)
-    sizes = (chunks, chunks, chunks, chunks) if allow_volume else (chunks, chunks, chunks)
-    return RasterOptions(factors, sizes)
+    return RasterOptions(factors, chunks)
+
+
+DEFAULT_RASTER = make_raster_options()
+"""Default planar settings for readers that require a raster when options change."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,9 +12,7 @@ import json
 import math
 from typing import TYPE_CHECKING, Never, cast
 
-from spatialdata_io.readers._utils.errors import (
-    ReaderFormatError,
-)
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -41,13 +39,6 @@ _JSON_VALUE_KINDS: dict[type[object], str] = {
 
 class _JsonContentError(ValueError):
     """Strict-JSON violation raised by a decoder hook and reported as ``ReaderFormatError``."""
-
-    found: str
-
-    def __init__(self, found: str) -> None:
-        """Store the description of the offending content."""
-        self.found = found
-        super().__init__(found)
 
 
 def _plain_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -129,7 +120,7 @@ def parse_json_object(text: str | bytes, /) -> dict[str, object]:
             parse_int=_finite_integer,
         )
     except _JsonContentError as error:
-        message = f"Expected {_EXPECTED}. Found {error.found}."
+        message = f"Expected {_EXPECTED}. Found {error}."
         raise ReaderFormatError(message) from error
     except json.JSONDecodeError as error:
         message = f"Expected {_EXPECTED}. Found malformed JSON at line {error.lineno}, column {error.colno}."

@@ -180,6 +180,6 @@ class TestInspectPngHeader:
     def test_skips_ancillary_payloads(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "metadata.png"
         _write_png_header(path, before_idat=_png_chunk(b"tEXt", b"x" * 4096))
-        reads = mocker.spy(_png, "_read_exact")
+        reads = mocker.spy(_png, "read_exact")
         assert inspect_png_header(path).shape == (3, 5, 3)
         assert max(call.args[1] for call in reads.call_args_list) <= 13

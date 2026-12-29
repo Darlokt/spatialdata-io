@@ -136,8 +136,7 @@ def _member_planes(path: Path, block: TiffData, members: dict[Path, tuple[int, s
 def validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> None:
     """Check linked files and the mapping between logical planes and physical IFDs.
 
-    A single block only needs file and range checks. For multiple blocks,
-    permit overlaps only if both directions of the mapping agree. Keep the
+    Permit overlaps only if both directions of the mapping agree. Keep the
     runs as intervals so large plane counts do not require one entry per plane.
     """
     root = root.resolve()
@@ -166,9 +165,6 @@ def validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> None
                     f"with only {file_planes} IFDs."
                 )
                 raise RasterFormatError(message)
-
-            if len(ome.images) == 1 and len(image.pixels.tiff_data_blocks) == 1:
-                continue
 
             # Within a block the IFD and the logical plane increase together.
             # Equal offsets and owners give identical assignments over an overlap.
@@ -214,9 +210,8 @@ def _tiff_data_path(root: Path, ome: OME, block: TiffData, paths_by_uuid: dict[s
     original ``FileName`` beside their own UUID, and tifffile resolves such
     references by UUID, as the OME-TIFF specification intends.
     """
-    if block.uuid is None or block.uuid.value.strip() == ome.uuid:
+    if block.uuid is None or (uuid := block.uuid.value.strip()) == ome.uuid:
         return root
-    uuid = block.uuid.value.strip()
     known = paths_by_uuid.get(uuid)
     if block.uuid.file_name is None:
         if known is None:

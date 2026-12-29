@@ -75,12 +75,10 @@ def read_labels(path: ArtifactFile, raster: RasterOptions) -> DataArray | DataTr
     grid = level.storage
     if grid.axes != ("Y", "X") or grid.dtype.name != "uint16":
         raise ReaderFormatError(f"Expected uint16 YX labels. Found {grid.axes} {grid.dtype}.")
+    level.require_top_left()
     for plane in grid.planes:
-        if plane.orientation not in (None, 1) or plane.compression != 1:
-            raise ReaderFormatError(
-                f"Expected top-left, uncompressed labels. Found orientation {plane.orientation} "
-                f"and compression {plane.compression}."
-            )
+        if plane.compression != 1:
+            raise ReaderFormatError(f"Expected uncompressed labels. Found compression {plane.compression}.")
     chunks = raster.label_chunks()
     data = read_tiff(level, identity=MASK, row_target=grid.row_target(chunks)).data
     return Labels2DModel.parse(

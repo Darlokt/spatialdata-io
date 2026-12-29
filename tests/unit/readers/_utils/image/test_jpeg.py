@@ -101,7 +101,7 @@ class TestInspectJpegHeader:
     def test_skips_ancillary_payloads(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "metadata.jpg"
         path.write_bytes(b"\xff\xd8" + _jpeg_segment(0xE1, b"x" * 4096) + _jpeg_sof()[2:])
-        reads = mocker.spy(_jpeg, "_read_exact")
+        reads = mocker.spy(_jpeg, "read_exact")
         assert inspect_jpeg_header(path).shape == (3, 5, 3)
         assert max(call.args[1] for call in reads.call_args_list) <= 15
 

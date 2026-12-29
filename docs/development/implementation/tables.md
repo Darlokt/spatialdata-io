@@ -118,9 +118,8 @@ computation. A long record can exceed the block target.
    `points.parse_transcript_points()`. It checks categorical metadata
    before `PointsModel.parse()` can scan events. Dask reserves
    `__UNKNOWN_CATEGORIES__` for unknown categories.
-   The helper uses `sort=False` for
-   independent partitions and suppresses only the corresponding index
-   warning. Use `sort=True` only for guaranteed ordered divisions.
+   Set Dask divisions only when partition order and bounds are known.
+   The helper uses this metadata to avoid scanning the index.
 
 ## Expression, annotation storage and linkage
 
@@ -176,11 +175,12 @@ keep the authoritative CSR annotations. [Atera reader](../../readers/atera.md)
 | HDF5 axes alone | `counts.h5.read_10x_h5_axes(path)` returns feature names first, then barcodes. |
 | Matrix Market companion fields | `counts.mtx.read_10x_mtx_fields(member, {"barcode": 0})` names the first headerless field `barcode`. |
 
-Apply the same identifier checks with or without expression. Both HDF5
-paths remove trailing fixed-width padding and reject embedded NULs in
-strings they read. MEX fields retain literal text. Check those for
-embedded NULs separately where required. Keep feature naming, library
-metadata and scaling in the reader.
+Apply the same identifier checks with or without expression. Both decoders
+reject NULs in the strings they read. HDF5 removes trailing fixed-width
+padding first. MEX preserves literal text in projected fields. For other
+Arrow text columns that must be NUL-free, call
+`table.annotations.reject_nul(column, name)` before converting them.
+Keep feature naming, library metadata and scaling in the reader.
 
 Pass `counts.h5.FEATURE_ID_COLUMNS` and role-specific names as `reserved`
 to `names.sanitize_column_names()` when repairing extra tags. The decoder

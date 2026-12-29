@@ -8,7 +8,7 @@ import pytest
 from dask import delayed
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_TILE_SIZE
-from spatialdata_io.readers._utils.image.options import make_image_options, make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_image_options, make_raster_options
 
 
 class TestMakeImageOptions:
@@ -19,7 +19,7 @@ class TestMakeImageOptions:
 
         assert options.data_axes is None
         assert options.tiff_series is None
-        assert options.raster == make_raster_options()
+        assert options.raster == DEFAULT_RASTER
 
     def test_owned_axes_and_factors(self) -> None:
         factors = [2]
@@ -48,6 +48,9 @@ class TestMakeRasterOptions:
     def test_defaults(self) -> None:
         options = make_raster_options()
 
+        assert options == DEFAULT_RASTER
+        assert options != make_raster_options(())
+        assert options != make_raster_options(chunks=1024)
         assert DEFAULT_TILE_SIZE == 1024
         assert DEFAULT_CHUNKS == (1, DEFAULT_TILE_SIZE, DEFAULT_TILE_SIZE)
         assert DEFAULT_SCALE_FACTORS == "auto"

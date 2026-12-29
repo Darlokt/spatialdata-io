@@ -26,8 +26,8 @@ The shared count decoders supply the original axes. Feature names can
 repeat, while count barcodes must be unique. Check the original strings
 before disambiguating symbols or repairing extra annotation names. The
 nonempty identifier rule applies only to the scientific fields. Ordinary
-text annotations may contain empty strings. The HDF5 decoder rejects embedded
-NULs in every text vector. Check them here for MEX and position CSV fields.
+text annotations may contain empty strings. Both count decoders reject embedded
+NULs in every text vector. Check position CSV barcodes here.
 
 References
 ----------
@@ -97,11 +97,11 @@ def classify_position_row(columns: Sequence[str]) -> PositionFormat:
     return "headerless"
 
 
-def _invalid_identifiers(values: pd.Index, *, check_nul: bool) -> bool:
-    """Require a nonempty axis of literal identifiers, independently of uniqueness."""
+def _require_identifiers(values: pd.Index, field: str) -> None:
+    """Require a populated axis with no missing or empty identifiers."""
     if values.empty or values.hasnans or (values == "").any():
-        return True
-    return check_nul and bool(values.str.contains("\0", regex=False).any())
+        message = f"Expected nonempty {field}. Found empty or missing {field}."
+        raise ReaderFormatError(message)
 
 
 def normalize_positions(frame: pd.DataFrame) -> pd.DataFrame:
@@ -117,8 +117,9 @@ def normalize_positions(frame: pd.DataFrame) -> pd.DataFrame:
 
     frame = frame.set_index("barcode")
     barcodes = frame.index
-    if _invalid_identifiers(barcodes, check_nul=True):
-        message = "Expected nonempty barcode strings without NUL. Found empty or NUL-containing barcodes."
+    _require_identifiers(barcodes, "barcode strings")
+    if barcodes.str.contains("\0", regex=False).any():
+        message = "Expected barcode strings without NUL. Found NUL in a position barcode."
         raise ReaderFormatError(message)
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
@@ -145,26 +146,17 @@ def normalize_positions(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def validate_features(var: pd.DataFrame, *, check_nul: bool) -> None:
+def validate_features(var: pd.DataFrame) -> None:
     """Check names and declared identifiers before any repair. Multiple probes may target one gene."""
-
-    def check(field: str, values: pd.Index) -> None:
-        """Report the original field name before reading the next identifier column."""
-        if _invalid_identifiers(values, check_nul=check_nul):
-            message = f"Expected nonempty {field} without NUL. Found empty or NUL-containing {field}."
-            raise ReaderFormatError(message)
-
-    check("feature names", var.index)
+    _require_identifiers(var.index, "feature names")
     for field in FEATURE_ID_COLUMNS:
         if field in var:
-            check(field, pd.Index(var[field]))
+            _require_identifiers(pd.Index(var[field]), field)
 
 
-def validate_barcodes(barcodes: pd.Index, *, check_nul: bool) -> None:
+def validate_barcodes(barcodes: pd.Index) -> None:
     """Require one distinct barcode per count row, even on an all-zero matrix."""
-    if _invalid_identifiers(barcodes, check_nul=check_nul):
-        message = "Expected nonempty barcodes without NUL. Found empty or NUL-containing barcodes."
-        raise ReaderFormatError(message)
+    _require_identifiers(barcodes, "barcodes")
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
         message = f"Expected unique count-matrix barcodes. Found duplicate observation barcodes {duplicates!r}."

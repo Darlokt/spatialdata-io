@@ -55,14 +55,7 @@ def _base(path: ArtifactFile) -> TiffLevelSelection:
     """Check the orientation of every contributing plane at level zero of the only TIFF series."""
     metadata = inspect_tiff(path, include_base_planes=True)
     selection = select_level(metadata, None, 0)
-    for plane in selection.storage.planes:
-        if plane.orientation not in (None, 1):
-            location = "" if plane.path == path else f"{plane.path} "
-            message = (
-                f"Expected top-left (1) or absent Orientation. "
-                f"Found {location}IFD {plane.index} Orientation={plane.orientation}."
-            )
-            raise ReaderFormatError(message)
+    selection.require_top_left()
     return selection
 
 

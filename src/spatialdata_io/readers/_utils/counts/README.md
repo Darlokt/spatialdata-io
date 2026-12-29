@@ -36,7 +36,9 @@ The reader closes every source before returning.
   The layout also declares whether the feature TSV has the two legacy fields or the
   modern feature-type field. Barcode, feature ID and symbol
   fields are literal UTF-8 strings, including quotes, leading zeros
-  and null-like text. The decoder supports general and
+  and null-like text. Every projected field must be free of NUL characters,
+  including trailing NULs. Unselected fields are skipped.
+  The decoder supports general and
   lower-triangular symmetric integer coordinate matrices. It checks record
   count, one-based coordinates, decimal integer spelling and nonnegative
   counts before combining repeated coordinates. Arrow

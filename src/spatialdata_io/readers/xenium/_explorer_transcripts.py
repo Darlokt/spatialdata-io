@@ -334,6 +334,5 @@ def read_explorer_transcripts(
             axes="xyz",
             feature_key="feature_name",
             transformations={"global": Identity()},
-            sort=True,
         )
     return points, facts

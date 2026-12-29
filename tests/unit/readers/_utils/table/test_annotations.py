@@ -8,9 +8,33 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe, reject_nul
 
 _INTEGER_TYPES = [pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint8(), pa.uint16(), pa.uint32(), pa.uint64()]
+
+
+@pytest.mark.parametrize("dtype", [pa.string(), pa.large_string()])
+def test_reject_nul_checks_only_supplied_text(dtype: pa.DataType) -> None:
+    values = pa.array(["", None, "NA", "样本", "gene\0"], type=dtype)
+    reject_nul(values.slice(0, 4), "symbol")
+    reject_nul(values.slice(0, 0), "symbol")
+    reject_nul(pa.array(["prefix\0", "样本", "suffix\0"], type=dtype)[1:2], "symbol")
+    with pytest.raises(ReaderFormatError, match="NUL in 'symbol'"):
+        reject_nul(values, "symbol")
+    with pytest.raises(ReaderFormatError, match="NUL in 'symbol'"):
+        reject_nul(pa.chunked_array([values[:2], values[2:]]), "symbol")
+
+
+@pytest.mark.parametrize("dtype", [pa.string(), pa.large_string()])
+def test_reject_nul_ignores_padding_after_arrow_offsets(dtype: pa.DataType) -> None:
+    _, offsets, text = pa.array(["prefix\0", "valid", "gene\0"], type=dtype).buffers()
+    padded = pa.py_buffer(bytes(offsets) + b"\0")
+    values = pa.Array.from_buffers(dtype, 3, [None, padded, text])
+    values.validate(full=True)
+
+    reject_nul(values[1:2], "symbol")
+    with pytest.raises(ReaderFormatError, match="NUL in 'symbol'"):
+        reject_nul(values[2:], "symbol")
 
 
 @pytest.mark.parametrize("size", [0, 3])

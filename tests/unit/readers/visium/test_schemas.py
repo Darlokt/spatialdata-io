@@ -157,8 +157,8 @@ class TestValidateFeatures:
             index=["gene", "gene"],
             dtype=pd.StringDtype(storage="pyarrow"),
         )
-        validate_features(var, check_nul=False)
+        validate_features(var)
 
         var.loc["gene", "probe_ids"] = pd.NA
         with pytest.raises(ReaderFormatError, match="nonempty probe_ids"):
-            validate_features(var, check_nul=False)
+            validate_features(var)

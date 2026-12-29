@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -16,23 +16,10 @@ if TYPE_CHECKING:
 
 
 type _IdentifierFamily = Literal["integer", "string"]
-type _IntegerDType = np.dtype[np.signedinteger[Any] | np.unsignedinteger[Any]]
-
-_OBSERVED_INTEGER_DTYPES = frozenset(
-    np.dtype(dtype)
-    for dtype in (
-        np.int16,
-        np.int32,
-        np.int64,
-        np.uint16,
-        np.uint32,
-        np.uint64,
-    )
-)
-_MISMATCH_PREVIEW_SIZE = 5
-
-
+type _IntegerDType = np.dtype[np.integer]
 type _ObservedIdentifiers = _IntegerDType | Literal["string"]
+
+_MISMATCH_PREVIEW_SIZE = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,43 +77,21 @@ def _categorical_values(values: pd.Series | pd.Index) -> pd.Index | pd.Series:
 def _inferred_family(values: pd.Series | pd.Index) -> _IdentifierFamily | None:
     """Classify identifiers as ``"integer"`` or ``"string"``.
 
-    Categorical data is classified by its categories. Booleans and any other or mixed
-    content return ``None``.
+    Pass categories for categorical inputs. Booleans and mixed values return ``None``.
     """
-    inspected = _categorical_values(values)
-    dtype = inspected.dtype
+    dtype = values.dtype
     if pd.api.types.is_bool_dtype(dtype):
         return None
     if pd.api.types.is_integer_dtype(dtype):
         return "integer"
     if isinstance(dtype, pd.StringDtype):
         return "string"
-    inferred = pd.api.types.infer_dtype(inspected, skipna=False)
+    inferred = pd.api.types.infer_dtype(values, skipna=False)
     if inferred == "integer":
         return "integer"
     if inferred in {"string", "unicode"}:
         return "string"
     return None
-
-
-def _observed_identifier_kind(values: pd.Series) -> _ObservedIdentifiers:
-    """Return the kind of the table instance identifiers.
-
-    Only strings and parser-compatible 16-, 32- or 64-bit integers are accepted.
-    """
-    family = _inferred_family(values)
-    inspected = _categorical_values(values)
-    if family == "string":
-        return "string"
-    if family == "integer":
-        dtype = inspected.dtype
-        if dtype in _OBSERVED_INTEGER_DTYPES:
-            return cast("_IntegerDType", dtype)
-    message = (
-        f"Expected homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer "
-        f"identifiers. Found instance identifiers with dtype {values.dtype!s}."
-    )
-    raise ReaderFormatError(message)
 
 
 def _validate_region_values(values: pd.Series, linkage: TableLinkage) -> None:
@@ -140,7 +105,7 @@ def _validate_region_values(values: pd.Series, linkage: TableLinkage) -> None:
     if len(values) == 0:
         message = f"Expected exactly the declared regions {linkage.regions!r}. Found no observed regions."
         raise ReaderFormatError(message)
-    if _inferred_family(values) != "string":
+    if _inferred_family(_categorical_values(values)) != "string":
         message = (
             f"Expected homogeneous non-null string region identifiers. "
             f"Found region identifiers with dtype {values.dtype!s}."
@@ -160,7 +125,21 @@ def _validate_instance_values(values: pd.Series) -> _ObservedIdentifiers:
             "Expected non-null homogeneous string or integer instance identifiers. Found null instance identifiers."
         )
         raise ReaderFormatError(message)
-    return _observed_identifier_kind(values)
+
+    # SpatialData accepts native NumPy integers of these widths, including
+    # categorical storage with a compatible category dtype.
+    inspected = _categorical_values(values)
+    dtype = inspected.dtype
+    if isinstance(dtype, np.dtype) and dtype.isnative and dtype.kind in "iu" and dtype.itemsize in {2, 4, 8}:
+        # Pyrefly cannot narrow dtype[generic] from the integer kind code.
+        return cast("_IntegerDType", dtype)
+    if _inferred_family(inspected) == "string":
+        return "string"
+    message = (
+        f"Expected homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer "
+        f"identifiers. Found instance identifiers with dtype {values.dtype!s}."
+    )
+    raise ReaderFormatError(message)
 
 
 def _validate_expected_index(
@@ -184,7 +163,7 @@ def _validate_expected_index(
         )
         raise ReaderFormatError(message)
 
-    family = _inferred_family(index)
+    family = _inferred_family(_categorical_values(index))
     if family is None:
         message = (
             f"Expected homogeneous non-boolean integer or string target identifiers. "

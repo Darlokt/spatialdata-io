@@ -57,10 +57,10 @@ class TestParseTranscriptPoints:
         names = pd.Categorical(["B", "A"], categories=["B", unused, "A"])
         return dd.from_pandas(pd.DataFrame({"x": [2.0, 1.0], "y": [3.0, 4.0], "gene": names}), npartitions=2)
 
-    @pytest.mark.parametrize("sort", [False, True])
-    def test_preserves_vocabulary_and_divisions_without_tasks(self, *, sort: bool) -> None:
+    @pytest.mark.parametrize("known_divisions", [False, True])
+    def test_preserves_vocabulary_and_divisions_without_tasks(self, *, known_divisions: bool) -> None:
         frame = self._frame()
-        if not sort:
+        if not known_divisions:
             frame = frame.clear_divisions()
         tasks: list[object] = []
         filters = list(warnings.filters)
@@ -70,7 +70,6 @@ class TestParseTranscriptPoints:
                 axes="xy",
                 feature_key="gene",
                 transformations={"roi": Identity()},
-                sort=sort,
             )
         assert warnings.filters == filters
         assert tasks == []
@@ -94,8 +93,8 @@ class TestParseTranscriptPoints:
             )
         assert tasks == []
 
-    @pytest.mark.parametrize("sort", [False, True])
-    def test_warning_scope_on_model_failure(self, mocker: MockerFixture, *, sort: bool) -> None:
+    @pytest.mark.parametrize("known_divisions", [False, True])
+    def test_warning_scope_on_model_failure(self, mocker: MockerFixture, *, known_divisions: bool) -> None:
         message = "The index of the dataframe is not monotonic increasing. It is recommended to sort the data"
 
         def fail(*_args: object, **_kwargs: object) -> None:
@@ -109,15 +108,14 @@ class TestParseTranscriptPoints:
             warnings.simplefilter("always")
             with pytest.raises(RuntimeError, match="injected"):
                 _ = parse_transcript_points(
-                    self._frame(),
+                    self._frame() if known_divisions else self._frame().clear_divisions(),
                     axes="xy",
                     feature_key="gene",
                     transformations={"roi": Identity()},
-                    sort=sort,
                 )
             messages = [str(item.message) for item in captured]
             assert "an unrelated point warning" in messages
-            assert (message in messages) is sort
+            assert (message in messages) is known_divisions
             captured.clear()
             warnings.warn(message, UserWarning, stacklevel=1)
             assert len(captured) == 1

@@ -24,7 +24,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.merscope._images import read_images
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 
-_DEFAULT_RASTER = make_raster_options()
 _DEFAULT_ELEMENTS = frozenset[Element](("table", "cell_boundaries", "transcripts", "mosaics"))
 
 
@@ -376,7 +375,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         message = "stains must contain nonempty names."
         raise ValueError(message)
     options = make_raster_options(scale_factors, chunks)
-    require_mosaics = layers is not None or channels is not None or options != _DEFAULT_RASTER
+    require_mosaics = layers is not None or channels is not None or options != DEFAULT_RASTER
 
     if selected != "all":
         if vpt_directory is not None and selected == {"mosaics"}:

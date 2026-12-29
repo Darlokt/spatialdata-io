@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import tarfile
 from typing import TYPE_CHECKING, cast
@@ -60,6 +61,19 @@ class TestReadCounts:
         path.write_bytes(b"not a gzip archive")
         with pytest.raises(ReaderFormatError, match="readable gzip MEX") as error:
             read_counts(MtxArchive(path), None, None, context=COUNTS)
+        assert any(str(path) in note for note in error.value.__notes__)
+
+    def test_mex_rejects_trailing_nul_before_feature_selection(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx",)))
+        source = _mtx(tmp_path / "cell_feature_matrix")
+        path = source.features.file
+        records = gzip.decompress(path.read_bytes()).replace(b"Gene Expression", b"Gene Expression\0", 1)
+        path.write_bytes(gzip.compress(records, mtime=0))
+
+        # Transcript-only reads project symbols and barcodes, never feature types.
+        assert read_feature_index(source).features.tolist() == list(bundle.features)
+        with pytest.raises(ReaderFormatError, match=r"NUL.*feature_types") as error:
+            read_counts(source, None, None, context=COUNTS)
         assert any(str(path) in note for note in error.value.__notes__)
 
     def test_absent_type_identifies_features_file(self, tmp_path: Path) -> None:

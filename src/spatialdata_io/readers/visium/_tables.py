@@ -136,27 +136,27 @@ class _Counts:
 def _read_counts(matrix: H5Counts | MtxFiles) -> _Counts:
     """Decode counts in source order and validate the original feature and barcode axes.
 
-    Report malformed features before barcode errors. Only HDF5 can add
-    arbitrary tags, whose repaired names must preserve the scientific fields.
-    Only MEX still needs NUL checks after decoding.
+    After decoding, validate features before checking barcode uniqueness.
+    Only HDF5 can add arbitrary tags, whose repaired names must preserve
+    the scientific fields.
     """
     if isinstance(matrix, H5Counts):
         path = barcode_path = matrix.path
         with reading(SourceIdentity("visium", "count matrix", matrix.metadata.spaceranger_version), path):
             counts, obs, var = read_10x_h5(path)
-            validate_features(var, check_nul=False)
+            validate_features(var)
             var.columns = sanitize_column_names(
                 list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
             )
-            validate_barcodes(obs.index, check_nul=False)
+            validate_barcodes(obs.index)
     else:
         path, barcode_path = matrix.matrix.file, matrix.barcodes.file
         with reading(SourceIdentity("visium", "count matrix")):
             counts, obs, var = read_10x_mtx(matrix)
         with reading(SourceIdentity("visium", "MEX features"), matrix.features.file):
-            validate_features(var, check_nul=True)
+            validate_features(var)
         with reading(SourceIdentity("visium", "MEX barcodes"), barcode_path):
-            validate_barcodes(obs.index, check_nul=True)
+            validate_barcodes(obs.index)
 
     return _Counts(counts, obs, var, path, barcode_path)
 

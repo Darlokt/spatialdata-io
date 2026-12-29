@@ -19,6 +19,7 @@ import pyarrow.compute as pc
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.table.annotations import contains_nul
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 
 if TYPE_CHECKING:
@@ -92,10 +93,7 @@ def _text(dataset: h5py.Dataset) -> ExtensionArray:
         if dataset.dtype.kind == "S":
             strings = pc.call_function("utf8_rtrim", [strings], options=pc.TrimOptions("\0"))
 
-        # This freshly decoded, unsliced batch owns its entire UTF-8 buffer.
-        # Only NUL encodes a zero byte, so one scan covers every string.
-        _, _, utf8 = strings.buffers()
-        if not np.frombuffer(utf8, dtype=np.uint8).all():
+        if contains_nul(strings):
             message = f"{dataset.name} contains an embedded NUL"
             raise ValueError(message)
 

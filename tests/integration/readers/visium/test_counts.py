@@ -190,16 +190,16 @@ class TestCountEncodings:
 
 
 class TestBarcodeAlignment:
-    @pytest.mark.parametrize(("member", "field"), [("features.tsv", "gene_ids"), ("barcodes.tsv", "barcodes")])
+    @pytest.mark.parametrize(("member", "field"), [("features.tsv", "gene_ids"), ("barcodes.tsv", "barcode")])
     def test_mex_rejects_embedded_nul(self, tmp_path: Path, member: str, field: str) -> None:
-        """The TSV decoder preserves literal bytes, so Visium must check each axis."""
+        """Report the affected field and the original MEX member."""
         mex = tmp_path / "filtered_feature_bc_matrix"
         _write_mex(mex, compressed=False)
         _write_spatial(tmp_path, version="v2")
         path = mex / member
         path.write_bytes(path.read_bytes().replace(b"-a", b"\0a", 1))
 
-        with pytest.raises(ReaderFormatError, match=field) as caught:
+        with pytest.raises(ReaderFormatError, match=rf"NUL.*{field}") as caught:
             visium(tmp_path, dataset_id="sample", elements=("spots",))
         assert any(str(path) in note for note in caught.value.__notes__)
 
@@ -212,7 +212,7 @@ class TestBarcodeAlignment:
         valid = features.read_text()
         features.write_text(valid.replace("gene-id-a", ""))
 
-        with pytest.raises(ReaderFormatError, match="empty or NUL-containing gene_ids"):
+        with pytest.raises(ReaderFormatError, match="nonempty gene_ids"):
             visium(tmp_path, dataset_id="sample", elements=("spots",))
 
         features.write_text(valid)

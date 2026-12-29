@@ -209,6 +209,8 @@ class TestAsCsrArray:
             (np.asarray([1, 2]), ValueError, "two-dimensional"),
             (np.ones((1, 1, 1)), ValueError, "two-dimensional"),
             (np.asarray([[1]], dtype=np.float16), TypeError, "Float16"),
+            (np.asarray([[1]], dtype=np.dtype(np.int32).newbyteorder("S")), TypeError, "SciPy-supported"),
+            (np.asarray([[1]], dtype="timedelta64[s]"), TypeError, "SciPy-supported"),
             (np.asarray([[1 + 2j]]), TypeError, "complex"),
             (np.asarray([[object()]], dtype=object), TypeError, "object"),
             (np.asarray([["1"]]), TypeError, "string"),

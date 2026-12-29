@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import cloudpickle
+import dask.array as da
 import imagecodecs
 import numpy as np
 import pytest
+from dask import delayed
 
 import spatialdata_io.readers._utils.image._encoded as encoded
 from spatialdata_io.readers._utils.errors import RasterFormatError, SourceIdentity
@@ -72,6 +74,21 @@ class TestEncodedResult:
         assert spy.call_count == 1
         mapped = spy.call_args.args[0]
         assert mapped.closed is True
+
+    @pytest.mark.parametrize(("codec", "reader"), [("png", read_png), ("jpeg", read_jpeg)])
+    def test_graph_can_share_a_codec_name_with_another_task(
+        self, tmp_path: Path, codec: str, reader: EncodedReader
+    ) -> None:
+        path = tmp_path / f"image.{codec}"
+        _write_encoded(path, codec)
+        image = reader(ArtifactFile(path), identity=_RASTER_CONTEXT).data
+        pixels = image.compute()
+        zeros = np.zeros_like(pixels)
+        other = da.from_delayed(delayed(zeros, name=codec), shape=zeros.shape, dtype=zeros.dtype)
+
+        combined = da.stack([image, other]).compute()
+
+        np.testing.assert_array_equal(combined, np.stack([pixels, zeros]), strict=True)
 
     def test_closes_memory_map_before_shape_validation_failure(
         self,

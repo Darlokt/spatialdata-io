@@ -66,13 +66,7 @@ def _inspect(path: ArtifactFile) -> tuple[TiffLevelSelection, tuple[int, int]]:
         message = f"Expected one Y and one X axis. Found axes {axes}."
         raise ReaderFormatError(message)
     sizes = dict(zip(axes, level.storage.shape, strict=True))
-    for plane in level.storage.planes:
-        if plane.orientation not in (1, None):
-            message = (
-                f"Expected top-left base planes (absent tag or 1). "
-                f"Found TIFF orientation tag 274 = {plane.orientation} in {plane.path} IFD {plane.index}."
-            )
-            raise ReaderFormatError(message)
+    level.require_top_left()
     return level, (sizes["Y"], sizes["X"])
 
 

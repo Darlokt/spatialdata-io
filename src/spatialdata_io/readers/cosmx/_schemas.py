@@ -52,6 +52,7 @@ import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
+from spatialdata_io.readers._utils.table.annotations import reject_nul
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -230,7 +231,7 @@ def normalize_cell_metadata(records: pa.Table) -> tuple[pd.DataFrame, pd.MultiIn
             message = f"Expected nonnegative {name}. Found {name} minimum {minimum}."
             raise ReaderFormatError(message)
     for name in text:
-        require_text(records[name], name)
+        reject_nul(records[name], name)
 
     obs = records.select([*_KEYS, *numeric, *text]).to_pandas(types_mapper=pd.ArrowDtype)
     keys = cell_keys(pd.Index(obs[FOV].array), pd.Index(obs[CELL_ID].array))
@@ -293,14 +294,6 @@ def transcript_types(columns: Sequence[str]) -> pa.Schema:
     return pa.schema([*_TRANSCRIPT_REQUIRED, *(field for field in _TRANSCRIPT_OPTIONAL if field.name in columns)])
 
 
-def require_text(column: pa.Array | pa.ChunkedArray, name: str) -> None:
-    """Reject NUL before a downstream string store can truncate the value."""
-    matches = pc.call_function("match_substring", [column], options=pc.MatchSubstringOptions("\x00"))
-    if pc.call_function("any", [matches]).as_py():
-        message = f"Expected text without embedded NUL. Found NUL in {name!r}."
-        raise ReaderFormatError(message)
-
-
 def validate_events(frame: pd.DataFrame) -> None:
     """Validate identities and finite local and global coordinates in one projected block."""
     require_positive(pa.array(frame[FOV]), FOV)
@@ -308,7 +301,7 @@ def validate_events(frame: pd.DataFrame) -> None:
         if pa.types.is_floating(field.type):
             require_finite(pa.array(frame[field.name]), field.name)
     if CELL in frame:
-        require_text(pa.array(frame[CELL]), CELL)
+        reject_nul(pa.array(frame[CELL]), CELL)
 
 
 def require_positive(column: pa.Array | pa.ChunkedArray, name: str) -> None:

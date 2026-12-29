@@ -40,6 +40,20 @@ class TiffLevelSelection:
         """Return the series and level indices in decoder order."""
         return self.series, self.level
 
+    def require_top_left(self) -> None:
+        """Require top-left orientation on every inspected plane, including linked OME members."""
+        if not self.storage.planes:
+            message = "Orientation checks require a base level inspected with include_base_planes=True."
+            raise ValueError(message)
+        for plane in self.storage.planes:
+            if plane.orientation not in (None, 1):
+                location = "" if plane.path == self.path else f"{plane.path} "
+                message = (
+                    f"Expected top-left TIFF planes (absent tag or 1). "
+                    f"Found orientation tag 274 = {plane.orientation} in {location}IFD {plane.index}."
+                )
+                raise ReaderFormatError(message)
+
 
 @dataclass(frozen=True, slots=True)
 class TiffPageSelection:

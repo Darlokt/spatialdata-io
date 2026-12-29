@@ -8,45 +8,21 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, SourceIdentity
-from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
+from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
-class TestValidateDecodedSize:
+class TestEncodedHeader:
     """Reject invalid allocation geometry without imposing a pixel limit."""
 
-    def test_accepts_positive_geometry(self) -> None:
-        metadata = _EncodedHeader(
-            shape=(5, 7, 4),
-            dtype=np.dtype(np.uint16),
-            axes=("y", "x", "s"),
-            color="rgba",
-        )
-
-        validate_decoded_size(metadata)
-
     @pytest.mark.parametrize("shape", [(0, 4), (-1, 4)])
-    def test_rejects_nonpositive_dimensions(self, shape: tuple[int, ...]) -> None:
-        metadata = _EncodedHeader(
-            shape=shape,
-            dtype=np.dtype(np.uint8),
-            axes=("y", "x"),
-            color=None,
-        )
-
+    def test_rejects_nonpositive_dimensions(self, shape: tuple[int, int]) -> None:
         with pytest.raises(RasterFormatError, match="positive"):
-            validate_decoded_size(metadata)
+            _EncodedHeader(shape, np.dtype(np.uint8), None)
 
     def test_rejects_platform_allocation_overflow(self) -> None:
-        metadata = _EncodedHeader(
-            shape=(np.iinfo(np.intp).max, 2),
-            dtype=np.dtype(np.uint8),
-            axes=("y", "x"),
-            color=None,
-        )
-
         with pytest.raises(RasterFormatError, match="overflows"):
-            validate_decoded_size(metadata)
+            _EncodedHeader((np.iinfo(np.intp).max, 1), np.dtype(np.uint16), None)
 
 
 class TestEncodedResult:
@@ -56,7 +32,6 @@ class TestEncodedResult:
         metadata = _EncodedHeader(
             shape=(5, 7, 3),
             dtype=np.dtype(np.uint8),
-            axes=("y", "x", "s"),
             color="rgb",
         )
 

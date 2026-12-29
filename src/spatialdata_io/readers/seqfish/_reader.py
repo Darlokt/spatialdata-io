@@ -22,7 +22,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.seqfish._geometry import make_circles, read_boundaries, retained_rows
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS, Element, TableFiles, discover_layout
@@ -85,9 +85,7 @@ def _require_products(
     if policy != "keep" and "cell_boundaries" not in elements:
         message = "invalid_geometries requires cell_boundaries."
         raise ValueError(message)
-    if not elements.intersection(("dapi_image", "cell_labels")) and (
-        options.chunks != DEFAULT_CHUNKS or options.scale_factors != DEFAULT_SCALE_FACTORS
-    ):
+    if not elements.intersection(("dapi_image", "cell_labels")) and options != DEFAULT_RASTER:
         message = "Non-default scale_factors or chunks require dapi_image or cell_labels."
         raise ValueError(message)
 

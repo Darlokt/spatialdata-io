@@ -61,7 +61,7 @@ class _GzipStream(io.RawIOBase):
 
     @override
     def readinto(self, buffer: Buffer, /) -> int:
-        """Fill up to the requested byte count, raising EOFError for a truncated member."""
+        """Fill up to the requested byte count, reporting corruption at the decoder."""
         view = memoryview(buffer).cast("B")
         if not view:
             return 0
@@ -71,16 +71,21 @@ class _GzipStream(io.RawIOBase):
                 return 0
 
             chunk = self._pending or self._source.read(_READ_BYTES)
-            decoded = self._decoder.decompress(chunk, len(view))
+            try:
+                decoded = self._decoder.decompress(chunk, len(view))
+            except zlib.error as error:
+                message = f"Expected a readable gzip stream. Found invalid gzip data: {error}."
+                raise ReaderFormatError(message) from error
+            if not chunk and not decoded and not self._decoder.eof:
+                reason = "compressed file ended before the end of a gzip member"
+                message = f"Expected a readable gzip stream. Found invalid gzip data: {reason}."
+                raise ReaderFormatError(message) from EOFError(reason)
             self._pending = self._decoder.unused_data if self._decoder.eof else self._decoder.unconsumed_tail
 
             if decoded:
                 view[: len(decoded)] = decoded
                 self._position += len(decoded)
                 return len(decoded)
-            if not chunk and not self._decoder.eof:
-                message = "compressed file ended before the end of a gzip member"
-                raise EOFError(message)
 
 
 @contextmanager
@@ -101,18 +106,12 @@ def open_binary_stream(
     OSError
         If opening or reading the file fails.
     """
-    try:
-        with path.open("rb") as source:
-            if compressed:
-                with io.BufferedReader(_GzipStream(source)) as stream:
-                    yield stream
-            else:
-                yield source
-    except (EOFError, zlib.error) as error:
-        if not compressed:
-            raise
-        message = f"Expected a readable gzip stream. Found invalid gzip data: {error}."
-        raise ReaderFormatError(message) from error
+    with path.open("rb") as source:
+        if compressed:
+            with io.BufferedReader(_GzipStream(source)) as stream:
+                yield stream
+        else:
+            yield source
 
 
 @contextmanager

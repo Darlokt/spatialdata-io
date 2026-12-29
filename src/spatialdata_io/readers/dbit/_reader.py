@@ -15,7 +15,7 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
-from spatialdata_io.readers._utils.image.options import make_image_options
+from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_image_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -189,13 +189,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         raise ValueError(message)
 
     align = image_alignment == "grid_extent"
-    raster = options.raster
-    needs_image = (
-        override is not None
-        or align
-        or raster.scale_factors != DEFAULT_SCALE_FACTORS
-        or raster.chunks != DEFAULT_CHUNKS
-    )
+    needs_image = override is not None or align or options.raster != DEFAULT_RASTER
     needs_spots = table_file is not None or barcode_positions_file is not None or align or inset != _DEFAULT_INSET
 
     if isinstance(selected, frozenset):

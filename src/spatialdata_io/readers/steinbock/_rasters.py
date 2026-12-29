@@ -69,13 +69,7 @@ def _read_raster(path: ArtifactFile, *, mask: bool) -> tuple[Array, TiffMetadata
     axes, identity = (_LABEL_AXES, _MASK_CONTEXT) if mask else (_IMAGE_AXES, _IMAGE_CONTEXT)
     metadata = inspect_tiff(path, include_base_planes=True)
     level = select_level(metadata, None, 0)
-    for plane in level.storage.planes:
-        if plane.orientation not in (None, 1):
-            message = (
-                f"Expected top-left TIFF planes. Found orientation {plane.orientation} "
-                f"in {plane.path} IFD {plane.index}."
-            )
-            raise ReaderFormatError(message)
+    level.require_top_left()
     raster = read_tiff(level, identity=identity)
     try:
         data = normalize_raster_axes(raster.data, raster.axes, target_axes=axes, add_missing=() if mask else ("c",))

@@ -210,7 +210,6 @@ def read_transcripts(
             feature_key=_FEATURE,
             instance_key=CELL_ID,
             transformations={"global": Identity()},
-            sort=frame.known_divisions,
         )
 
 

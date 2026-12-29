@@ -32,11 +32,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, reading
-from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
+from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, read_exact
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import BinaryIO
 
     from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.raster import LazyRaster, SampleColor
@@ -60,15 +59,6 @@ _VALID_DEPTHS = {
     _RGBA: frozenset({8, _UINT16_DEPTH}),
 }
 _BASE_CHANNELS = {_GRAYSCALE: 1, _RGB: 3, _INDEXED: 3, _GRAYSCALE_ALPHA: 2, _RGBA: 4}
-
-
-def _read_exact(stream: BinaryIO, size: int, *, field: str) -> bytes:
-    """Read exactly ``size`` bytes, raising ``RasterFormatError`` on truncation."""
-    data = stream.read(size)
-    if len(data) != size:
-        message = f"Truncated PNG while reading {field}."
-        raise RasterFormatError(message)
-    return data
 
 
 def _validate_transparency(color_type: int, payload_size: int, palette_entries: int) -> None:
@@ -108,18 +98,11 @@ def _png_output_metadata(
     if has_transparency and color_type in {_GRAYSCALE, _RGB, _INDEXED}:
         channels += 1
     shape = (height, width) if channels == 1 else (height, width, channels)
-    axes = ("y", "x") if channels == 1 else ("y", "x", "s")
     color: SampleColor | None = None
     if color_type in {_RGB, _INDEXED, _RGBA}:
         color = "rgba" if color_type == _RGBA or has_transparency else "rgb"
-    metadata = _EncodedHeader(
-        shape=shape,
-        dtype=np.dtype(np.uint16 if bit_depth == _UINT16_DEPTH else np.uint8),
-        axes=axes,
-        color=color,
-    )
-    validate_decoded_size(metadata)
-    return metadata
+    dtype = np.dtype(np.uint16 if bit_depth == _UINT16_DEPTH else np.uint8)
+    return _EncodedHeader(shape, dtype, color)
 
 
 def _parse_ihdr(payload: bytes) -> tuple[int, int, int, int]:
@@ -191,11 +174,11 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
     handling are left to the whole-frame decoder.
     """
     with path.open("rb") as stream:
-        if _read_exact(stream, len(_PNG_SIGNATURE), field="signature") != _PNG_SIGNATURE:
+        if read_exact(stream, len(_PNG_SIGNATURE), field="PNG signature") != _PNG_SIGNATURE:
             message = "File does not contain a PNG signature."
             raise RasterFormatError(message)
 
-        header = _read_exact(stream, 8, field="IHDR chunk header")
+        header = read_exact(stream, 8, field="PNG IHDR chunk header")
         length, chunk_type = struct.unpack(">I4s", header)
         if chunk_type != b"IHDR":
             message = "PNG does not start with an IHDR chunk."
@@ -204,14 +187,14 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             message = f"PNG has an invalid IHDR chunk length {length}."
             raise RasterFormatError(message)
 
-        payload = _read_exact(stream, _IHDR_SIZE, field="IHDR payload")
-        _read_exact(stream, 4, field="chunk CRC")
+        payload = read_exact(stream, _IHDR_SIZE, field="PNG IHDR payload")
+        read_exact(stream, 4, field="PNG chunk CRC")
         ihdr = _parse_ihdr(payload)
 
         palette_entries = 0
         has_transparency = False
         while True:
-            header = _read_exact(stream, 8, field="chunk header")
+            header = read_exact(stream, 8, field="PNG chunk header")
             length, chunk_type = struct.unpack(">I4s", header)
             if chunk_type == b"IDAT":
                 break
@@ -226,7 +209,7 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
                 (palette_entries, has_transparency),
             )
             stream.seek(length, 1)
-            _read_exact(stream, 4, field="chunk CRC")
+            read_exact(stream, 4, field="PNG chunk CRC")
 
     return _png_output_metadata(
         ihdr,

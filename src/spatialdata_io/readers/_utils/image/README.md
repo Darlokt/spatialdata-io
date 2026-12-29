@@ -53,7 +53,8 @@ Readers that offer generated pyramids and output rechunking expose
 `scale_factors` and `chunks` with one meaning, validated by
 `make_raster_options()`. Resolve factors for each selected grid with
 `RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
-and pass the result to the SpatialData model.
+and pass the result to the SpatialData model. Compare the validated options
+with `DEFAULT_RASTER` to detect nondefault planar settings.
 
 Planar readers that also expose `data_axes` and an optional `tiff_series`
 can call `make_image_options()` once before discovery. It validates those
@@ -66,7 +67,7 @@ a TIFF signature before falling back to the suffix.
   generated pyramid level, applied equally to images and labels.
   The default `"auto"` halves each spatial axis above 1.5 times its output chunk size
   until every axis fits. The rule uses the same spatial chunk sizes as the
-  model. Pass spatial chunk sizes explicitly for custom layouts.
+  model.
   An empty sequence returns a single scale.
 - `chunks`: one positive size for every axis or three `c, y, x` sizes; labels
   use the spatial sizes. Volume readers also accept four `c, z, y, x` sizes
@@ -164,7 +165,10 @@ this selection or a physical page returned by `select_page`.
 Use `include_base_planes=True` during inspection for readers that need the
 physical source, IFD index, Orientation and Compression of each contributing
 plane in logical order. This includes linked OME members and skips reduced
-levels. `include_pages=True` describes top-level IFDs in entry-file order.
+levels. For a grid that requires top-left orientation, call
+`selection.require_top_left()` on that base level. It accepts tag 274
+absent or equal to 1. `include_pages=True` describes top-level IFDs in
+entry-file order.
 
 Readers validate caller indexes
 before any I/O with `validate_tiff_index(value, parameter=..., optional=...)`:

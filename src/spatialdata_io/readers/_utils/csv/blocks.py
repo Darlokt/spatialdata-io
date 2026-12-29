@@ -23,7 +23,7 @@ import pandas as pd
 from dask import delayed
 
 from spatialdata_io.readers._utils.csv.records import _empty_frame, parse_csv_records
-from spatialdata_io.readers._utils.errors import add_source_note, reading
+from spatialdata_io.readers._utils.errors import reading
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -91,7 +91,7 @@ def _read_block(spec: _BlockSpec, ordinal: int, block_count: int, size: int) -> 
     return frame
 
 
-def read_csv_blocks(  # noqa: PLR0913, RUF100 - Explicit file, schema, error origin and partition size.
+def read_csv_blocks(
     path: ArtifactFile,
     /,
     *,
@@ -136,11 +136,8 @@ def read_csv_blocks(  # noqa: PLR0913, RUF100 - Explicit file, schema, error ori
     file header is an encoding marker.
     """
     spec = _BlockSpec(path, tuple(header), schema, identity)
-    try:
+    with reading(identity, path):
         size = path.stat().st_size
-    except OSError as error:
-        add_source_note(error, identity, path)
-        raise
     block_count = max(1, size // block_bytes)
     parts = [delayed(_read_block)(spec, ordinal, block_count, size) for ordinal in range(block_count)]
     return dd.from_delayed(parts, meta=_empty_frame(schema))

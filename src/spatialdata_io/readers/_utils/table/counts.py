@@ -135,8 +135,4 @@ def count_batch_to_csr(batch: pa.RecordBatch, /) -> csr_array:
     count determines the required floating width before the dense tensor is released.
     """
     counts = csr_array(np.asarray(batch.to_tensor(row_major=True)))
-    dtype = count_accumulation_dtype(int(counts.data.max(initial=0)))
-    if dtype is None:
-        message = "Expected integer counts at most 2**53. Found counts above 2**53 in integer storage."
-        raise ReaderFormatError(message)
-    return csr_array((counts.data.astype(dtype), counts.indices, counts.indptr), shape=counts.shape)
+    return finalize_count_arrays((counts,))[0]

@@ -75,11 +75,14 @@ class TestOpenCsvStream:
         assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
         assert stream.closed
 
-    def test_unrelated_failure_closes_stream_and_propagates(self, tmp_path: Path) -> None:
-        path = tmp_path / "cells.csv"
-        path.write_bytes(_HEADER + _ROWS)
-        failure = ValueError("unrelated")
-        with pytest.raises(ValueError, check=lambda error: error is failure), open_csv_stream(path) as stream:
+    @pytest.mark.parametrize("failure", [EOFError("consumer EOF"), zlib.error("other decoder")])
+    def test_unrelated_failure_closes_stream_and_propagates(self, tmp_path: Path, failure: Exception) -> None:
+        path = tmp_path / "cells.csv.gz"
+        path.write_bytes(_MEMBER)
+        with (
+            pytest.raises(type(failure), check=lambda error: error is failure),
+            open_csv_stream(path, compressed=True) as stream,
+        ):
             raise failure
         assert stream.closed
 
