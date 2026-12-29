@@ -12,6 +12,7 @@ import pytest
 
 from spatialdata_io.experimental.pyxa._layout import MosaicSource
 from spatialdata_io.experimental.pyxa._metadata import inspect_mosaic
+from spatialdata_io.experimental.pyxa._transforms import mosaic_transform
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 from tests.integration.experimental.pyxa._fixtures import write_mosaic
@@ -55,7 +56,7 @@ class TestInspectMosaic:
         assert grid.origin == (-0.25, 0.25, 0.75)
         assert grid.array.chunks == (1, 1, 2, 2, 2)
         assert grid.array.key == "scale1/image"
-        matrix = grid.transformation().to_affine_matrix(("z", "y", "x"), ("z", "y", "x"))
+        matrix = mosaic_transform(grid).to_affine_matrix(("z", "y", "x"), ("z", "y", "x"))
         np.testing.assert_array_equal(matrix @ [2.5, 1.5, 3.5, 1], [3.75, 1.25, 3.75, 1])
 
     @pytest.mark.parametrize("encoding", ["directory", "zip"])
@@ -100,6 +101,25 @@ class TestInspectMosaic:
             assert grids.image.shape == (3, 3, 4)
             assert grids.labels.shape == (5, 5, 7)
             assert grids.image.origin != grids.labels.origin
+
+    def test_distinct_levels_cannot_register_the_same_array_twice(self, store: Path) -> None:
+        file = store / "zarr.json"
+        group = json.loads(file.read_text())
+        first, second = group["attributes"]["ome"]["multiscales"][0]["datasets"]
+        second["path"] = first["path"]
+        file.write_text(json.dumps(group))
+        with pytest.raises(ReaderFormatError, match=r"distinct.*scale0/image"):
+            inspect_mosaic(MosaicSource(DatasetRoot.open(store, path_policy="strict"), 0, 1))
+
+    @pytest.mark.parametrize("index", [0, 1])
+    def test_ambiguous_transform_vector(self, store: Path, index: int) -> None:
+        file = store / "zarr.json"
+        group = json.loads(file.read_text())
+        level = group["attributes"]["ome"]["multiscales"][0]["datasets"][0]
+        level["coordinateTransformations"][index]["path"] = "other"
+        file.write_text(json.dumps(group))
+        with pytest.raises(ReaderFormatError, match="scale then translation"):
+            inspect_mosaic(MosaicSource(DatasetRoot.open(store, path_policy="strict"), None, 0))
 
     def test_distinguishes_the_missing_label_level(self, store: Path) -> None:
         source = MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=3)
@@ -198,6 +218,7 @@ class TestInspectMosaic:
             (None, "unique nonempty OMERO channel labels"),
             ({"channels": []}, "unique nonempty OMERO channel labels"),
             ({"channels": [{"label": "  "}]}, "unique nonempty OMERO channel labels"),
+            ({"channels": [{"label": "DAPI\x00"}]}, "unique nonempty OMERO channel labels"),
             ({"channels": [{"label": 7}]}, "unique nonempty OMERO channel labels"),
             ({"channels": [{"label": "DAPI"}] * 2}, "unique nonempty OMERO channel labels"),
             ({"channels": [{"label": "DAPI"}, {"label": "Cy3"}]}, "1 OMERO channel labels"),
@@ -266,10 +287,6 @@ class TestInspectMosaic:
         image = inspect_mosaic(selected).image
         assert image is not None
         assert image.shape == (5, 5, 7)
-        with ZipFile(archive_path, "a") as archive:
-            archive.write(store / "zarr.json", "other.ome.zarr/zarr.json")
-        with pytest.raises(ReaderFormatError, match="one root"):
-            inspect_mosaic(selected)
         with ZipFile(archive_path, "w") as archive:
             archive.write(store / "zarr.json", "zarr.json")
         with pytest.raises(ReaderFormatError, match="selected array"):
@@ -289,6 +306,31 @@ class TestInspectMosaic:
         archive_path.write_bytes(b"bad")
         with pytest.raises(ReaderFormatError, match="readable mosaic ZIP"):
             inspect_mosaic(selected)
+
+    def test_zip_wrapper_is_selected_by_structure(self, store: Path, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "wrapped.zip")
+        prefix = "__sample.ome.zarr"
+        with ZipFile(path, "w") as archive:
+            for key in ("zarr.json", "scale0/image/zarr.json"):
+                archive.write(store / key, f"{prefix}/{key}")
+            archive.writestr(f"__MACOSX/{prefix}/._zarr.json", b"unrelated")
+        grid = inspect_mosaic(MosaicSource(path, None, 0)).labels
+        assert grid is not None
+        assert grid.array.key == f"{prefix}/scale0/image"
+        with ZipFile(path, "a") as archive:
+            archive.write(store / "zarr.json", "zarr.json")
+        with pytest.raises(ReaderFormatError, match="one root"):
+            inspect_mosaic(MosaicSource(path, None, 0))
+
+    def test_malformed_zip_header_reports_the_member_and_store(self, store: Path, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "export.zip")
+        with ZipFile(path, "w") as archive:
+            archive.write(store / "zarr.json", "zarr.json")
+            archive.writestr("scale0/image/zarr.json", b"{")
+        with pytest.raises(ReaderFormatError, match="JSON") as error:
+            inspect_mosaic(MosaicSource(path, 0, None))
+        assert any("scale0/image/zarr.json" in note for note in error.value.__notes__)
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_disappearing_archive_keeps_path_error(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "gone.zip")

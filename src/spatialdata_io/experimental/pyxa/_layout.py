@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+    import pyarrow as pa
+
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
@@ -146,6 +148,12 @@ class _RnaFiles:
     version: str
     files: Mapping[str, ArtifactFile]
     mosaic_parent: Path
+
+    def project(self, role: str, schema: pa.Schema) -> TabularSource:
+        """Bind a named CSV projection at the artifact that declares its header."""
+        path = self.files[role]
+        with reading(SourceIdentity("pyxa", role, self.version), path):
+            return bind_projected(path, schema)
 
 
 def _rna_files(
@@ -312,26 +320,18 @@ def _bind_region(rna: _RnaFiles, mosaic: MosaicSource | None, selected: frozense
             path, planes="cell_boundaries" in selected, footprints="cell_footprints" in selected
         )
 
-    # Segmentation needs coordinates for calibration. Transcript assignments need only IDs.
     cells = "cells" in selected and "cell_by_gene" in files
     projection = CALIBRATION_TYPES if geometry is not None else ID_TYPES
-    with reading(SourceIdentity("pyxa", "cell metadata", version), files["cell_metadata"]):
-        metadata = bind_projected(files["cell_metadata"], METADATA_TYPES if cells else projection)
+    metadata = rna.project("cell_metadata", METADATA_TYPES if cells else projection)
 
     expression = None
     if path := files.get("cell_by_gene"):
         with reading(SourceIdentity("pyxa", "count matrix", version), path):
             counts = bind_counts(path)
-        studio = transcripts = None
-        if path := files.get("pyxa_studio"):
-            with reading(SourceIdentity("pyxa", "Studio annotations", version), path):
-                studio = bind_projected(path, STUDIO_TYPES)
-        if path := files.get("cell_assigned_gene"):
-            with reading(SourceIdentity("pyxa", "transcripts", version), path):
-                transcripts = bind_projected(path, TRANSCRIPT_TYPES)
-        if cells:
-            expression = FullCounts(counts, studio, transcripts)
-        elif transcripts is not None:
+        transcripts = rna.project("cell_assigned_gene", TRANSCRIPT_TYPES) if "cell_assigned_gene" in files else None
+        if transcripts is not None and not cells:
             expression = AxesOnly(counts, transcripts)
-
+        else:
+            studio = rna.project("pyxa_studio", STUDIO_TYPES) if "pyxa_studio" in files else None
+            expression = FullCounts(counts, studio, transcripts)
     return RnaRegion(version, metadata, expression, geometry, mosaic)

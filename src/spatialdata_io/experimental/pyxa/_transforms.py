@@ -55,10 +55,11 @@ class MosaicGrid:
         """Return the ZYX extents used by label sampling."""
         return self.array.shape[2], self.array.shape[3], self.array.shape[4]
 
-    def transformation(self) -> Sequence:
-        """Map SpatialData half-integer voxel centres into global micrometres."""
-        offset = np.asarray(self.origin) - 0.5 * np.asarray(self.spacing)
-        return Sequence([Scale(list(self.spacing), axes=_AXES), Translation(offset, axes=_AXES)])
+
+def mosaic_transform(grid: MosaicGrid | SamplingGrid) -> Sequence:
+    """Map half-integer image or label centres into global micrometres."""
+    offset = np.asarray(grid.origin) - 0.5 * np.asarray(grid.spacing)
+    return Sequence([Scale(list(grid.spacing), axes=_AXES), Translation(offset, axes=_AXES)])
 
 
 @dataclass(frozen=True, slots=True)

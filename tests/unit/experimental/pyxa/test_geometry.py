@@ -153,46 +153,15 @@ class TestReadBoundaries:
                 policy="drop",
             )
 
-    @pytest.mark.parametrize(
-        ("metadata", "error"),
-        [(None, "geo metadata"), (b"\xff", "not valid UTF-8"), (b"{}", "unsupported GeoParquet")],
-    )
-    def test_geoparquet_requires_known_planar_encoding(
-        self, tmp_path: Path, metadata: bytes | None, error: str
-    ) -> None:
-        path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
+    def test_geometry_types_must_describe_every_batch(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 1)
+        path = write_planes(tmp_path / "geometry.parquet", [("a", 0, shapely.MultiPolygon([_VALID])), ("a", 1, _VALID)])
         data = pq.read_table(path)
-        pq.write_table(data.replace_schema_metadata({b"geo": metadata} if metadata is not None else None), path)
-        with pytest.raises(ReaderFormatError, match=error):
+        geo = json.loads(data.schema.metadata[b"geo"])
+        geo["columns"]["geometry"]["geometry_types"] = ["MultiPolygon"]
+        pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
+        with pytest.raises(ReaderFormatError, match="geometry_types"):
             _read_plane(path)
-
-    @pytest.mark.parametrize(("version", "accepted"), [("1.1.0", True), ("2.0.0", False), ("1.x", False)])
-    def test_geoparquet_version_family(self, tmp_path: Path, version: str, *, accepted: bool) -> None:
-        path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
-        data = pq.read_table(path)
-        geo = json.loads(data.schema.metadata[b"geo"])
-        geo["version"] = version
-        pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
-        if accepted:
-            planes = _read_plane(path)
-            assert planes.geometry.iloc[0].equals_exact(_VALID, 0)
-        else:
-            with pytest.raises(ReaderFormatError, match="GeoParquet"):
-                _read_plane(path)
-
-    @pytest.mark.parametrize("edges", ["planar", "spherical"])
-    def test_explicit_geoparquet_edges(self, tmp_path: Path, edges: str) -> None:
-        path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
-        data = pq.read_table(path)
-        geo = json.loads(data.schema.metadata[b"geo"])
-        geo["columns"]["geometry"]["edges"] = edges
-        pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
-        if edges == "spherical":
-            with pytest.raises(ReaderFormatError, match=r"planar edges.*edges 'spherical'"):
-                _read_plane(path)
-        else:
-            planes = _read_plane(path)
-            assert planes.geometry.iloc[0].equals(_VALID)
 
     def test_plane_calibration_overflow_has_context(self, tmp_path: Path) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 10, _VALID)])

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pytest
+from shapely import GeometryType
 
 from spatialdata_io.experimental.pyxa._schemas import (
     BOUNDARY_TYPES,
@@ -16,6 +18,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     bind_projected,
     boundary_columns,
     cell_index,
+    geometry_types,
     validate_boundary_batch,
 )
 from spatialdata_io.experimental.pyxa._tables import read_metadata
@@ -44,6 +47,9 @@ class TestBindCounts:
             ("cell_id,GeneA,GeneA", "repeated column names"),
             ("cell_id,GeneA,", "invalid or annotation"),
             ("cell_id,GeneA,G\x00B", "invalid or annotation"),
+            ("cell_id,GeneA,   ", "invalid or annotation"),
+            ("cell_id,GeneA,Z_UMAP", "annotation column names"),
+            ("cell_id,GeneA,Border", "annotation column names"),
             ("cell_id,GeneA,label_id", "annotation column names"),
             ("cell_id,GeneA,X_um", "annotation column names"),
         ],
@@ -105,6 +111,42 @@ class TestBoundaryColumns:
     def test_rejects_wrong_physical_schema(self, schema: pa.Schema, message: str) -> None:
         with pytest.raises(ReaderFormatError, match=message):
             boundary_columns(schema, include_annotations=True)
+
+
+class TestGeometryTypes:
+    @pytest.mark.parametrize(
+        ("metadata", "error"),
+        [(None, "geo metadata"), (b"\xff", "not valid UTF-8"), (b"{}", "unsupported GeoParquet")],
+    )
+    def test_requires_geo_metadata(self, metadata: bytes | None, error: str) -> None:
+        schema = BOUNDARY_TYPES if metadata is None else BOUNDARY_TYPES.with_metadata({b"geo": metadata})
+        with pytest.raises(ReaderFormatError, match=error):
+            geometry_types(schema)
+
+    @pytest.mark.parametrize(
+        ("version", "fields", "error"),
+        [
+            ("2.0.0", {"geometry_types": []}, "GeoParquet"),
+            ("1.x", {"geometry_types": []}, "GeoParquet"),
+            ("1.0.0", {"geometry_types": [], "edges": "spherical"}, "planar edges"),
+            ("1.0.0", {}, "geometry_types"),
+            ("1.0.0", {"geometry_types": "Polygon"}, "geometry_types"),
+            ("1.0.0", {"geometry_types": ["Polygon", "Polygon"]}, "geometry_types"),
+            ("1.0.0", {"geometry_types": ["Point"]}, "geometry_types"),
+        ],
+    )
+    def test_rejects_bad_declarations(self, version: str, fields: dict[str, object], error: str) -> None:
+        column = {"encoding": "WKB", "crs": None, **fields}
+        geo = {"version": version, "primary_column": "geometry", "columns": {"geometry": column}}
+        with pytest.raises(ReaderFormatError, match=error):
+            geometry_types(BOUNDARY_TYPES.with_metadata({b"geo": json.dumps(geo).encode()}))
+
+    @pytest.mark.parametrize("declared", [[], ["Polygon", "MultiPolygon"]])
+    def test_planar_polygon_types(self, declared: list[str]) -> None:
+        column = {"encoding": "WKB", "crs": None, "geometry_types": declared, "edges": "planar"}
+        geo = {"version": "1.1.0", "primary_column": "geometry", "columns": {"geometry": column}}
+        schema = BOUNDARY_TYPES.with_metadata({b"geo": json.dumps(geo).encode()})
+        assert set(geometry_types(schema)) == {GeometryType.POLYGON, GeometryType.MULTIPOLYGON}
 
 
 class TestValidateBoundaryBatch:

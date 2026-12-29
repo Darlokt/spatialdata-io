@@ -81,7 +81,7 @@ def write_planes(
     geodata = {
         "version": "1.0.0",
         "primary_column": "geometry",
-        "columns": {"geometry": {"encoding": "WKB", "crs": None}},
+        "columns": {"geometry": {"encoding": "WKB", "crs": None, "geometry_types": list[str]()}},
     }
     identifiers, planes, geometries = zip(*rows, strict=True)
     frame = pa.table(

@@ -20,7 +20,7 @@ from xarray import DataArray
 from spatialdata_io.experimental.pyxa import _geometry, _labels
 from spatialdata_io.experimental.pyxa._labels import _Tile, label_candidates, make_labels
 from spatialdata_io.experimental.pyxa._layout import SegmentationSource
-from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration
+from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration, mosaic_transform
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, DatasetRoot
@@ -52,7 +52,7 @@ def _label_array(path: ArtifactFile, grid: MosaicGrid, *, policy: InvalidGeometr
     )
     assert not shapes
     result = make_labels(
-        builder, excluded, grid, scale_factors=None, chunks=dict(zip(("z", "y", "x"), _labels._CHUNKS, strict=True))
+        builder, excluded, scale_factors=None, chunks=dict(zip(("z", "y", "x"), _labels._CHUNKS, strict=True))
     )
     assert isinstance(result, DataArray)
     assert isinstance(result.data, da.Array)
@@ -124,7 +124,7 @@ class TestReadSegmentation:
         labels = _label_array(geometry, grid)
         read_tile.assert_not_called()
         assert labels.data.chunks == ((2, 2, 1), (2, 2, 1), (3, 3, 1))
-        assert get_transformation(labels, "global") == grid.transformation()
+        assert get_transformation(labels, "global") == mosaic_transform(grid)
 
         # Both requested slices share a tile and the half-open native slab [-1, 0).
         assert_array_equal(labels.data[:2, 0, 1].compute(scheduler="synchronous"), [2, 2])

@@ -410,6 +410,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Pyxa](docs/readers/pyxa.md) checks GeoParquet `geometry_types` against
+  the decoded outlines and rejects ambiguous mosaic transforms, repeated
+  array paths across selected levels, blank feature names and NUL characters
+  in image channel names. ZIP discovery recognizes single `.ome.zarr/`
+  wrappers even when their names start with `__`.
+
 - [Stereo-seq](docs/readers/stereoseq.md) reports conflicting H5AD index and
   annotation keys during import, including collisions introduced by name repair.
 

@@ -34,7 +34,7 @@ from dask.base import tokenize
 from spatialdata.models import Labels3DModel
 
 from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
-from spatialdata_io.experimental.pyxa._transforms import sampling_grid
+from spatialdata_io.experimental.pyxa._transforms import mosaic_transform, sampling_grid
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -175,7 +175,6 @@ def label_candidates(
 def make_labels(
     builder: LabelTileBuilder,
     excluded: NDArray[np.bool_],
-    grid: MosaicGrid,
     *,
     scale_factors: list[int | dict[str, int]] | None,
     chunks: dict[str, int],
@@ -184,7 +183,7 @@ def make_labels(
     return Labels3DModel.parse(
         _label_array(builder, excluded),
         dims=("z", "y", "x"),
-        transformations={"global": grid.transformation()},
+        transformations={"global": mosaic_transform(builder.grid)},
         scale_factors=scale_factors,
         chunks=chunks,
     )

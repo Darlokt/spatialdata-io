@@ -20,19 +20,24 @@ unique combination of cell ID and plane.
 References
 ----------
 https://huggingface.co/datasets/Stellaromics/demo
+https://geoparquet.org/releases/v1.1.0/
 """
 
 from __future__ import annotations
 
+import re
+import reprlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
+from shapely import GeometryType
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -46,63 +51,38 @@ MICRON_COLUMNS = ("X_um", "Y_um", "Z_um")
 UMAP_COLUMNS = ("X_UMAP", "Y_UMAP", "Z_UMAP")
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 
-METADATA_TYPES = pa.schema(
-    [
-        (CELL_ID, pa.string()),
-        ("FOV", pa.string()),
-        ("ROI", pa.string()),
-        *((name, pa.float64()) for name in (*PIXEL_COLUMNS, *MICRON_COLUMNS, "Volume_um3")),
-    ]
-)
-STUDIO_TYPES = pa.schema(
-    [(CELL_ID, pa.string()), ("Cluster", pa.string()), *((name, pa.float64()) for name in UMAP_COLUMNS)]
-)
+ID_TYPES = pa.schema([(CELL_ID, pa.string())])
+_LOCATION = pa.schema([("FOV", pa.string()), ("ROI", pa.string())])
+_CENTROID = pa.schema([(name, pa.float64()) for name in (*PIXEL_COLUMNS, *MICRON_COLUMNS)])
+CALIBRATION_TYPES = pa.schema([*ID_TYPES, *_CENTROID])
+METADATA_TYPES = pa.schema([*ID_TYPES, *_LOCATION, *_CENTROID, ("Volume_um3", pa.float64())])
+STUDIO_TYPES = pa.schema([*ID_TYPES, ("Cluster", pa.string()), *((name, pa.float64()) for name in UMAP_COLUMNS)])
 TRANSCRIPT_TYPES = pa.schema(
     [
         *((name, pa.float64()) for name in MICRON_COLUMNS),
         ("Gene", pa.string()),
-        (CELL_ID, pa.string()),
-        ("FOV", pa.string()),
-        ("ROI", pa.string()),
+        *ID_TYPES,
+        *_LOCATION,
         ("X_pixels", pa.float64()),
         ("Y_pixels", pa.float64()),
         ("Z_pixels", pa.int64()),
     ]
 )
-PLANE_TYPES = pa.schema([(CELL_ID, pa.string()), ("ZIndex", pa.int64()), ("geometry", pa.binary())])
-BOUNDARY_TYPES = pa.schema(
-    [
-        *PLANE_TYPES,
-        ("Border", pa.bool_()),
-        ("FOV", pa.string()),
-        ("ROI", pa.string()),
-    ]
-)
-# Freeze exclusions independently of future annotation schema changes.
+PLANE_TYPES = pa.schema([*ID_TYPES, ("ZIndex", pa.int64()), ("geometry", pa.binary())])
+BOUNDARY_TYPES = pa.schema([*PLANE_TYPES, ("Border", pa.bool_()), *_LOCATION])
+# Source annotations and derived columns cannot also identify expression features.
 _ANNOTATION_NAMES = {
-    "FOV",
-    "ROI",
-    "X_pixels",
-    "Y_pixels",
-    "Z_pixels",
-    "X_um",
-    "Y_um",
-    "Z_um",
-    "Volume_um3",
-    "Cluster",
-    "X_UMAP",
-    "Y_UMAP",
-    "Z_UMAP",
-    "Gene",
-    "ZIndex",
-    "geometry",
-    "Border",
+    *METADATA_TYPES.names,
+    *STUDIO_TYPES.names,
+    *TRANSCRIPT_TYPES.names,
+    *BOUNDARY_TYPES.names,
     "assigned",
     "region",
     "label_id",
 }
-ID_TYPES = pa.schema([(CELL_ID, pa.string())])
-CALIBRATION_TYPES = pa.schema([METADATA_TYPES.field(name) for name in (CELL_ID, *PIXEL_COLUMNS, *MICRON_COLUMNS)])
+_POLYGONS = {"Polygon": GeometryType.POLYGON, "MultiPolygon": GeometryType.MULTIPOLYGON}
+_MAX_GEO_METADATA_BYTES = 1 << 20
+_GEOPARQUET_VERSION = re.compile(r"1\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,14 +104,14 @@ def bind_counts(path: ArtifactFile) -> TabularSource:
     header = csv_header(path)
     features = tuple(name for name in header if name != CELL_ID)
     if CELL_ID not in header or not features:
-        message = f"Expected one cell_id column and at least one count feature. Found columns {header!r}."
+        message = f"Expected one cell_id column and at least one count feature. Found columns {reprlib.repr(header)}."
         raise ReaderFormatError(message)
 
-    invalid = [name for name in features if not name or "\x00" in name or name in _ANNOTATION_NAMES]
+    invalid = [name for name in features if not name.strip() or "\x00" in name or name in _ANNOTATION_NAMES]
     if invalid:
         message = (
             f"Expected nonempty feature names exclusively in addition to cell_id. "
-            f"Found invalid or annotation column names {invalid!r}."
+            f"Found invalid or annotation column names {reprlib.repr(invalid)}."
         )
         raise ReaderFormatError(message)
 
@@ -164,10 +144,48 @@ def boundary_columns(schema: pa.Schema, *, include_annotations: bool) -> tuple[s
     return tuple(fields.names)
 
 
-def _validate_field(
-    values: pa.Array | pa.ChunkedArray,
-    name: str,
-) -> None:
+def geometry_types(schema: pa.Schema) -> tuple[GeometryType, ...]:
+    """Require planar WKB with explicit null CRS and return the permitted polygon types.
+
+    Omitting the CRS implies geographic coordinates in GeoParquet. An empty
+    geometry_types list leaves the types unknown until WKB decoding.
+    """
+    data = (schema.metadata or {}).get(b"geo", b"")
+    if not data or len(data) > _MAX_GEO_METADATA_BYTES:
+        message = "Expected GeoParquet metadata up to 1 MiB. Found missing or oversized geo metadata."
+        raise ReaderFormatError(message)
+    metadata = parse_json_object(data)
+    version = metadata.get("version")
+    columns = metadata.get("columns")
+    column = columns.get("geometry") if isinstance(columns, dict) else None
+    if not (
+        isinstance(version, str)
+        and _GEOPARQUET_VERSION.fullmatch(version)
+        and metadata.get("primary_column") == "geometry"
+        and isinstance(column, dict)
+        and column.get("encoding") == "WKB"
+        and column.get("crs", "missing") is None
+    ):
+        message = (
+            "Expected GeoParquet 1.x with primary WKB geometry and null CRS. "
+            f"Found unsupported GeoParquet metadata {reprlib.repr(metadata)}."
+        )
+        raise ReaderFormatError(message)
+    if (edges := column.get("edges", "planar")) != "planar":
+        message = f"Expected planar edges. Found edges {reprlib.repr(edges)}."
+        raise ReaderFormatError(message)
+    declared = column.get("geometry_types")
+    if (
+        not isinstance(declared, list)
+        or not all(isinstance(t, str) and t in _POLYGONS for t in declared)
+        or len(set(declared)) != len(declared)
+    ):
+        message = f"Expected unique planar polygon geometry_types or []. Found {reprlib.repr(declared)}."
+        raise ReaderFormatError(message)
+    return tuple(_POLYGONS[name] for name in declared or _POLYGONS)
+
+
+def _validate_field(values: pa.Array | pa.ChunkedArray, name: str) -> None:
     """Reject missing Arrow values and validate scalar domains without coercion."""
     if pa.types.is_string(values.type):
         matches = pc.call_function("match_substring_regex", [values], options=_INVALID_TEXT)

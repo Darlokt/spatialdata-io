@@ -12,7 +12,8 @@ import shapely
 
 from spatialdata_io.experimental.pyxa import _geometry, _label_tiles
 from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
-from spatialdata_io.experimental.pyxa._transforms import SamplingGrid
+from spatialdata_io.experimental.pyxa._layout import SegmentationSource
+from spatialdata_io.experimental.pyxa._transforms import SamplingGrid, SegmentationCalibration
 from tests.integration.experimental.pyxa._fixtures import write_planes
 
 if TYPE_CHECKING:
@@ -28,10 +29,13 @@ _CELLS = pd.Index(["Region_10", "Region_2"])
 
 def _add_records(builder: LabelTileBuilder, path: ArtifactFile) -> None:
     """Send the reader's validated Arrow batches to the tile builder."""
-    with _geometry.open_boundary_batches(path, include_annotations=False) as (_, records):
-        for record in records:
-            batch = _geometry.decode_boundary_batch(record, _CELLS, classify_topology=False)
-            builder.add(batch.codes, batch.planes, batch.geometry, record.column("geometry"), np.zeros(2, dtype=bool))
+    _geometry.read_segmentation(
+        SegmentationSource(path, planes=False, footprints=False),
+        cell_ids=_CELLS,
+        calibration=SegmentationCalibration(*reversed(builder.grid.scale)),
+        policy="keep",
+        label_tiles=builder,
+    )
 
 
 def _unpack(payload: bytes) -> pa.Table:

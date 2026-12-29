@@ -165,9 +165,11 @@ region/
 ```
 
 Choose one layout and revision for selected RNA and segmentation files.
-Published examples use `v1`. The reader accepts a common numeric suffix
-for this RNA layout independently of the mosaic’s OME-NGFF version.
-Competing versions of selected files fail.
+The [Stellaromics demo](https://huggingface.co/datasets/Stellaromics/demo)
+shows flat `v1` exports. Synthetic fixtures also exercise the instrument
+layout and other numeric suffixes. The suffix identifies a set of files.
+The reader checks the selected fields and relationships for every suffix
+and rejects competing revisions. The mosaic has its own OME-NGFF version.
 
 - Cells require the count matrix and metadata with FOV, ROI, volume and
   XYZ in pixels and µm. Studio annotations also require `pyxa_studio`.
@@ -188,8 +190,11 @@ metadata and chunks inside an unpacked store.
 The segmentation and mosaic use separate grids. Paired centroid coordinates
 establish segmentation spacing. With calibrated XY, shapes map to `global`
 in µm. Otherwise they stay in `segmentation_pixels`. When calibrated,
-`Z_um = (ZIndex + 0.5) * spacing_z` gives plane centres. A constant coordinate
-cannot establish spacing on that axis. Contradictions fail.
+`Z_um = (ZIndex + 0.5) * spacing_z` gives plane centres. The reader checks that every centroid
+on an axis agrees with one positive scale through the origin. A constant
+coordinate cannot establish spacing on that axis. Contradictions fail.
+The through-origin calibration and half-open plane intervals are reader
+policies for interpreting the paired coordinates and signed plane indices.
 
 For calibrated XY, transform the first represented plane to µm.
 
@@ -278,8 +283,12 @@ without voxels. For shared occupancy use each cell’s original outlines.
 
 Headers must be unique. When both are needed, count and metadata files must each contain one row per
 cell and the same set of cell IDs. In the counts file, each column besides
-`cell_id` is a feature. Empty names, NUL characters and known annotation headers
-(including `label_id`) are rejected. Unfamiliar headers are treated as features.
+`cell_id` is a feature. Blank names, NUL characters, fields from the
+metadata, Studio, transcript and segmentation schemas, and the derived
+names `assigned`, `region` and `label_id` are rejected as features.
+The count header is the only panel declaration. An unfamiliar numeric
+annotation can therefore look like a gene. Check `table.var_names` against
+your panel when the exporter changes.
 Each count record must fit in 1 MiB. See [raw-count precision](../user-guide/spatialdata/tables.md#raw-count-precision).
 Named annotation fields may be reordered. Required values must be present,
 coordinates finite and volumes nonnegative. Text IDs preserve leading zeros
@@ -298,14 +307,22 @@ The transcript feature `__UNKNOWN_CATEGORIES__` is reserved.
 
 Segmentation requires planar WKB and an explicit null CRS in
 [GeoParquet 1.x](https://geoparquet.org/releases/v1.1.0/#version-compatibility).
+The required `geometry_types` list can be empty (unknown) or contain
+`Polygon`, `MultiPolygon` or both, without duplicates. Every decoded geometry
+must be a 2D polygon of an allowed type. The reader uses the actual
+outlines for bounds because a crop can retain the parent region’s bounding box.
 
 The mosaic is an OME-NGFF 0.5 Zarr v3 group, unpacked or in a ZIP with
 unique, stored and unencrypted group and selected array headers. The ZIP
-can have a single `.ome.zarr/` wrapper. Image reads also require stored,
+can have a single `.ome.zarr/` wrapper. A root group and a wrapped group in
+the same ZIP are ambiguous. Image reads also require stored,
 unencrypted pixel members for the selected image array. The TCZYX array
-has one time point. Each channel needs a distinct, nonempty OMERO name.
-The published mosaics have one `DAPI` channel. Labels require only the
-registered grid and accept any valid source dtype without reading mosaic
+has one time point. The reader requires an explicit inline scale followed
+by an inline translation for each selected level. A transform cannot also
+point to an external vector. Different selected levels must use distinct
+array paths. Each image channel needs a distinct, nonblank OMERO name
+without NUL characters. The published crops have one `DAPI` channel.
+Labels require only the registered grid and accept any valid source dtype without reading mosaic
 pixels or channel names.
 :::
 
@@ -391,4 +408,5 @@ The saved expression table remains linked to the XYZ centroids.
 
 - [Stellaromics example regions and export files](https://huggingface.co/datasets/Stellaromics/demo)
 - [Stellaromics workshop script](https://github.com/stellaromics/pyxa_scverse_demo/blob/9187dd9ba2af2a1b9766f2d892ce5cb9987d5d98/build_colon_a2.py)
+- [OME-NGFF 0.5 multiscales](https://ngff.openmicroscopy.org/0.5/#multiscale-md)
 - [GeoParquet 1.1 specification](https://geoparquet.org/releases/v1.1.0/)
