@@ -1,421 +1,172 @@
-# Table representation boundary
+# Table storage and linkage
 
-This package is the expression and annotation representation boundary for
-`spatialdata-io` readers. It turns reader-selected in-memory values,
-coordinate records, or explicitly reader-owned `AnnData` expression storage
-into canonical SciPy CSR sparse arrays.
-It also prepares explicitly owned annotation frames for AnnData storage and
-validates final SpatialData table linkage.
+[Shared utilities](../README.md) · [Reader guide to tables](../../../../../docs/development/implementation/tables.md#expression-annotation-storage-and-linkage)
 
-## Responsibilities
+The package works on in-memory values. Its operations differ in who owns
+the inputs and when a failure can leave a result partially updated.
 
-The package owns:
-
-- accepted in-memory dense and SciPy sparse representations;
-- exact CSR sparse-array output;
-- finite SciPy-supported real-valued expression data;
-- two-dimensional shape and coordinate-bound validation;
-- deterministic duplicate summation and sorted sparse indices;
-- input non-mutation and explicit storage-sharing behavior;
-- normalization of owned, in-memory `AnnData.X` and named expression layers;
-- supported Arrow annotation storage conversion in explicitly selected owned frames;
-- exact region, instance, and optional target linkage validation;
-- one isolated call to the public `TableModel.parse()` boundary;
-- rejection of implicit computation and densification.
-
-A vendor reader owns:
-
-- artifact, schema, and feature-column discovery;
-- observation and feature ordering;
-- identifier construction and semantic dtypes;
-- filtering, joins, and the meaning of aggregation;
-- choosing a value dtype wide enough for valid duplicate sums;
-- deciding which layers semantically contain expression or counts;
-- constructing linkage identifiers and selecting their semantic dtypes;
-- selecting regions and independently known target indexes;
-- SpatialData assembly.
-
-## Package layout
-
-- `sparse.py` constructs canonical CSR sparse arrays with checked duplicate
-  reduction in `_duplicates.py`.
-- `counts.py` selects exact count storage and constructs sparse count batches.
-- `h5ad.py` repairs owned annotations and checks categorical palette ownership
-  across annotation renames.
-- `owned.py` normalizes expression in explicitly reader-owned, in-memory
-  `AnnData` objects and summarizes duplicate reductions.
-- `annotations.py` prepares explicitly selected owned annotation frames for
-  AnnData storage.
-- `membership.py` validates reader-created linkage and optional exact target
-  membership.
-- `linkage.py` applies validated linkage through one `TableModel.parse()` call.
-
-Readers import each operation from the module that owns its contract.
-
-## Dense expression columns
-
-Readers first select and validate the columns that semantically represent
-expression, then make conversion to an in-memory NumPy array explicit:
-
-```python
-from spatialdata_io.readers._utils.table.sparse import as_csr_array
-
-expression = counts.loc[observation_order, feature_order].to_numpy(copy=False)
-x = as_csr_array(expression)
-```
-
-The helper does not accept a pandas object directly because doing so would hide
-column interpretation and conversion behavior.
-
-Pandas is one possible input container, not a required expression-processing
-stage. A reader may instead select validated Arrow columns or native numerical
-arrays and construct its NumPy block directly. Keep annotation alignment in
-pandas when needed; do not wrap expression columns in a DataFrame or convert
-native numerical buffers to Arrow solely for uniform intermediate storage.
-
-For dense-on-disk CSV expression, the reader owns the declared parsing contract
-and bounded numerical batches, followed by CSR assembly. Budget numerical
-blocks using feature count and dtype width, and account separately for parser
-and string buffers. Final CSR and observation annotations remain proportional
-to input size. Neither an Arrow backend nor `copy=False` proves that a conversion
-avoids allocation; validate that property for the actual path before claiming it.
-
-Readers should construct this CSR value before constructing `AnnData` whenever
-they already own dense columns or sparse coordinates. This avoids holding an
-avoidable second dense expression copy inside `AnnData` before normalization.
-
-## Existing sparse data
-
-SciPy sparse matrices and sparse arrays of any two-dimensional format are
-normalized without densification:
-
-```python
-from scipy import sparse
-
-from spatialdata_io.readers._utils.table.sparse import as_csr_array
-
-legacy = sparse.csc_matrix([[1, 0], [0, 2]], dtype="int32")
-x = as_csr_array(legacy)
-
-assert isinstance(x, sparse.sparray)
-assert not isinstance(x, sparse.spmatrix)
-assert isinstance(x, sparse.csr_array)
-assert sparse.issparse(x) and x.format == "csr"
-```
-
-CSR and CSC inputs have their compressed structure validated before conversion
-or duplicate reduction. A fresh SciPy wrapper checks buffer lengths and pointer
-endpoints and trims unused capacity on the wrapper. The reader compares adjacent
-pointers directly and checks active indices against the minor dimension.
-Unsorted indices and repeated coordinates are valid. The caller retains its
-buffers and cached flags. Count and aggregation semantics remain reader-owned.
-
-Owned-AnnData normalization always combines compressed integer duplicates
-losslessly, with floating promotion when the source dtype is insufficient.
-Generic `as_csr_array()` applies the same lossless integer reduction;
-see [imported sparse duplicates](#imported-sparse-duplicates).
-
-## Owned AnnData normalization
-
-Read an in-memory table with `anndata.read_h5ad(path)`. At the call site,
-preserve AnnData decoding errors and add a note identifying the source. The table may contain dense values or
-legacy sparse matrices. After the reader's final mutations, normalize its
-primary expression and any explicitly documented count layers in place.
-
-```python
-from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-
-adata = normalize_owned_anndata(adata, expression_layers=("counts",))
-```
-
-`normalize_owned_anndata()` returns the identical object. It rejects views and
-backed tables before accessing `X`, validates every requested layer name before
-mutation, and then normalizes `X` and selected layers sequentially. Sequential
-conversion bounds peak memory but is deliberately not transactional: if a later
-layer is invalid, earlier values can already be normalized and the caller must
-discard the failed owned table.
-
-Unspecified layers, `raw.X`, annotations, aligned mappings, identifiers, and
-ordering are unchanged. `raw.X` has no writable public boundary; a future
-reader that intentionally exposes secondary expression should construct a
-normalized named layer where practical rather than forcing an expensive rebuild
-of `raw` here. `X=None` remains valid for metadata-only tables.
-
-## Owned annotation frames
-
-For imported H5ADs, call `table.h5ad.sanitize_h5ad_names()` after dropping
-unwanted source columns. It records palette ownership before repairing names.
-Append generated columns and top-level metadata, then call
-`palettes.validate(table)` on the returned snapshot to check both axes.
-Each categorical column must retain its original palette association.
-
-Reader schemas own column semantics, nullability, ordering, and validation.
-After final annotation mutations and semantic validation, call
-`prepare_anndata_dataframe()` once on each final owned AnnData-bound frame,
-before constructing or linking the table:
-
-```python
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
-
-obs = prepare_anndata_dataframe(obs)
-```
-
-This temporary compatibility boundary replaces general Arrow extension storage
-unsupported by AnnData writers or SpatialData integer linkage:
-
-| Arrow input | Final storage |
+| Operation | Ownership and mutation |
 | --- | --- |
-| Signed/unsigned integers without nulls | Same-width, same-signedness NumPy integers |
-| Signed/unsigned integers with nulls | Matching pandas nullable integer extension |
-| Boolean without/with nulls | NumPy bool / pandas nullable boolean |
-| Float32/64 without nulls | Matching NumPy floating dtype, preserving valid NaNs |
-| Float32/64 with nulls | Rejected unless the reader schema authorizes null-to-NaN conversion |
-| String / large string | pandas `StringDtype(storage="pyarrow")`, backed by `ArrowStringArray` |
-| Decimal, nested, binary, temporal, other Arrow storage | Contextual `ReaderFormatError` |
+| [CSR conversion](sparse.py) | Borrows input. The output can share storage. |
+| [Count storage](counts.py) | Reuses suitable owned arrays and can share index buffers after conversion. |
+| [H5AD name repair](h5ad.py) | Records palette ownership and renames retained annotations in place. |
+| [Expression normalization](owned.py) | Replaces selected slots in an owned AnnData sequentially. |
+| [Annotation preparation](annotations.py) | Replaces Arrow storage in an owned frame sequentially. |
+| [Linkage](linkage.py) | Checks membership before passing the owned table to SpatialData. |
 
-The function mutates and returns the identical eager frame. Compatible columns,
-including existing pandas string extensions and categoricals, retain their
-arrays. Column labels/order, lexical identifiers, integer extrema including
-uint64, categorical order, index names/order, and MultiIndex codes are
-preserved. Arrow indexes and MultiIndex levels follow the column conversion
-rules. AnnData itself restricts supported observation/feature index types;
-this helper does not stringify numeric indexes or permit MultiIndex in AnnData.
-It accepts only an explicitly owned frame, never copies complete AnnData,
-touches expression, reads files, changes global settings, or traverses nested
-annotations. Readers explicitly select obs, var, and any schema-declared
-DataFrame in uns. Preserve imported non-Arrow annotations in their existing
-representations. Conversion is sequential: discard the owned destination after
-failure rather than attempting rollback.
+## Canonical CSR storage
 
-Arrow distinguishes a null from a valid NaN. By default any floating null is
-rejected, including an all-null column. A reader may pass
-`allow_float_nulls=True` only when its semantic schema equates both states with
-missing floating values. That explicit choice converts nulls to NaN while
-retaining existing valid NaNs, width, and finite values. Readers requiring the
-distinction must keep the default rejection until a supported lossless
-representation is established.
+`as_csr_array()` produces a finite two-dimensional SciPy CSR array with
+sorted indices and no duplicate coordinates. It accepts plain NumPy arrays
+and two-dimensional SciPy sparse arrays or matrices. Restricting the
+inputs prevents implicit computation of lazy or backed values. Sparse
+inputs stay sparse. Floating values are checked in bounded batches.
 
-Supported AnnData (>=0.13.5) and pandas (>=3.0) versions persist nullable pandas
-string extensions under their default settings. The helper does not override
-caller settings. Round-trip tests use public H5AD/Zarr writers and verify
-exact integer widths/values, missingness, strings, indexes, and linkage, with
-two concrete reader-shaped annotation fixtures. AnnData's independent
-automatic string-to-category option remains a writer choice.
+For CSR and CSC, a fresh wrapper validates the compressed structure and
+recomputes canonicality independently of the caller's cached flags.
+Checks cover buffer lengths, pointer endpoints, monotonicity and active
+index bounds. Unused capacity can be trimmed on the wrapper. Other sparse
+formats go through COO and are grouped by row before reduction so a
+conversion cannot silently sum duplicates in a narrow source dtype.
 
-Keep this conversion isolated from `normalize_owned_anndata()`'s expression-only
-contract and `parse_linked_table()`'s linkage validation. Remove it and reader
-calls when supported upstream versions pass direct Arrow annotation persistence,
-exact integer linkage, and reader composition checks. An upstream support
-announcement alone does not establish those contracts.
-
-## Linked tables
-
-`TableLinkage` carries the correlated parser arguments as immutable, ordered
-state. Build final reader-owned region and instance columns before linkage,
-then call `parse_linked_table()` once:
-
-```python
-from spatialdata_io.readers._utils.table.annotations import constant_categorical
-from spatialdata_io.readers._utils.table.linkage import parse_linked_table
-from spatialdata_io.readers._utils.table.membership import TableLinkage
-
-table.obs["region"] = constant_categorical("cell_shapes", table.n_obs)
-table = parse_linked_table(
-    table,
-    TableLinkage(("cell_shapes",), "region", "cell_id"),
-    expected_instance_ids={"cell_shapes": shapes.index},
-)
-```
-
-For a multi-region table, descriptor order remains explicit and target
-validation can cover only the independently known regions:
-
-```python
-table = parse_linked_table(
-    table,
-    TableLinkage(("sample_a", "sample_b"), "region", "cell_id"),
-    expected_instance_ids={"sample_b": sample_b_shapes.index},
-)
-```
-
-Every declared region must occur in the table, and `(region, instance)` pairs
-must be unique. The same instance value may occur in different regions. Region
-values are strings. Instance values are homogeneous strings or the fixed-width
-integer dtypes accepted by the public SpatialData parser. Readers choose these
-values and their semantic dtypes; the shared boundary never invents or rewrites
-stored identifiers.
-
-`expected_instance_ids` is optional and may cover a subset of regions. Supply
-only independently known, already-materialized indexes such as a final shape or
-point index or a small source mapping. Do not compute a labels raster merely to
-enumerate identifiers. For every supplied region, target and table identifiers
-must form exactly equal sets; order is irrelevant.
-
-String and integer identifiers occupy distinct semantic families. Numeric
-strings are not integers, booleans are not integers, and leading zeros remain
-significant. Integer target indexes, including categorical indexes, may use a
-different width or signedness when every value is losslessly representable by
-the table's integer dtype. Temporary comparison arrays use that validated
-dtype, avoiding pandas' lossy mixed signed/unsigned promotion. Borrowed target
-indexes are never mutated.
-
-Readers finish expression normalization before linkage. Missing or malformed linkage,
-duplicate pairs, and target mismatches therefore leave the table unchanged.
-Normalization and public parsing are deliberately non-transactional: a failure
-at either boundary can leave the owned table partially mutated and the reader
-must discard it.
-
-The public parser is called once, without `overwrite_metadata`. The adapter
-does not import private SpatialData validators or write model metadata itself.
-Compatibility with the parser's object identity, categorical region storage,
-expression preservation, and linkage metadata is covered through real public
-SpatialData composition tests rather than repeated after every reader call.
-
-## Errors
-
-This representation boundary deliberately raises precise `TypeError` and
-`ValueError` failures for unsupported storage, dtypes, shapes, coordinates, and
-owned-`AnnData` state. Those failures describe direct low-level function inputs
-and are not replaced by a generic reader exception.
-
-Malformed external linkage values and target membership violations raise
-`ReaderFormatError`. Name the failing field, region or identifiers.
-Invalid reader-authored descriptors and mapping keys outside the descriptor
-raise `ValueError`. Preserve precise errors from imported linkage metadata,
-expression normalization and public parsers. The reader assembling the
-table identifies the affected sources in a note. Keep the source path and
-reader version out of value checks and linkage calls.
-
-## Sparse-array semantics
-
-SciPy sparse arrays deliberately follow NumPy array semantics rather than the
-legacy matrix semantics. Reader migrations must account for these differences
-after construction:
-
-- `*` is elementwise multiplication; use `@` for matrix multiplication;
-- indexing one row, iteration, and many axis reductions can produce 1-D
-  results, so use explicit two-axis indexing when a 2-D result is required;
-- `.A`, `.H`, `getnnz()`, `getrow()`, and other matrix-only conveniences are
-  unavailable; use the sparse-array alternatives documented by SciPy;
-- `nnz` counts stored values, including explicit zeros, while
-  `count_nonzero()` counts actual nonzero values;
-- sparse-array constructors derive index dtypes from the supplied index-array
-  dtypes rather than downcasting based on their values.
-
-See SciPy's
-[migration guide](https://docs.scipy.org/doc/scipy/reference/sparse.migration_to_sparray.html)
-for the complete matrix-to-array behavior changes. This package owns construction;
-each reader remains responsible for auditing its sparse indexing,
-iteration, reductions, `*`, `@`, and power operations before adopting arrays.
-
-## Eager execution and ownership
-
-SciPy sparse arrays are eager in-memory objects. Dask arrays, backed datasets,
-masked arrays, GPU arrays, pandas objects, and generic `ArrayLike` values are
-rejected before coercion. AnnData views are also rejected because assigning
-their expression would implicitly materialize a full owned copy. Readers must
-keep large projected CSV, Parquet, transcript, or event-table ingestion lazy at
-its storage boundary, then pass only the intended materialized expression
-representation here. Finite-value validation scans floating data in bounded
-chunks, so it remains linear in stored values without allocating an additional
-array proportional to the table size.
-
-A canonical CSR array is returned unchanged. A canonical CSR matrix can be
-wrapped without copying its buffers. Callers must explicitly copy the result
-when independent mutable ownership is required. Noncanonical CSR inputs are
-copied before sorting or duplicate summation, so this utility never changes an
-input's data, indices, or structural flags.
-
-The utility never calls `compute()`, `load()`, `to_memory()`, `toarray()`,
-`todense()`, or an equivalent operation, and it never copies a complete
-`AnnData`. It preserves SciPy-supported boolean and fixed-width integer dtypes
-and `float32`, `float64`, or the platform `longdouble` dtype. SciPy does not
-support `float16` sparse storage, so `float16` is rejected rather than silently
-promoted. Each reader must select a value dtype capable of representing valid
-aggregates.
-
-Linkage checks the instance index directly for a single region. For multiple
-regions it groups the observed identifiers by region. Each supplied target
-index is checked against its region using a lossless comparison dtype.
-Linkage does not revisit expression values or buffers.
-
-## Extending the package
-
-Add a shared capability only when at least two concrete readers demonstrate the
-same representation, safety, ownership, or linkage invariant. An extension
-must:
-
-1. keep vendor names, coordinate meaning, schema interpretation, identifier
-   construction, and geometry policy outside this package;
-2. expose one narrow, precisely typed API from the module that owns it;
-3. document mutation, copying, resource, eager/lazy, and failure behavior;
-4. include deterministic unit tests for successful, empty, malformed,
-   non-mutation, and no-densification paths;
-5. add integration tests only when composing with `AnnData`, SpatialData models,
-   or a source-family storage boundary;
-6. pass strict Ruff, strict Pyrefly, and at least 90% targeted branch coverage.
-
-Avoid generic reader callbacks, universal table loaders, untyped `ArrayLike`
-inputs, `np.asarray()` before sparse-type detection, silent Dask computation,
-COO outputs passed to `AnnData`, sparse-matrix outputs, and validation that
-densifies expression data.
-
-## Count accumulation and completed families
-
-`count_accumulation_dtype(maximum_sum)` selects arithmetic from a nonnegative
-Python-integer bound on every partial sum: float32 up to and including 2²⁴,
-otherwise float64 up to and including 2⁵³. Larger bounds return `None`, meaning
-exact floating accumulation is unproven. Readers validate source contributions,
-derive bounds without fixed-width overflow, and select their own aggregation and
-fallback behavior. Stereo-seq derives its bound from native gene spans and can
-fall back to exact integer reduction; Visium HD derives its bound from nucleus
-membership and raises a contextual precision error when the bound is inconclusive.
-Callers supply a nonnegative Python-integer bound. The scalar helper performs
-no array scans, I/O, aggregation or mutation.
-
-`finalize_count_arrays((X, exon))` accepts nonempty families of
-owned canonical CSR arrays after all count arithmetic. It validates finite,
-nonnegative integral values in bounded stored-buffer batches and chooses one
-common float32 dtype when the family maximum is at most 2²⁴, otherwise float64
-through 2⁵³. Larger integer or mixed-storage families raise `ReaderFormatError`,
-even if a particular value above the limit has an exact floating encoding.
-A family already stored in one float32 or float64 dtype is never widened;
-small counts can still be narrowed to float32. Existing floating values have
-already been decoded and widening cannot recover earlier rounding.
-
-Explicit zeros, order, shapes and sparse index widths are preserved. Suitable arrays
-are reused; converted arrays own new values and may share the owned structural
-buffers. No input is mutated. This helper neither parses source text, sums
-duplicates nor recovers upstream loss.
+A compatible canonical CSR array can pass through unchanged. A CSR matrix
+or row-ordered COO input can also share buffers with the result. Sorting
+and duplicate summation use independent storage. Callers that need to
+mutate the output independently must copy it.
 
 ## Imported sparse duplicates
 
-`normalize_owned_anndata()` and `as_csr_array()` use lossless
-integer duplicate normalization for CSR/CSC expression. An optional reader-owned
-`duplicate_sums=[]` collector records summaries without choosing arithmetic or
-accepted representations. Owned expression supports dense NumPy and CSR/CSC
-storage; other sparse formats use the separate generic conversion boundary.
-Repeated matrix coordinates are summed, including explicit-zero completed
-sums. Integer storage stays unchanged when completed sums fit; otherwise it
-promotes to float32 when every completed value is exactly representable, or
-float64 if needed. Unaffected coordinates must also fit the selected dtype.
-Unlike completed count-family selection, duplicate normalization tests actual
-floating representability instead of applying consecutive-integer thresholds.
-Floating and boolean expression retain their existing numerical semantics;
-normalization does not impose nonnegative count semantics.
+[_duplicates.py](_duplicates.py) copies CSR or CSC input into owned CSR
+storage and sorts each row. Rows with unique coordinates need no addition.
+For repeated integer coordinates, the reducer scans row lengths in bounded
+batches. The longest row and the smallest and largest values bound every
+partial sum. If the source dtype cannot cover that range, the reducer
+uses int64 or uint64.
 
-Storage is validated before canonicality is recomputed on a fresh compressed
-wrapper. Bounds use the largest contribution and longest compressed span,
-with bounded pointer scans. Potential source-dtype overflow triggers int64 or
-uint64 arithmetic before any floating conversion. If the coarse bound exceeds
-64 bits, only repeated coordinates need a tighter bound. Each group's positive
-and negative contributions must separately fit the accumulator. Unsorted unique indices are
-merely sorted and need no addition bound. Combined entries append typed
-`SparseDuplicateSummary` values identifying the slot, number combined and
-source/result dtypes.
+When the bound exceeds 64 bits, the reducer checks the positive and
+negative subtotals separately for each repeated coordinate. This allows
+extreme values at unrelated coordinates. It also catches unsafe
+cancellation. For example, `[INT64_MAX, 1, -1]` sums to `INT64_MAX`,
+but adding the first two values would overflow.
 
-The reader owns reporting: emit one `UserWarning` from accumulated summaries
-only after successful result assembly, with affected artifacts/tables/slots.
-Expected format aggregation is not an imported-data warning. Omitting the
-collector does not change normalization. Unnamed layers and raw remain
-outside the reader's explicitly declared normalization slots.
+Only the value buffer is cast before summation. Casting the whole sparse
+array could let SciPy combine duplicates before the checked reduction.
+
+Completed sums retain the original integer dtype when possible. Otherwise
+every result, including unaffected entries, must be exactly representable
+in float32 or, failing that, float64. Inexact promotion raises. Explicit
+zeros remain stored. Floating and boolean inputs keep their own arithmetic.
+
+`normalize_owned_anndata()` can collect `SparseDuplicateSummary` values
+for each affected slot, with the number of combined entries and both
+dtypes. Collecting summaries leaves the arithmetic unchanged. Readers
+[report imported duplicates](../../../../../docs/development/implementation/tables.md#import-an-h5ad)
+after successful assembly.
+
+## Count accumulation and completed families
+
+[Count arithmetic](counts.py) uses a stronger guarantee for nonnegative
+integer counts. An accumulator must represent every integer through the
+bound on partial sums. For example, 2²⁴ + 2 is representable in float32,
+but 2²⁴ + 1 is not. A bound of 2²⁴ + 2 therefore requires float64.
+`count_accumulation_dtype()` accepts a Python integer bound and returns
+`None` above 2⁵³ so the reader can choose a fallback or fail.
+
+`finalize_count_arrays()` checks the active values of related canonical
+CSR arrays for finite, nonnegative integers. The family maximum selects
+one storage dtype, float32 through 2²⁴ or float64 through 2⁵³. Larger
+integer or mixed-storage families fail. A family already stored in one
+floating dtype can narrow to float32 for small counts. Widening cannot
+recover earlier rounding, so such a family never widens.
+
+Conversion preserves explicit zeros, order, shapes and sparse index widths.
+Converted arrays own new values and can share the original structural
+buffers. For dense uint64 Arrow input, `count_batch_to_csr()` limits the
+temporary dense tensor to one projected batch. The reader controls the
+[batch size](../../../../../docs/development/implementation/tables.md#bound-wide-expression-batches).
+
+## Owned AnnData expression
+
+[owned.py](owned.py) rejects views and backed tables before accessing
+expression. It checks all requested layer names before changing any slot,
+then normalizes `X` when present and each selected layer in turn. Owned
+expression accepts dense NumPy or compressed CSR/CSC storage. Other layers,
+`raw`, annotations and aligned mappings stay unchanged. Sequential
+conversion limits peak memory. A failure in a later slot requires
+discarding the partially converted table.
+
+## H5AD names, palettes and storage keys
+
+[`sanitize_h5ad_names()`](h5ad.py) captures palette ownership before
+repairing `obs` and `var` column names and top-level `uns` keys. Each
+namespace has its own reserved names. [Name repair](../names.py) sets
+aside usable spellings before assigning suffixes, so an earlier repair
+cannot displace a later valid name. For example, `cell type` followed by
+`cell_type` becomes `cell_type_1` followed by `cell_type`.
+
+The returned snapshot identifies a categorical column and its palette
+by axis, column position and position of the `uns` key. Renaming both
+`cell type` and `cell type_colors` together preserves their association.
+After the reader appends derived fields, `palettes.validate(table)`
+detects lost, redirected or newly claimed palettes. For example, adding
+a categorical `region` column cannot claim an existing `region_colors`.
+
+Index conflicts can arise during repair or later when a reader changes
+identifiers, adds columns or converts dtypes. With `protect_index=True`,
+repair rejects a new match such as `gene id` becoming `gene_id` beside
+an index named `gene_id`. Existing matches pass this check. On a prepared
+frame, `validate_storage_key()` accepts a shared name only if the column
+equals the index in values, order and dtype. The
+[reader's index policy](../../../../../docs/development/implementation/tables.md#import-an-h5ad)
+determines which checks apply.
+
+## Owned annotation frames
+
+The `reject_nul()` check in [annotations.py](annotations.py) catches NUL
+before text conversion can truncate a value. For slices, only the visible
+UTF-8 byte range counts. Null entries can cover arbitrary bytes, so checks
+on nullable arrays skip those entries.
+
+`prepare_anndata_dataframe()` adapts general Arrow extension storage for
+AnnData writers and SpatialData linkage. Columns, indexes and MultiIndex
+levels follow the same rules.
+
+| Arrow input | Final storage |
+| --- | --- |
+| Signed or unsigned integers without nulls | NumPy integers of the same width and signedness |
+| Integers with nulls | Corresponding pandas nullable integer extension |
+| Boolean without or with nulls | NumPy bool or pandas nullable boolean |
+| Float32 or float64 without nulls | NumPy floats of the same width, preserving valid NaNs |
+| Float32 or float64 with nulls | Rejected by default, including all-null columns |
+| String or large string | pandas `StringDtype(storage="pyarrow")` |
+| Decimal, nested, binary, temporal or other unsupported Arrow storage | `ReaderFormatError` |
+
+Arrow distinguishes a null from a valid NaN. Only a schema that treats
+both as missing can opt into `allow_float_nulls=True`. This replaces
+nulls with NaN and preserves the width and existing NaNs.
+
+The same frame retains column labels, order, index names, MultiIndex
+codes and compatible arrays such as categoricals. AnnData separately
+limits which indexes can be stored. Conversion can partially update a
+frame before failure. The [persistence tests](../../../../../tests/integration/readers/_utils/table/)
+check values, missingness and linkage across H5AD and Zarr.
+
+## Linked tables
+
+[membership.py](membership.py) checks that every declared region occurs
+and that each `(region, instance)` pair is unique. The same instance can
+occur in several regions. Independently materialized target indexes can
+cover any subset of regions. For each supplied target the two sets of
+identifiers must match exactly, regardless of order. Lazy label pixels
+stay unread.
+
+String and integer identifiers are distinct. Leading zeros matter and
+booleans are invalid IDs. Integer target indexes, including categorical
+indexes, can differ in width or signedness if all values fit the table
+dtype. Temporary comparison arrays use that dtype to avoid lossy promotion
+of mixed signed and unsigned integers. Borrowed indexes stay unchanged.
+
+[linkage.py](linkage.py) rejects existing linkage metadata and unexpected
+target names before calling `TableModel.parse()` once. Membership failures
+leave the table unchanged. A failure inside the public parser can leave
+the table partially mutated.

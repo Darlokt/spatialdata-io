@@ -175,6 +175,8 @@ Use `spatialdata_io.readers._utils.image` for decoding and chunk graphs.
 The reader selects the data and supplies axes, channels, transforms and
 model options. Keep only validated paths and immutable selections in
 deferred work. Each task opens and closes its resources even on failure.
+The [raster implementation notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/image/README.md)
+explain how storage layout determines the work done for a crop.
 
 If the format accepts all six suffixes, call
 `raster.image_format(path, parameter="fullres_image_file")` before
@@ -282,6 +284,8 @@ and reject missing, empty or malformed inputs before applying a topology
 policy. For GeoJSON, `geometry.geojson.geojson_polygons()` preserves
 holes and disconnected parts. Rings must be closed and have at least four
 finite XY positions.
+The [geometry implementation notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/geometry/README.md)
+explain how construction preserves topology for this check.
 
 Use `geometry.policy.invalid_geometry_mask()` on the present, nonempty
 geometries. Never repair a polygon silently.

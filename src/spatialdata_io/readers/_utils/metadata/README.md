@@ -1,57 +1,38 @@
 # Structured metadata
 
-This private package owns one strict JSON-object boundary for small metadata
-used by reader layouts, and one strict text decoder for HDF5 attribute values:
+[Shared utilities](../README.md) · [Reader guide to metadata and provenance](../../../../../docs/development/implementation/contracts.md#read-metadata-and-attach-provenance)
 
-```python
-from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
-from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
-```
+## JSON objects
 
-`read_json_object()` consumes an `ArtifactFile` already normalized by the
-shared path package. It does not resolve, stat, or revalidate the path.
-Pass `max_bytes` to enforce a reader's file size limit before decoding. The
-read includes at most one extra byte to detect overflow.
-`parse_json_object()` applies the same contract to embedded text or UTF-8
-bytes. The reader owns the container and bounds the member read. The
-reader identifies the file or member if parsing fails.
+[json.py](json.py) uses the same parser for embedded text, UTF-8 bytes
+and files. A file read with `max_bytes` requests at most one extra byte to
+detect overflow before decoding. Without a limit the entire file is read.
+The file closes on success and failure. For embedded metadata, the
+container owner bounds the read and closes the store.
 
-## JSON contract
+The parser accepts a top-level object and returns newly owned plain
+dictionaries. It rejects a byte-order mark and decodes bytes as strict
+UTF-8. Duplicate decoded names fail at every nesting level, including
+names that differ only in their escape spelling.
 
-Files and embedded bytes must contain strict UTF-8 without a byte-order mark.
-The parser requires a top-level object and returns newly owned plain
-dictionaries. It rejects duplicate decoded keys at every level, `NaN`,
+Numbers must fit the finite float range. The parser rejects `NaN`,
 `Infinity`, `-Infinity`, overflowing floats such as `1e400` and integers
-outside the finite float range.
-
-Parsing is eager. Without a limit, `read_json_object()` consumes the whole
-file. It closes the stream on success and failure, preserves I/O exceptions
-and raises `ReaderFormatError` for malformed content. The reader that
-selected the file adds the source note around parsing and field validation.
+outside that range. Integers retain their original Python integer values.
+A later conversion to float64 can still lose precision.
 
 ## HDF5 text attributes
 
-`decode_hdf5_text(value, /, *, attribute)` turns one attribute
-value, as h5py returns it, into nonempty UTF-8 text:
+[hdf5.py](hdf5.py) accepts a scalar attribute already read by the store
+owner. A zero-dimensional array is unwrapped first.
 
-- `bytes` and `numpy.bytes_` (fixed-length strings) are decoded strictly;
-- `str` and `numpy.str_` must encode as strict UTF-8. This rejects lone
-  surrogates such as `"\udcff"` that h5py produces for invalid bytes
-  such as `b"\xff"`.
-- a 0-d array is unwrapped to its element;
-- any other value, invalid UTF-8 and empty text raise `ReaderFormatError` with
-  the attribute name. The store owner identifies the file. NUL characters
-  are allowed.
+| Attribute representation | UTF-8 check |
+| --- | --- |
+| `bytes` or `numpy.bytes_` | Decode strictly. |
+| `str` or `numpy.str_` | Require text that can be encoded as strict UTF-8. |
 
-The caller reads the attribute while it owns the open store; the decoder
-never opens files. Multi-element arrays (for example 10x `library_ids`) and
-the meaning of the text stay with the reader.
-
-## Ownership boundaries
-
-Readers retain artifact discovery, required keys, nested
-schema validation, numeric ranges, units, and format-version interpretation.
-The package does not open HDF5 or Zarr stores (it only decodes attribute values a reader already read), build GeoJSON geometry, read YAML,
-remote streams or arbitrary JSON arrays. It contains no
-vendor conditions, model construction, raster or tabular work, schema callback,
-cache, or universal size limit.
+For example, h5py's `surrogateescape` handling can expose the stored byte
+`0xff` as the lone surrogate `\udcff`. Both representations fail the
+UTF-8 check. Invalid UTF-8, empty text and nonscalar arrays raise
+`ReaderFormatError` naming the attribute. NUL characters are allowed in
+these attributes. [10x field decoding](../counts/README.md) applies its
+own restrictions to expression annotations.

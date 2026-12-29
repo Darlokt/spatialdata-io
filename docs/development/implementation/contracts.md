@@ -9,6 +9,8 @@ relationships that have the same meaning across formats.
 
 Import operations from their defining modules under
 `spatialdata_io.readers._utils` in stable and experimental readers alike.
+The [utility index](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/README.md)
+links each package and standalone module to its source or implementation notes.
 
 | Task | Module and entry point | Decision left to the reader |
 | --- | --- | --- |
@@ -20,6 +22,7 @@ Import operations from their defining modules under
 | [Read text or points](tables.md#tabular-sources-and-execution) | `csv.header`, `csv.streams`, `csv.blocks`, `csv.records`, `points` | Arrow types, projection, nulls and feature vocabulary |
 | [Decode counts](tables.md#expression-annotation-storage-and-linkage) | `counts.h5`, `counts.mtx`, `table.counts`, `table.sparse` | Identities, feature selection, aggregation and scaling |
 | [Finish a table](tables.md#choose-the-table-target) | `table.h5ad`, `table.owned`, `table.annotations`, `table.membership`, `table.linkage` | Row order, target, region and instance IDs |
+| [Place pixel centroids](tables.md#write-an-anndata-position-declaration) | `centroids.scale_regionprops_centroids()` | Source index convention, XY spacing and frame |
 | [Handle names](#element-and-annotation-names) | `names` | Reserved keys and which imported names may change |
 | [Report a problem](#errors-and-warnings) | `errors` | Whether the promised result is still valid |
 
@@ -46,6 +49,8 @@ may directly name external paths. Both policies reject lexical escapes
 from a required root. The default `"strict"` also confines resolved targets.
 Use `"relaxed"` for [staged symlinks to external data](../../user-guide/spatialdata/paths.md).
 Dangling links and wrong kinds fail under either policy.
+The [path validation notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/paths/README.md)
+show which operations preserve a staged filename.
 
 ### Preserve identity through discovery
 
@@ -170,6 +175,9 @@ and `Warns` and [test the diagnostic and result](../testing.md#test-errors-and-w
 
 Both JSON operations require a top-level object with unique keys at every
 level and finite numbers. Validate vendor keys, units and versions once.
+See the [metadata decoding notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/metadata/README.md)
+for byte limits and HDF5 text representations.
+
 Use a context manager for each open resource.
 Materialize small declarations while the store is open. Lazy tasks keep
 paths and immutable selections, then open and close their own handles on
@@ -235,6 +243,7 @@ Keep vendor conventions local. If two entry points share a file format,
 give that format one owner, as in `readers._akoya` for QPI and
 `readers._explorer` for registration. Extend `_utils` only when two
 concrete consumers need the same inputs, errors and ownership rules.
-Test the shared contract independently before adopting it. See the
-module docstrings, package READMEs and corresponding suites under
-`tests/unit/readers/_utils/` and `tests/integration/readers/_utils/`.
+Test the shared contract independently before adopting it. The
+[utility index](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/README.md#change-a-utility)
+links to the shared test suites. [Verify each affected reader](../testing.md#verify-a-reader-change)
+after adoption.

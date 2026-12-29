@@ -201,6 +201,7 @@ For a workflow specific to one reader, use that reader's toctree, as in
 | Getting started | `docs/getting-started/` and the Getting started toctree in `docs/index.md` |
 | User task | `docs/user-guide/` for automation and troubleshooting, or `docs/user-guide/spatialdata/` for shared conversion guidance |
 | Contributor workflow | `docs/development/` and the relevant link in `docs/development/implementation/index.md` or `docs/index.md` |
+| Shared reader utility | Explain reader usage in the [implementation guides](implementation/index.md), cross-module details in the [utility READMEs](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/README.md) and individual calls in their docstrings. |
 | Project history or citations | `CHANGELOG.md` at the repository root or `docs/project/references.bib` |
 
 Write [MyST Markdown](https://myst-parser.readthedocs.io/) pages and

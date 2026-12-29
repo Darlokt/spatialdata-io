@@ -1,60 +1,37 @@
-# Geometry construction and invalid-geometry policy
+# Polygon construction and topology
 
-This private package owns one cross-reader output policy: what happens to
-source polygons that are not valid geometries. It also owns the construction
-of decoded GeoJSON Polygon and MultiPolygon geometry objects.
+[Shared utilities](../README.md) · [Reader guide to polygonal outputs](../../../../../docs/development/implementation/rasters.md#polygonal-outputs)
 
-```python
-from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
-from spatialdata_io.readers._utils.geometry.policy import (
-    InvalidGeometryPolicy,
-    invalid_geometry_mask,
-    raise_invalid_geometries,
-    validate_invalid_geometry_policy,
-)
-```
+An open ring is malformed input. A closed ring that crosses itself can
+be constructed and then classified as invalid. This distinction lets a
+reader preserve the source topology under `invalid_geometries="keep"`
+without silently closing a ring.
 
-## Contract
+## Constructing mixed GeoJSON geometries
 
-- Every reader returning polygonal shapes exposes
-  `invalid_geometries: Literal["keep", "drop", "raise"] = "keep"`.
-  `validate_invalid_geometry_policy()` checks the public value once and raises
-  `TypeError` or `ValueError`.
-- A geometry is invalid when it is not `shapely.is_valid`, for example a
-  self-intersecting ring or a bow-tie. `invalid_geometry_mask()` computes this
-  for a one-dimensional geometry array. Missing and empty geometries are
-  malformed input, not invalid geometry; readers reject them before
-  classification.
-- `raise_invalid_geometries()` raises one `ReaderFormatError` naming the
-  invalid count and at most ten reader-owned identifiers.
+[geojson.py](geojson.py) consumes Polygon and MultiPolygon objects from
+the [strict JSON decoder](../metadata/README.md). Every polygon needs a
+shell. Each ring must contain at least four XY pairs with equal first and
+last vertices. The decoder guarantees finite numbers. The ring check
+also rejects booleans and numeric strings before conversion to float64,
+where integers beyond 2⁵³ can lose precision.
 
-`geojson_polygons()` turns a sequence of decoded GeoJSON geometry objects
-into one Shapely geometry per entry, in source order. Generic GeoJSON and
-seqFISH boundaries share this contract:
+The constructor checks closure before calling Shapely, which could
+otherwise close a ring implicitly. It flattens the vertices once and
+records offsets for rings, polygon parts and geometries. One vectorized
+call builds the MultiPolygons in source order, preserving holes and part
+order. Only rows declared as Polygon are unwrapped. A MultiPolygon with a
+single part therefore retains its type. Structural errors identify the
+geometry's position.
 
-- each entry is a Polygon or MultiPolygon with nonempty coordinates;
-- each ring is a closed list of at least four 2D vertices; open rings are
-  rejected rather than closed by Shapely;
-- coordinates are JSON numbers (not booleans or strings); the strict JSON
-  reader already rejects nonfinite and out-of-range numbers, and integers
-  beyond `2**53` may round to float64;
-- vertices, holes and part order are preserved, and topology is neither
-  classified nor repaired.
+## Classifying topology
 
-Violations raise `ReaderFormatError` with the geometry's position. Validation
-is a Python pass over the decoded coordinates; construction is one vectorized
-ragged-array call. Document forms, feature identity, properties and CRS stay
-reader-owned.
+[policy.py](policy.py) computes the inverse of `shapely.is_valid` on a
+one-dimensional array of present, nonempty geometries. The mask stays in
+source order. For `"raise"`, positional lookup against aligned identifiers
+reports the total invalid count and up to ten examples, even when index
+labels differ from row offsets.
 
-`"keep"` preserves source geometry exactly and is the default, because invalid
-polygons occur in otherwise valid vendor data (for example simplified Xenium
-boundaries). Repair is never implicit.
-
-## Ownership boundaries
-
-Readers own what `"drop"` removes (a single polygon, or an entity together with
-its other shapes and table rows), how input that cannot be constructed as a
-polygon is classified, identifier construction, vendor naming and
-transformations. Structurally malformed input (nonfinite coordinates, broken
-vertex grouping, unknown identifiers) raises in every policy. The package
-performs no I/O and no repair.
+Readers check missing geometries and unknown owners before filtering.
+Only the reader can determine whether dropping a polygon also removes
+other shapes or table rows belonging to its owner.

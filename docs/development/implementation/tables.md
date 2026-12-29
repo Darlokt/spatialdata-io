@@ -101,6 +101,8 @@ in output order. For independent decompressed members, pass headerless
 record bytes to `csv.records.parse_csv_records()` with the same header and
 schema. Both paths use physical lines. Quoted multiline records fail at
 computation. A long record can exceed the block target.
+See the [CSV implementation notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/csv/README.md)
+for record boundaries, parser memory and gzip stream ownership.
 
 1. Validate records and [identify the source](contracts.md#identify-the-source-once) inside each task.
    Supply explicit Dask metadata and NumPy coordinate dtypes. Use source
@@ -122,6 +124,10 @@ computation. A long record can exceed the block target.
    The helper uses this metadata to avoid scanning the index.
 
 ## Expression, annotation storage and linkage
+
+The [table implementation notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/table/README.md)
+describe buffer sharing, duplicate arithmetic and the storage conversion
+for each Arrow dtype.
 
 Keep expression eager and sparse in observation-by-feature order.
 Use SciPy sparse arrays for arithmetic. `table.sparse.as_csr_array()`
@@ -146,24 +152,36 @@ be recovered.
 ### Import an H5AD
 
 1. Read an owned, in-memory table with `anndata.read_h5ad()`. Remove
-   unwanted source columns and reject exact conflicts with generated
-   linkage columns. Pass the reader's reserved names to
+   unwanted source columns and check that generated columns and metadata
+   have free destinations. Exact reserved names keep their spelling.
+2. Pass the reader's reserved names to
    `palettes = sanitize_h5ad_names(table, source=source, reserved_obs=obs_keys, reserved_uns=uns_keys)`
    from `table.h5ad`. Supply `reserved_var` for protected feature annotations.
    The helper [repairs names](contracts.md#element-and-annotation-names) in place
-   and preserves column and top-level `uns` order.
-2. Append generated fields, including linkage columns, then call
+   and preserves column and top-level `uns` order. Choose the index policy
+   below before calling it.
+3. Append generated fields, including linkage columns, then call
    `palettes.validate(table)`. A new column cannot claim an existing palette.
-   Use `protect_index=True` during repair to forbid new matches with a named
-   index. If a reader allows shared keys, call `validate_storage_key(frame, slot=...)`
-   on each prepared frame to require identical values and dtypes.
-3. After the last reader changes, call
+   Check the final index and column names according to the reader's policy.
+4. After the last reader changes, call
    `table.owned.normalize_owned_anndata(table, expression_layers=...)`.
    This changes `X` and the named expression layers in place, preserving
    other layers and `raw`. Discard the table on failure. Collect duplicate
    sums with `duplicate_sums` and warn once after successful assembly.
 
+An index and a column with the same name share a storage key. Choose
+the rule that matches the reader's handling of identifiers.
+
+| Reader policy | Check | Examples |
+| --- | --- | --- |
+| Prevent name repair from creating a match | Set `protect_index=True`. Existing matches pass. Check generated fields separately. | Curio, Steinbock |
+| Require distinct names | Reject every index and column name match after adding generated fields. | DBiT |
+| Allow identical annotations to share a key | After `prepare_anndata_dataframe()`, call `table.h5ad.validate_storage_key(frame, slot=...)` on each frame. Values, order and dtype must agree. | ISS, Stereo-seq |
+
 ## 10x matrix orientation
+
+See the [10x decoder notes](https://github.com/scverse/spatialdata-io/blob/main/src/spatialdata_io/readers/_utils/counts/README.md)
+for feature annotations, projected fields and precision limits.
 
 A standalone 10x HDF5 matrix stores features by barcodes in CSC. The shared counts
 reader returns barcodes by features in CSR. Native Atera AnnData ZIPs already have
