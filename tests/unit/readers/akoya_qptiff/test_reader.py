@@ -23,9 +23,9 @@ class TestAkoyaQptiff:
         [
             ("DAPI", TypeError, "sequence"),
             ((1,), TypeError, "sequence"),
-            ((), ValueError, "unique, nonempty"),
-            ((" ",), ValueError, "unique, nonempty"),
-            (("CD3", "CD3"), ValueError, "unique, nonempty"),
+            ((), ValueError, "empty"),
+            ((" ",), ValueError, "nonblank"),
+            (("CD3", "CD3"), ValueError, "distinct"),
         ],
     )
     def test_invalid_channel_names(self, tmp_path: Path, value: object, error: type[Exception], message: str) -> None:

@@ -28,7 +28,7 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._akoya._images import read_scan
 from spatialdata_io.readers._akoya._labels import read_mask, validate_masks
-from spatialdata_io.readers._akoya._layout import selected_names, validate_path
+from spatialdata_io.readers._akoya._layout import select_portable_names, validate_path
 from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source, scan_record
 from spatialdata_io.readers._akoya._transforms import scan_placements
 from spatialdata_io.readers._utils.elements import select_elements
@@ -66,7 +66,7 @@ def _selection(
     Each registration must refer to a supplied mask.
     """
     selected = select_elements(elements, get_args(Element)) or frozenset[Element]({"fullres_image"})
-    chosen = selected_names(regions, "regions")
+    chosen = select_portable_names(regions, "regions")
     if selected != "all" and ("instance_labels" in selected) != (files is not None):
         message = "instance_labels and label_files must be supplied together."
         raise ValueError(message)
@@ -284,7 +284,7 @@ def akoya_qptiff(  # noqa: PLR0913 - Explicit scientific selections and raster o
     """
     validate_path(path, "input")
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
-    names = selected_names(channel_names, "channel_names")
+    names = select_portable_names(channel_names, "channel_names")
     raster = make_raster_options(scale_factors, chunks)
 
     layout = discover_layout(

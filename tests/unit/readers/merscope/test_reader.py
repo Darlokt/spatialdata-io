@@ -48,6 +48,7 @@ def test_wrong_types(tmp_path: Path, field: str, value: object) -> None:
         ("mosaic_z_layers", [-1]),
         ("stains", []),
         ("stains", [""]),
+        ("stains", ["  "]),
         ("stains", ["DNA", "DNA"]),
         ("invalid_geometries", "repair"),
         ("chunks", (1, 0, 16)),

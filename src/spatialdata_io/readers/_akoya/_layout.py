@@ -20,16 +20,16 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._utils.elements import select_names
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -38,20 +38,11 @@ PANEL_SUFFIXES = (".channels.csv", "_channels.csv", "-channels.csv")
 _EXTENSION = re.compile(r"(?:\.er)?\.qptiff\Z|(?:\.ome)?\.(?:tiff?|btf)\Z", re.IGNORECASE)
 
 
-def selected_names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
-    """Keep portable identifiers in caller order and reject empty or repeated entries."""
-    if values is None:
-        return None
-    if (
-        isinstance(values, str | bytes)
-        or not isinstance(values, Sequence)
-        or any(not isinstance(value, str) for value in values)
-    ):
-        message = f"{option} must be a sequence of strings."
-        raise TypeError(message)
-    names = tuple(values)
-    if not names or len(set(names)) != len(names) or any(portable_text(name) is None for name in names):
-        message = f"{option} must contain unique, nonempty portable names."
+def select_portable_names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
+    """Exclude paths, URLs and nonprintable text from Akoya identifiers."""
+    names = select_names(values, option)
+    if names is not None and any(portable_text(name) is None for name in names):
+        message = f"{option} requires portable names without paths, URLs or nonprintable text."
         raise ValueError(message)
     return names
 

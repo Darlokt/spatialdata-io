@@ -13,7 +13,6 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, get_args
@@ -21,7 +20,7 @@ from typing import TYPE_CHECKING, Literal, cast, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.elements import select_elements, select_indices, select_names
 from spatialdata_io.readers._utils.errors import SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -49,6 +48,8 @@ from spatialdata_io.readers.mcmicro._schemas import MARKER_NAME, MARKERS_CONTEXT
 from spatialdata_io.readers.mcmicro._tables import Quantification, build_table, read_measurements
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import numpy as np
     from xarray import DataArray, DataTree
 
@@ -67,30 +68,6 @@ def _identifier(name: str, value: object) -> None:
         raise ValueError(msg)
 
 
-def _sequence[T: (str, int)](name: str, values: Sequence[T] | None) -> tuple[T, ...]:
-    """Check distinct selectors, requiring positive integer IDs for cores."""
-    if values is None:
-        return ()
-    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
-        msg = f"{name} must be a sequence."
-        raise TypeError(msg)
-    items = tuple(values)
-    for value in items:
-        if name == "core_ids":
-            if isinstance(value, bool) or not isinstance(value, int):
-                msg = "core_ids must contain integers."
-                raise TypeError(msg)
-            if value <= 0:
-                msg = "core_ids must be positive."
-                raise ValueError(msg)
-        else:
-            _identifier(name, value)
-    if not items or len(set(items)) != len(items):
-        msg = f"{name} requires a nonempty sequence without duplicates."
-        raise ValueError(msg)
-    return items
-
-
 def _selection(
     elements: Sequence[Element] | Literal["all"] | None,
     dataset_id: str | None,
@@ -104,9 +81,11 @@ def _selection(
 
     if dataset_id is not None:
         _identifier("dataset_id", dataset_id)
-    request = Selection(
-        required, dataset_id, _sequence("core_ids", core_ids), _sequence("segmentation_methods", methods)
-    )
+    cores = select_indices(core_ids, "core_ids") or ()
+    if any(core <= 0 for core in cores):
+        msg = "core_ids must be positive."
+        raise ValueError(msg)
+    request = Selection(required, dataset_id, cores, select_names(methods, "segmentation_methods") or ())
     if request.cores and request.products.isdisjoint(CORE_PRODUCTS):
         msg = "core_ids requires a core product."
         raise ValueError(msg)

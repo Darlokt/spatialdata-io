@@ -36,7 +36,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._akoya._labels import read_mask, validate_masks
-from spatialdata_io.readers._akoya._layout import selected_names, validate_path
+from spatialdata_io.readers._akoya._layout import select_portable_names, validate_path
 from spatialdata_io.readers._akoya._provenance import acquisition_record, mask_record, reference_source
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import SourceIdentity
@@ -222,7 +222,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     >>> sdata.attrs["spatialdata_io"]["elements"]["reg001_table"]["region_id"]
     'reg001'
     """
-    names = selected_names(regions, "regions")
+    names = select_portable_names(regions, "regions")
     selection = select_elements(elements, get_args(Element))
     # Default discovery already resolves images and cells independently per region.
     products = None if selection == "all" else selection

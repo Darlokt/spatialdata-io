@@ -14,14 +14,13 @@ https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_h
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.elements import select_elements, select_indices, select_names
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import DEFAULT_RASTER, make_raster_options
@@ -33,6 +32,8 @@ from spatialdata_io.readers.merscope._tables import build_table, read_cells
 from spatialdata_io.readers.merscope._transcripts import build_transcripts, project_transcripts
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from geopandas import GeoDataFrame
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
@@ -56,28 +57,11 @@ def _validate_identity(slide_id: str | None, region_id: str | None) -> None:
             raise ValueError(message)
 
 
-def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> tuple[T, ...] | None:
-    """Preserve plane order and reject duplicate or empty filters before discovery."""
-    if items is None:
-        return None
-    if isinstance(items, str | bytes) or not isinstance(items, Sequence):
-        message = f"{name} must be an ordered sequence."
-        raise TypeError(message)
-    values = tuple(items)
-    if any(isinstance(value, bool) or not isinstance(value, kind) for value in values):
-        message = f"{name} must contain {kind.__name__} values."
-        raise TypeError(message)
-    if not values or len(set(values)) != len(values):
-        message = f"{name} must be nonempty and contain distinct values."
-        raise ValueError(message)
-    return values
-
-
 def _planes(
     name: Literal["boundary_z_layers", "mosaic_z_layers"], items: Sequence[int] | None
 ) -> tuple[int, ...] | None:
     """Only boundary indexes must fit the Parquet uint64 domain."""
-    planes = _selection(name, items, int)
+    planes = select_indices(items, name)
     if planes is not None:
         if min(planes) < 0:
             message = f"{name} must contain nonnegative indexes."
@@ -233,7 +217,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         in numerical order, independently of boundary selection.
     stains
         Use the exact stain in each mosaic filename, for example ``"DAPI"``
-        from ``mosaic_DAPI_z0.tif``. Pass distinct names. Channels follow
+        from ``mosaic_DAPI_z0.tif``. Pass distinct nonblank names. Channels follow
         lexical order regardless of request order. Defaults to all stains
         across selected planes. Every plane must have each stain. Both mosaic selectors and
         nondefault raster options require ``mosaics``.
@@ -365,10 +349,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     planes = _planes("boundary_z_layers", boundary_z_layers)
     policy = validate_invalid_geometry_policy(invalid_geometries)
     layers = _planes("mosaic_z_layers", mosaic_z_layers)
-    channels = _selection("stains", stains, str)
-    if channels and "" in channels:
-        message = "stains must contain nonempty names."
-        raise ValueError(message)
+    channels = select_names(stains, "stains")
     options = make_raster_options(scale_factors, chunks)
     require_mosaics = layers is not None or channels is not None or options != DEFAULT_RASTER
 

@@ -19,6 +19,7 @@ from spatialdata_io import macsima
         ({"regions": ["A"]}, ValueError, "regions"),
         ({"layout": "multiple_regions", "regions": ["../A"]}, ValueError, "regions"),
         ({"layout": "multiple_regions", "regions": [".A"]}, ValueError, "regions"),
+        ({"layout": "multiple_regions", "regions": ["  "]}, ValueError, "regions"),
         ({"regions": b"A"}, TypeError, "regions"),
         ({"cycles": [True]}, TypeError, "cycles"),
         ({"cycles": [1.0]}, TypeError, "cycles"),

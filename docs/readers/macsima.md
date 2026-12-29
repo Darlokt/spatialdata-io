@@ -82,8 +82,8 @@ exactly, so use `DAPI` even when the displayed channel is `R1 DAPI` or
 A single matching stain keeps its channel axis.
 
 An [explicit selection](../user-guide/spatialdata/selection.md) requires
-every requested product and cycle in every selected region. Use exact
-folder names and nonnegative integer cycle IDs. Here only cycle 1 of
+every requested product and cycle in every selected region. Use exact,
+nonblank folder names and nonnegative integer cycle IDs. Here only cycle 1 of
 [region B](#multiple-regions) is read at native resolution.
 
 ```python

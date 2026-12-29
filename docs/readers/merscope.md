@@ -111,7 +111,7 @@ Boundary and mosaic plane lists set independent output orders. Use unique
 nonnegative indices. Keys use decimal indices without leading zeros.
 By default mosaics include every recognized layer in numeric order and
 the union of their stains. Each chosen layer needs exactly one TIFF per
-selected stain. Channels follow lexical stain order.
+selected stain. Use distinct, nonblank stain names. Channels follow lexical order.
 
 ## Output
 

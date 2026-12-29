@@ -12,13 +12,12 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.elements import select_elements, select_indices, select_names
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.macsima._images import align_planes, make_images
@@ -26,6 +25,7 @@ from spatialdata_io.readers.macsima._layout import Element, discover_layout, is_
 from spatialdata_io.readers.macsima._schemas import MAX_ID
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from xarray import DataArray, DataTree
@@ -36,24 +36,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.macsima._images import Padding
     from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
     from spatialdata_io.readers.macsima._metadata import ChannelAnnotations
-
-
-def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> frozenset[T] | None:
-    """Validate a nonempty set of distinct selectors, excluding booleans from numeric IDs."""
-    if items is None:
-        return None
-    if (
-        isinstance(items, str | bytes)
-        or not isinstance(items, Sequence)
-        or any(isinstance(i, bool) or not isinstance(i, kind) for i in items)
-    ):
-        message = f"{name} must be a sequence of {kind.__name__} values."
-        raise TypeError(message)
-    values = frozenset(items)
-    if not values or len(values) != len(items):
-        message = f"{name} must be nonempty and contain distinct values."
-        raise ValueError(message)
-    return values
 
 
 def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
@@ -69,13 +51,13 @@ def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
 def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] | None:
     """Restrict region filters to visible immediate subdirectories of a multi-region export."""
     _choice("layout", layout, ("single_region", "multiple_regions"))
-    names = _selection("regions", regions, str)
+    names = select_names(regions, "regions")
     if names and (
         layout != "multiple_regions" or any(not is_visible(name) or "/" in name or "\\" in name for name in names)
     ):
         message = "regions requires visible immediate folder names in layout='multiple_regions'."
         raise ValueError(message)
-    return names
+    return frozenset(names) if names else None
 
 
 def _acquisition_record(region: Region, spacing_um: float) -> dict[str, JsonValue]:
@@ -208,7 +190,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         ``"multiple_regions"`` each visible immediate subdirectory
         represents a separate region. Files at the root are ignored.
     regions
-        Exact immediate directory names in multiple-region mode.
+        Distinct, nonblank immediate directory names in multiple-region mode.
         Omit to include all regions with TIFFs.
     cycles
         Nonnegative integer cycle IDs, required in every selected region.
@@ -335,7 +317,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
             raise ValueError(message)
 
     folders = _region_names(layout, regions)
-    cycle_ids = _selection("cycles", cycles, int)
+    cycle_ids = select_indices(cycles, "cycles")
     if cycle_ids and any(not 0 <= i <= MAX_ID for i in cycle_ids):
         message = "cycles must be in uint64 range."
         raise ValueError(message)
@@ -347,7 +329,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         elements=products,
         layout=layout,
         regions=folders,
-        cycles=cycle_ids,
+        cycles=frozenset(cycle_ids) if cycle_ids else None,
         channel_names=channel_names,
         nuclei_marker=nuclei_marker,
         path_policy=path_policy,

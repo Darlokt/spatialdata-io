@@ -15,7 +15,8 @@ links each package and standalone module to its source or implementation notes.
 | Task | Module and entry point | Decision left to the reader |
 | --- | --- | --- |
 | [Select outputs](../readers.md#choose-how-callers-select-outputs) | `elements.select_elements()` | Defaults, evidence of presence, dependencies and incompatible options |
-| Select features | `elements.select_feature_types()`, `elements.select_names()` | Source vocabulary, defaults, projection and final axis order |
+| Select names and indices | `elements.select_names()`, `elements.select_indices()` | Allowed names, index bounds and output order |
+| Select feature types | `elements.select_feature_types()` | Source vocabulary, defaults, projection and final axis order |
 | [Find files](#resolve-artifacts) | `paths.artifacts.DatasetRoot`, `paths.discovery` | Filenames, aliases, precedence and sample identity |
 | [Read declarations](#read-metadata-and-attach-provenance) | `metadata.json`, `metadata.hdf5`, `provenance` | Version, units and fields safe to publish |
 | [Read images and labels](rasters.md#choose-a-raster-source) | `image.options.make_raster_options()`, `image.tiff`, `image.png`, `image.jpeg`, `image.zarr` | Selection, channels, coordinates and model |
