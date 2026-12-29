@@ -20,6 +20,7 @@ from spatialdata_io._cli._common import (
 if TYPE_CHECKING:
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.dbit._layout import Element
 
     class _DbitOptions(TypedDict, closed=True):
@@ -97,8 +98,8 @@ def dbit_command(
     input_path: Path,
     output_path: Path,
     *,
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
-    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
     **options: Unpack[_DbitOptions],
 ) -> None:
     """Read prepared DBiT data. Relative overrides resolve under the input directory."""

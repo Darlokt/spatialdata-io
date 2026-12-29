@@ -17,11 +17,11 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal, Unpack
+    from typing import Literal, TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
 
-    class _GenericOptions(RasterWriteOptions, ShapesWriteOptions, closed=True):
+    class _GenericOptions(TypedDict, closed=True):
         """Single-file conversion arguments, including append and encoding choices."""
 
         name: str | None
@@ -34,6 +34,8 @@ if TYPE_CHECKING:
         tiff_level: int
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None
+        raster_compressor: RasterCompressor | None
+        shapes_geometry_encoding: ShapesGeometryEncoding | None
 
 
 @click.command(name="generic")

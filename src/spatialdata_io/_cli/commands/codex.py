@@ -26,29 +26,25 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.codex._layout import Element
 
-    class _CodexOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _CodexOptions(TypedDict, closed=True):
         """Describe the values normalized by Click."""
 
-        regions: tuple[str, ...]
         elements: tuple[Element, ...] | Literal["all"] | None
-        table_target: Literal["cell_circles", "cell_labels"]
-        compensation: Literal["compensated", "uncompensated"] | None
         cell_table_file: str | None
         fullres_image_file: str | None
         experiment_file: str | None
+        compensation: Literal["compensated", "uncompensated"] | None
         table_pixel_size_um: float | None
-        image_to_table: tuple[float, float, float, float, float, float] | None
+        table_target: Literal["cell_circles", "cell_labels"]
         data_axes: str | None
         tiff_series: int | None
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
-        label_files: tuple[tuple[str, str], ...]
-        labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...]
         path_policy: Literal["strict", "relaxed"]
 
 
@@ -132,7 +128,18 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexOptions]) -> None:
+def codex_command(  # noqa: PLR0913 - Separate CLI translations and writer settings from reader arguments.
+    input_path: Path,
+    output_path: Path,
+    *,
+    regions: tuple[str, ...],
+    label_files: tuple[tuple[str, str], ...],
+    image_to_table: tuple[float, float, float, float, float, float] | None,
+    labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...],
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_CodexOptions],
+) -> None:
     """Read CODEX Processor tables and regional images.
 
     Use akoya-qptiff for standalone scans or paired encodings. A CIM
@@ -140,28 +147,12 @@ def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexO
     """
     from spatialdata_io.readers.codex import codex  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    transform = options["image_to_table"]
     result = codex(
         input_path,
-        elements=options["elements"],
-        regions=options["regions"] or None,
-        cell_table_file=options["cell_table_file"],
-        fullres_image_file=options["fullres_image_file"],
-        label_files=region_files(options["label_files"]),
-        experiment_file=options["experiment_file"],
-        compensation=options["compensation"],
-        table_pixel_size_um=options["table_pixel_size_um"],
-        image_to_table=None if transform is None else xy_affine(transform),
-        labels_to_image=region_affines(options["labels_to_image"]),
-        table_target=options["table_target"],
-        data_axes=options["data_axes"],
-        tiff_series=options["tiff_series"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
+        regions=regions or None,
+        label_files=region_files(label_files),
+        image_to_table=None if image_to_table is None else xy_affine(image_to_table),
+        labels_to_image=region_affines(labels_to_image),
+        **options,
     )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

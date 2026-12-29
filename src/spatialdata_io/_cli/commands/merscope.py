@@ -20,6 +20,7 @@ from spatialdata_io._cli._common import (
 if TYPE_CHECKING:
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.merscope._layout import Element
 
     class _MerscopeOptions(TypedDict, closed=True):
@@ -94,8 +95,8 @@ def merscope_command(  # noqa: PLR0913 - Separate repeatable selectors and write
     boundary_z_layers: tuple[int, ...],
     mosaic_z_layers: tuple[int, ...],
     stains: tuple[str, ...],
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
-    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
     **options: Unpack[_MerscopeOptions],
 ) -> None:
     """Read MERSCOPE, then write the requested SpatialData store."""

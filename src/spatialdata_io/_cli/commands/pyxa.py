@@ -19,12 +19,12 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.experimental.pyxa._layout import Element
 
-    class _PyxaOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _PyxaOptions(TypedDict, closed=True):
         """Values normalized by the Pyxa command options."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -80,23 +80,16 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOptions]) -> None:
+def pyxa_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_PyxaOptions],
+) -> None:
     """Read an experimental Stellaromics Pyxa region."""
     from spatialdata_io.experimental.pyxa import pyxa  # noqa: PLC0415
 
-    pyxa(
-        input_path,
-        elements=options["elements"],
-        mosaic_source=options["mosaic_source"],
-        analysis=options["analysis"],
-        invalid_geometries=options["invalid_geometries"],
-        image_level=options["image_level"],
-        label_level=options["label_level"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    ).write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = pyxa(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

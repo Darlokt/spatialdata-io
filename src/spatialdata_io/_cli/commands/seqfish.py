@@ -14,21 +14,21 @@ from spatialdata_io._cli._common import (
     raster_compressor_option,
     scale_factors_option,
     shapes_geometry_encoding_option,
+    table_target_callback,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, Unpack
+    from typing import Literal, TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.seqfish._layout import Element
 
-    class _SeqfishOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _SeqfishOptions(TypedDict, closed=True):
         """Describe the values normalized by the Click command."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
-        rois: tuple[str, ...]
-        table_target: Literal["cell_labels", "cell_boundaries", "cell_circles", "none"]
+        table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None
         invalid_geometries: Literal["keep", "drop", "raise"]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     "--table-target",
     type=click.Choice(["cell_labels", "cell_boundaries", "cell_circles", "none"]),
     default="cell_labels",
+    callback=table_target_callback,
     show_default=True,
     help="When selecting a table, include its target in --elements or use --table-target none for an unlinked table.",
 )
@@ -69,22 +70,17 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def seqfish_command(input_path: Path, output_path: Path, **options: Unpack[_SeqfishOptions]) -> None:
+def seqfish_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    rois: tuple[str, ...],
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_SeqfishOptions],
+) -> None:
     """Read seqFISH, then write the requested SpatialData store."""
     from spatialdata_io.readers.seqfish import seqfish  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = seqfish(
-        input_path,
-        elements=options["elements"],
-        rois=options["rois"] or None,
-        table_target=None if options["table_target"] == "none" else options["table_target"],
-        invalid_geometries=options["invalid_geometries"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = seqfish(input_path, rois=rois or None, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

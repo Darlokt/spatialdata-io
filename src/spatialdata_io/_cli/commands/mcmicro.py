@@ -24,6 +24,7 @@ from spatialdata_io._cli._common import (
 if TYPE_CHECKING:
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.readers.mcmicro._layout import Element
 
     class _McmicroOptions(TypedDict, closed=True):
@@ -85,7 +86,7 @@ def mcmicro_command(
     *,
     core_ids: tuple[int, ...],
     segmentation_methods: tuple[str, ...],
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    raster_compressor: RasterCompressor | None,
     **options: Unpack[_McmicroOptions],
 ) -> None:
     """Read MCMICRO outputs, then write the SpatialData store."""

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.readers.cosmx._layout import Element
 
     class _CosmxOptions(TypedDict, closed=True):
@@ -61,7 +62,7 @@ def cosmx_command(
     input_path: Path,
     output_path: Path,
     *,
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    raster_compressor: RasterCompressor | None,
     **options: Unpack[_CosmxOptions],
 ) -> None:
     """Read a CosMx export, then write the SpatialData store."""

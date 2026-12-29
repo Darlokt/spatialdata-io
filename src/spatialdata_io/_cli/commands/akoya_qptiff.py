@@ -25,19 +25,15 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, Unpack
+    from typing import Literal, TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.readers.akoya_qptiff._layout import Element
 
-    class _AkoyaQptiffOptions(RasterWriteOptions):
-        """Scan selections and literal region associations before grouping."""
+    class _AkoyaQptiffOptions(TypedDict, closed=True):
+        """Scan options forwarded directly to the reader."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
-        regions: tuple[str, ...]
-        label_files: tuple[tuple[str, str], ...]
-        labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...]
-        channel_names: tuple[str, ...]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
@@ -82,7 +78,17 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def akoya_qptiff_command(input_path: Path, output_path: Path, **options: Unpack[_AkoyaQptiffOptions]) -> None:
+def akoya_qptiff_command(  # noqa: PLR0913 - Separate CLI translations and writer settings from reader arguments.
+    input_path: Path,
+    output_path: Path,
+    *,
+    regions: tuple[str, ...],
+    label_files: tuple[tuple[str, str], ...],
+    labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...],
+    channel_names: tuple[str, ...],
+    raster_compressor: RasterCompressor | None,
+    **options: Unpack[_AkoyaQptiffOptions],
+) -> None:
     """Read standalone Akoya QPTIFF or QPI component scans.
 
     Select PhenoCycler-Fusion or Instrument Manager scans, paired encodings
@@ -92,13 +98,10 @@ def akoya_qptiff_command(input_path: Path, output_path: Path, **options: Unpack[
 
     result = akoya_qptiff(
         input_path,
-        elements=options["elements"],
-        regions=options["regions"] or None,
-        label_files=region_files(options["label_files"]),
-        labels_to_image=region_affines(options["labels_to_image"]),
-        channel_names=options["channel_names"] or None,
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
+        regions=regions or None,
+        label_files=region_files(label_files),
+        labels_to_image=region_affines(labels_to_image),
+        channel_names=channel_names or None,
+        **options,
     )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result.write(output_path, raster_compressor=raster_compressor)

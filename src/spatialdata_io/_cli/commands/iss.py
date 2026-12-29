@@ -17,12 +17,12 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.experimental.iss._layout import Element
 
-    class _IssOptions(RasterWriteOptions):
+    class _IssOptions(TypedDict, closed=True):
         """Describe the typed values produced by the ISS Click options."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -70,21 +70,15 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptions]) -> None:
+def iss_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: RasterCompressor | None,
+    **options: Unpack[_IssOptions],
+) -> None:
     """Read an experimental ISS field."""
     from spatialdata_io.experimental.iss import iss  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = iss(
-        input_path,
-        elements=options["elements"],
-        fullres_image_file=options["fullres_image_file"],
-        cell_labels_file=options["cell_labels_file"],
-        table_file=options["table_file"],
-        make_var_names_unique=options["make_var_names_unique"],
-        label_id_column=options["label_id_column"],
-        data_axes=options["data_axes"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result = iss(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor)

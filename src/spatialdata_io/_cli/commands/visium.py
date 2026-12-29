@@ -26,6 +26,7 @@ from spatialdata_io._cli._common import (
 if TYPE_CHECKING:
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.visium._layout import Element
 
     # Keep this closed type under TYPE_CHECKING. The reader accepts only
@@ -100,8 +101,8 @@ def visium_command(
     input_path: Path,
     output_path: Path,
     *,
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
-    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
     **options: Unpack[_VisiumOptions],
 ) -> None:
     """Read one Visium dataset and write it to a SpatialData store."""

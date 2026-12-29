@@ -16,27 +16,25 @@ from spatialdata_io._cli._common import (
     raster_compressor_option,
     scale_factors_option,
     shapes_geometry_encoding_option,
+    table_target_callback,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.atera._layout import Box, Element, TableTarget
 
-    class _AteraOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _AteraOptions(TypedDict, closed=True):
         """Values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
-        table_cell_ids: tuple[int, ...]
         table_bbox: Box | None
         cell_boundary_bbox: Box | None
         he_alignment: Literal["auto", "similarity", "affine"]
         feature_types: tuple[str, ...] | Literal["all"] | None
-        feature_ids: tuple[str, ...]
-        transcript_feature_names: tuple[str, ...]
-        table_target: TableTarget | Literal["none"]
+        table_target: TableTarget | None
         cell_boundary_level: int | None
         invalid_geometries: Literal["keep", "drop", "raise"]
         morphology_focus_level: int
@@ -112,6 +110,7 @@ if TYPE_CHECKING:
     "--table-target",
     type=click.Choice(["cell_labels", "cell_boundaries", "none"]),
     default="cell_labels",
+    callback=table_target_callback,
     show_default=True,
     help="When selecting a table, include its target in --elements or use --table-target none for an unlinked table.",
 )
@@ -147,31 +146,25 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def atera_command(input_path: Path, output_path: Path, **options: Unpack[_AteraOptions]) -> None:
+def atera_command(  # noqa: PLR0913 - Separate CLI translations and writer settings from reader arguments.
+    input_path: Path,
+    output_path: Path,
+    *,
+    table_cell_ids: tuple[int, ...],
+    feature_ids: tuple[str, ...],
+    transcript_feature_names: tuple[str, ...],
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_AteraOptions],
+) -> None:
     """Read one 10x Genomics Atera ROI."""
     from spatialdata_io.readers.atera import atera  # noqa: PLC0415
 
-    target = options["table_target"]
-    atera(
+    result = atera(
         input_path,
-        elements=options["elements"],
-        table_cell_ids=options["table_cell_ids"] or None,
-        table_bbox=options["table_bbox"],
-        cell_boundary_bbox=options["cell_boundary_bbox"],
-        he_alignment=options["he_alignment"],
-        feature_types=options["feature_types"],
-        feature_ids=options["feature_ids"] or None,
-        transcript_feature_names=options["transcript_feature_names"] or None,
-        table_target=None if target == "none" else target,
-        cell_boundary_level=options["cell_boundary_level"],
-        invalid_geometries=options["invalid_geometries"],
-        morphology_focus_level=options["morphology_focus_level"],
-        morphology_3d_level=options["morphology_3d_level"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    ).write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+        table_cell_ids=table_cell_ids or None,
+        feature_ids=feature_ids or None,
+        transcript_feature_names=transcript_feature_names or None,
+        **options,
     )
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

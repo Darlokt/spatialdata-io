@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 import struct
 from typing import TYPE_CHECKING
@@ -10,15 +11,18 @@ import anndata as ad
 import imagecodecs
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 import spatialdata as sd
 import tifffile
+import zarr
 from dask.callbacks import Callback
 from scipy import sparse
 from spatialdata.models import get_table_keys
 from spatialdata.transformations import Identity, Scale, get_transformation
 from tifffile.zarr import ZarrTiffStore
 from xarray import DataArray, DataTree
+from zarr.codecs import ZstdCodec
 
 import spatialdata_io.readers._utils.image._encoded as encoded
 import spatialdata_io.readers._utils.image.tiff.read as tiff_tasks
@@ -509,7 +513,7 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         scale_factors=(),
         chunks=(1, 256, 256),
     )
-    data.write("python.zarr")
+    data.write("python.zarr", raster_compressor={"zstd": 3}, shapes_geometry_encoding="geoarrow")
     args = [
         "dbit",
         "-i",
@@ -536,9 +540,22 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         "256",
         "--chunks",
         "256",
+        "--raster-compressor",
+        "zstd",
+        "3",
+        "--shapes-geometry-encoding",
+        "geoarrow",
     ]
     response = runner.invoke(cli, args)
     assert response.exit_code == 0, response.exception
+    array = zarr.open_array("cli.zarr", path="images/tissue_image/s0", mode="r")
+    (compressor,) = array.compressors
+    assert isinstance(compressor, ZstdCodec)
+    assert compressor.level == 3
+    parquet = next((tmp_path / "cli.zarr/shapes/spot_squares").glob("*.parquet"))
+    metadata = pq.read_metadata(parquet).metadata
+    assert metadata is not None
+    assert json.loads(metadata[b"geo"])["columns"]["geometry"]["encoding"] == "polygon"
     (root / "crop.tif").unlink()
     failure = runner.invoke(cli, ["dbit", "-i", "dataset", "-o", "missing.zarr", "--elements", "tissue_image"])
     assert failure.exit_code != 0

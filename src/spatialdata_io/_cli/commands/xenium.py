@@ -15,22 +15,23 @@ from spatialdata_io._cli._common import (
     raster_compressor_option,
     scale_factors_option,
     shapes_geometry_encoding_option,
+    table_target_callback,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.xenium._layout import Element, TableTarget
 
-    class _XeniumOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _XeniumOptions(TypedDict, closed=True):
         """Values normalized by Click."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         transcripts_source: Literal["auto", "explorer"]
         feature_types: tuple[str, ...] | Literal["all"] | None
-        table_target: TableTarget | Literal["none"]
+        table_target: TableTarget | None
         invalid_geometries: Literal["keep", "drop", "raise"]
         he_alignment: Literal["auto", "similarity", "affine"]
         analysis: bool
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
     "--table-target",
     type=click.Choice(["cell_labels", "cell_boundaries", "cell_circles", "none"]),
     default="cell_labels",
+    callback=table_target_callback,
     show_default=True,
     help="When selecting a table, include its target in --elements or use --table-target none for an unlinked table.",
 )
@@ -107,26 +109,16 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_XeniumOptions]) -> None:
+def xenium_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_XeniumOptions],
+) -> None:
     """Read Xenium, then write the requested SpatialData store."""
     from spatialdata_io.readers.xenium import xenium  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    target = options["table_target"]
-    result = xenium(
-        input_path,
-        elements=options["elements"],
-        transcripts_source=options["transcripts_source"],
-        feature_types=options["feature_types"],
-        table_target=None if target == "none" else target,
-        invalid_geometries=options["invalid_geometries"],
-        he_alignment=options["he_alignment"],
-        analysis=options["analysis"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = xenium(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

@@ -24,22 +24,22 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.visium_hd._layout import Element
 
-    class _VisiumHDOptions(RasterWriteOptions, ShapesWriteOptions):
+    class _VisiumHDOptions(TypedDict, closed=True):
         """Values validated by Click and the reader's option boundary."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
         bin_sizes: tuple[int, ...] | Literal["all"]
+        fullres_image_file: Path | None
         bin_geometry: Literal["auto", "labels", "squares", "source_points"]
         bin_counts: Literal["filtered", "raw", "raw_probe"]
         cell_counts: Literal["filtered", "raw"]
         make_var_names_unique: bool
         invalid_geometries: Literal["keep", "drop", "raise"]
-        fullres_image_file: Path | None
         data_axes: str | None
         tiff_series: int | None
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -135,28 +135,16 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_VisiumHDOptions]) -> None:
+def visium_hd_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
+    **options: Unpack[_VisiumHDOptions],
+) -> None:
     """Read Visium HD outputs from Space Ranger."""
     from spatialdata_io.readers.visium_hd import visium_hd  # noqa: PLC0415, RUF100 - Keep command help lightweight.
 
-    result = visium_hd(
-        input_path,
-        elements=options["elements"],
-        bin_sizes=options["bin_sizes"],
-        bin_geometry=options["bin_geometry"],
-        bin_counts=options["bin_counts"],
-        cell_counts=options["cell_counts"],
-        make_var_names_unique=options["make_var_names_unique"],
-        invalid_geometries=options["invalid_geometries"],
-        fullres_image_file=options["fullres_image_file"],
-        data_axes=options["data_axes"],
-        tiff_series=options["tiff_series"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(
-        output_path,
-        raster_compressor=options["raster_compressor"],
-        shapes_geometry_encoding=options["shapes_geometry_encoding"],
-    )
+    result = visium_hd(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding)

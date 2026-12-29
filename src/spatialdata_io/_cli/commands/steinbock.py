@@ -17,12 +17,12 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Unpack
+    from typing import TypedDict, Unpack
 
-    from spatialdata_io._cli._common import RasterWriteOptions
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.readers.steinbock._layout import Element
 
-    class _SteinbockOptions(RasterWriteOptions):
+    class _SteinbockOptions(TypedDict, closed=True):
         """Describe Click-converted source choices and image/label options."""
 
         elements: tuple[Element, ...] | Literal["all"] | None
@@ -58,17 +58,15 @@ if TYPE_CHECKING:
 @chunks_option
 @raster_compressor_option
 @path_policy_option
-def steinbock_command(input_path: Path, output_path: Path, **options: Unpack[_SteinbockOptions]) -> None:
+def steinbock_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    raster_compressor: RasterCompressor | None,
+    **options: Unpack[_SteinbockOptions],
+) -> None:
     """Write selected Steinbock products. Relative paths resolve under the input root."""
     from spatialdata_io.readers.steinbock import steinbock  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    result = steinbock(
-        input_path,
-        elements=options["elements"],
-        mask_directory=options["mask_directory"],
-        table_file=options["table_file"],
-        scale_factors=options["scale_factors"],
-        chunks=options["chunks"],
-        path_policy=options["path_policy"],
-    )
-    result.write(output_path, raster_compressor=options["raster_compressor"])
+    result = steinbock(input_path, **options)
+    result.write(output_path, raster_compressor=raster_compressor)

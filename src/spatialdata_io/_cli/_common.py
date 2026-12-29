@@ -17,20 +17,11 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from typing import TypedDict
 
     from spatialdata.transformations import Affine
 
-    class RasterWriteOptions(TypedDict):
-        """Compression passed to the writer for images and labels."""
-
-        raster_compressor: dict[Literal["lz4", "zstd"], int] | None
-
-    class ShapesWriteOptions(TypedDict):
-        """Geometry encoding for shapes written to GeoParquet."""
-
-        shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None
-
+type RasterCompressor = dict[Literal["lz4", "zstd"], int]
+type ShapesGeometryEncoding = Literal["WKB", "geoarrow"]
 
 _IMAGE_RANK = 3
 _VOLUME_RANK = 4
@@ -180,7 +171,7 @@ def chunks_option[**P](function: Callable[P, None], *, allow_volume: bool = Fals
 
 def _raster_compressor(
     _context: click.Context, _parameter: click.Parameter, value: tuple[Literal["lz4", "zstd"], int] | None
-) -> dict[Literal["lz4", "zstd"], int] | None:
+) -> RasterCompressor | None:
     """Map the codec and level pair to the writer's single-codec mapping."""
     if value is None:
         return None
@@ -210,6 +201,11 @@ def shapes_geometry_encoding_option[**P](function: Callable[P, None]) -> Callabl
         default=None,
         help="Encode shapes as WKB or GeoArrow in GeoParquet. Omit to use the SpatialData writer default (WKB).",
     )(function)
+
+
+def table_target_callback(_context: click.Context, _parameter: click.Parameter, value: str) -> str | None:
+    """Translate the explicit unlinked choice after Click validates the reader's targets."""
+    return None if value == "none" else value
 
 
 def feature_types_callback(

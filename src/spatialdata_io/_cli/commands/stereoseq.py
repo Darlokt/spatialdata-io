@@ -26,6 +26,7 @@ from spatialdata_io._cli._common import (
 if TYPE_CHECKING:
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor, ShapesGeometryEncoding
     from spatialdata_io.readers.stereoseq._layout import Element
 
     class _StereoseqOptions(TypedDict, closed=True):
@@ -120,8 +121,8 @@ def stereoseq_command(  # noqa: PLR0913 - Separate repeated options and writer s
     *,
     bin_sizes: tuple[int, ...] | Literal["all"],
     analysis_files: tuple[Path, ...],
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
-    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+    raster_compressor: RasterCompressor | None,
+    shapes_geometry_encoding: ShapesGeometryEncoding | None,
     **options: Unpack[_StereoseqOptions],
 ) -> None:
     """Read one Stereo-seq chip and write a SpatialData Zarr store."""

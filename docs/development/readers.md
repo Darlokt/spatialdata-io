@@ -191,17 +191,30 @@ defaults, including omitted sequences and flags that default to off.
 | `elements` | `@elements_option` takes the product names in `Element` order and `help_text`. Omission gives `None`, `--elements all` gives the scalar and repeated names give a tuple. |
 | Other sequences | Repeat a typed option with `multiple=True, default=()`. Use `click.Choice` for fixed vocabularies. Translate omission where needed and preserve order and duplicates. |
 | Optional path override | Use `type=Path` without testing existence in the working directory. |
-| Meaningful `None` | Use an explicit sentinel. Xenium accepts `--table-target none` for an unlinked table and defaults to `cell_labels`. |
+| Meaningful `None` | Use an explicit sentinel. For readers that allow an unlinked table, include `none` in the choices for `--table-target` and use `callback=table_target_callback`. |
 | Behavior | Use `is_flag=True, show_default="off"` for opt-in flags. For default-on behavior pair `--make-var-names-unique/--no-make-var-names-unique`. |
 | Raster options | `@scale_factors_option` maps `none` to `()` and supports `auto` or repeated integers. `@chunks_option` accepts a scalar or repeated sizes in axis order. |
 | Writer options | Include `@raster_compressor_option` for rasters and `@shapes_geometry_encoding_option` for shapes, in that order. |
 | Path policy | Put `@path_policy_option` last. |
 
-Import the reader inside the command to keep help lightweight. Forward
-typed reader arguments, including defaults. Leave scientific validation
-and discovery in the reader. Pass the destination and [writer options](../reference/cli.md#output-encoding)
-only to `result.write()`. [Test the command against the Python result](testing.md#verify-a-cli-conversion).
-For selectable outputs, see `_cli/commands/macsima.py`.
+Import the reader inside the command to keep help lightweight. Leave
+scientific validation and discovery in the reader.
+
+1. Declare the reader arguments that Click can forward unchanged in a
+   `TypedDict` with `closed=True` under `TYPE_CHECKING`. Accept them as
+   `**options: Unpack[_ReaderOptions]` and call `result = reader(input_path, **options)`.
+   Include the defaults. Small commands like Curio can name every argument directly.
+2. Bind values that still need translation as separate keyword-only parameters.
+   For example, MACSima passes `regions=regions or None` alongside `**options`.
+3. Bind [writer options](../reference/cli.md#output-encoding) as keyword-only
+   parameters using `RasterCompressor | None` and `ShapesGeometryEncoding | None`
+   from `_cli/_common.py` as applicable. Pass them by name only to
+   `result.write(output_path, ...)`. Omitted options pass `None` so SpatialData
+   chooses the encoding.
+
+See `_cli/commands/dbit.py` for a command with both writer options and
+`_cli/commands/macsima.py` for repeated selectors.
+[Test the command against the Python result](testing.md#verify-a-cli-conversion).
 
 ::::{dropdown} Example command for Curio with a writer-only encoding option
 

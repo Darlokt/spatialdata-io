@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import TypedDict, Unpack
 
+    from spatialdata_io._cli._common import RasterCompressor
     from spatialdata_io.readers.macsima._layout import Element
 
     class _MacsimaOptions(TypedDict, closed=True):
@@ -83,7 +84,7 @@ def macsima_command(
     *,
     regions: tuple[str, ...],
     cycles: tuple[int, ...],
-    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    raster_compressor: RasterCompressor | None,
     **options: Unpack[_MacsimaOptions],
 ) -> None:
     """Read processed MACSima regions."""
