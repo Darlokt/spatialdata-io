@@ -4,9 +4,12 @@
 
 ## Input
 
-Pass a folder of **registered, self-contained OME-TIFFs**, one per
-measurement with physical pixel sizes. Process raw fields and backups
-in MACS iQ View first.
+Pass a folder of **registered OME-TIFFs** exported from MACS iQ View.
+Each file must contain one measurement, including its pixels and physical
+pixel size.
+
+Process raw acquisitions and backups in MACS iQ View first. Check that the
+channels align before importing them. The reader cannot verify registration.
 
 By default the reader searches recursively and treats the entire folder
 as **one region**. If subfolders hold independent regions, use
@@ -127,14 +130,30 @@ independent local frames such as `region_002`, even when selecting just B.
 The origin is the upper-left pixel edge. At 0.17 µm per pixel, the centre
 of row 2, column 4 maps to (0.765, 0.425) µm.
 
-OME `PositionX` and `PositionY` locate the upper-left corners of processed
-planes in pixels. An absent pair means (0, 0). Mixing declared and missing
-positions triggers a warning.
+The reader uses `PositionX` and `PositionY` to place the upper-left corner
+of each measurement. Both coordinates must be whole numbers in `pixel`
+units. Physical stage coordinates are unsupported. If both positions are
+missing, the reader assumes (0, 0). It warns if only some measurements
+include positions.
 
-The grid covers the selected planes. Subtract their minimum X and Y to
-locate each plane. For example, planes starting at (−3, 4) and (2, 1)
-begin at column 0, row 3 and column 5, row 0 respectively. The reader
-warns when padding gaps. **Padding zeros lie outside the measurement.**
+The smallest X and Y among the selected measurements define the grid
+origin. For example, two 3 × 3 measurements at (−3, 4) and (2, 1) give
+an origin of (−3, 1). Channel A starts at column 0, row 3 and channel B
+at column 5, row 0.
+
+```text
+       Channel A    Channel B
+column 01234567     01234567
+row 0  ........     .....BBB
+    1  ........     .....BBB
+    2  ........     .....BBB
+    3  AAA.....     ........
+    4  AAA.....     ........
+    5  AAA.....     ........
+```
+
+The reader warns when it fills gaps (shown as dots) with zeros.
+**Padding zeros lie outside the measurement.**
 
 When both images are requested, nuclear stains share the full image grid.
 Selecting only nuclear stains or fewer cycles can shift the local origin
@@ -145,6 +164,8 @@ and change the extent.
 Headers and channel metadata are read immediately. Image pixels stay lazy,
 so keep the files available until computation or writing finishes. A crop
 can decode neighboring tiles or a whole plane stored in one compressed strip.
+For some TIFFs, smaller Y chunks can speed up small crops but slow down
+writing the complete image.
 
 Use `scale_factors=()` to keep just the native resolution.
 See [image chunks and pyramids](../user-guide/spatialdata/rasters.md).
@@ -177,12 +198,18 @@ in this mode. Both layouts accept `.tif` and `.tiff` regardless of case.
 Discovery skips hidden entries, `__MACOSX` and nested directory links.
 See [path policy](../user-guide/spatialdata/paths.md) for staged files.
 
-Both layouts support two profiles identified by OME Image annotations.
+### Supported exports
 
-| Profile | Example producer | Measurement identity |
+The reader recognizes two MACS iQ View export formats from the image
+metadata. The software versions below are examples.
+
+| Example export | Software version | Source of marker names |
 | --- | --- | --- |
-| `MICS cycle type` | OMAP-10, v0.15.3 | Image `MICS cycle ID`, `ROI ID` and Channel `Cycle`. Split the screen reagent name once at `__` for marker and optional clone. |
-| `ScanType` | OMAP-23, 1.1.1 | Image `Cycle`, `RoiId` and Channel `Cycle`. Prefer reagent `Biomarker` and fall back to Channel `Dye`. Reagent and Channel `Clone` must agree when used. |
+| OMAP-10 | v0.15.3 | Reagent name without the clone suffix |
+| OMAP-23 | 1.1.1 | Biomarker name, or the channel dye if the biomarker is missing |
+
+Each measurement needs a cycle number. If both the image and channel
+metadata give a cycle number, they must agree.
 
 ## Import metadata
 
@@ -192,6 +219,11 @@ Otherwise look for those IDs on individual channels. `channels` follows
 the image C axis. Two labels such as `DAPI (1)` and `DAPI (2)` can share
 `marker="DAPI"`.
 
+The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
+includes `format_version` only when all selected measurements report the
+same metadata version. If the reader warns about an unfamiliar version,
+check the channel names, cycle numbers and pixel sizes against your export.
+
 :::{dropdown} Channel fields and acquisition codes
 
 | Channel field | Meaning |
@@ -199,7 +231,7 @@ the image C axis. Two labels such as `DAPI (1)` and `DAPI (2)` can share
 | `name`, `marker` | Emitted label and original marker before prefixes or suffixes |
 | `image_type` | `stain`, `bleach`, `autofluorescence` or null for an unknown code |
 | `fluorophore`, `clone` | Reagent `Fluorochrome` and antibody clone |
-| `exposure_ms` | Exposure in milliseconds, including zero |
+| `exposure_ms` | Exposure from the channel metadata in milliseconds, including zero. A missing unit defaults to milliseconds. |
 | `source.cycle`, `source.scan`, `source.file_uuid` | Decimal cycle string, original acquisition code and OME document UUID |
 | `source.software`, `source.metadata_version` | Instrument software release and Image `MetadataVersion` |
 | `source.preprocessor`, `source.preprocessor_version` | Preprocessor and its release for this measurement |
@@ -207,42 +239,42 @@ the image C axis. Two labels such as `DAPI (1)` and `DAPI (2)` can share
 | `padding_yx` | Applied zero padding `[[top, bottom], [left, right]]` in native pixels. Omitted when the plane fills the grid |
 
 `AntigenCycle` and `S` mean stain, `BleachCycle` and `B` mean bleach,
-and `AF` means autofluorescence. Unfamiliar codes warn and remain in
-`source.scan`. Blank or missing codes fail. OMAP-23 includes bleach.
-`BleachCycle`, `AF`, unknown codes and position-aware padding have
-synthetic coverage.
+and `AF` means autofluorescence. The reader warns about unfamiliar codes
+and keeps them in `source.scan`. A blank or missing code stops the import.
+OMAP-23 includes bleach measurements. Tests for `BleachCycle`, `AF`,
+unknown codes and padding based on positions use synthetic examples.
 
 Missing optional annotations are null. Cycles and ROI IDs are decimal
-strings without leading zeros. The [import record](../user-guide/spatialdata/saving.md#inspect-import-metadata)
-includes `format_version` only if all emitted measurements declare the
-same `MetadataVersion`. Unknown fields and private paths are omitted.
+strings without leading zeros. The reader omits unknown fields and private paths.
 :::
 
-## Check OME measurements
+## Image requirements
 
-Emitted planes need a common dtype, default orientation and matching
-positive square pixels in µm (OME default) or nm. A nuclear-only read
-skips exposure, clone and calibration checks for other markers. Region
-identity still applies to every measurement.
+Within each region, selected images must have the same data type, the
+standard top-left orientation and square pixels of the same size.
+The reader converts physical pixel sizes to micrometres. For example,
+170 nm and 0.00017 mm both give 0.17 µm per pixel. If the unit is
+missing, the reader assumes µm.
 
-:::{dropdown} Troubleshoot OME exports, skipped files and conflicting declarations
+If you select only nuclear stains, the reader skips exposure, clone and
+pixel size checks for other markers. It still checks that all measurements
+belong to the same region.
 
-- Use one OME Image, single-sample Channel, YX plane and top-level IFD
-  per file. One local `TiffData` block addresses IFD 0. Defaults and reduced
-  SubIFDs are allowed. A declared block UUID must match the document.
-  Plane C, Z and T indices must be zero.
-- Direct `AnnotationRef` links must resolve unambiguously. Non-OME previews
-  and automatically discovered empty folders warn. Damaged OME, explicitly
-  requested empty folders and regions without measurements fail.
-- Experiment, plate, well, ROI and profile declarations must agree within
-  a region. Duplicate files, document UUIDs and collisions between generated
-  labels and real markers fail.
-- Supply integral XY positions together in `pixel` units, each below 2⁵³
-  in absolute value. Physical stage coordinates are unsupported.
-- Cycle and ROI IDs accept unsigned ASCII decimal text with surrounding
-  whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Exposure
-  accepts finite nonnegative float64 decimals including exponents. A
-  missing unit means milliseconds. Explicit units must be `ms`.
+:::{dropdown} Troubleshooting an import
+
+- Check that each OME-TIFF contains a single 2D image for one channel.
+  Damaged OME-TIFFs stop the import.
+- Keep measurements from different experiments, plates, wells or regions
+  in separate folders. Use [multiple-region mode](#multiple-regions) to
+  import those folders together.
+- Check for duplicate files or conflicting region IDs in the same folder.
+  Within each measurement, check for conflicting cycle numbers or exposure
+  times. Exposure times must be nonnegative and any explicit unit must be `ms`.
+- If an image has a [position](#coordinates-and-transformations), check
+  that both X and Y are given in whole pixels.
+- The reader warns and skips TIFF previews without OME metadata and
+  empty folders found during region discovery. Each region you explicitly
+  select must contain at least one measurement.
 :::
 
 ## References

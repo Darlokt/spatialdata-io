@@ -40,14 +40,17 @@ def test_decimal_range(text: str) -> None:
     assert identifier(text, "cycle") == int(text)
 
 
-@pytest.mark.parametrize("text", ["-0.1", "1e500", "NaN", "inf", "1_234", "ms"])
+def test_identifier_limits_significant_digits_only() -> None:
+    assert identifier("0" * 5000 + "19", "cycle") == 19
+
+
+@pytest.mark.parametrize("text", ["-0.1", "-1e-500", "1e-500", "1e500", "NaN", "inf", "1_234", "ms"])
 def test_bad_exposure(text: str) -> None:
     with pytest.raises(ReaderFormatError, match="exposure"):
         exposure_ms(text, None)
 
 
 def test_exposure_units_and_rounding() -> None:
-    assert exposure_ms(None, None) is None
     assert exposure_ms("0", None) == 0
     assert exposure_ms("1.23456789012345678e2", "ms") == 123.45678901234568
     with pytest.raises(ReaderFormatError, match="unit"):

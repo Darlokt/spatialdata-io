@@ -608,9 +608,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Valid empty slices represent zero occupancy. Cells with occupied slices retain
   their footprints and table linkage.
   [#256](https://github.com/scverse/spatialdata-io/issues/256), [#208](https://github.com/scverse/spatialdata-io/issues/208)
-- MACSima binds markers to their OME owners and requires self-contained,
-  registered planes. Inconsistent grids, ambiguous references and damaged
-  OME channels fail before conversion. [#419](https://github.com/scverse/spatialdata-io/issues/419)
+- [MACSima](docs/readers/macsima.md) now supports more physical pixel size
+  units and reads channel annotations more reliably. It rejects fractional
+  pixel positions and conflicting acquisition metadata, and warns about
+  unfamiliar metadata versions. [#419](https://github.com/scverse/spatialdata-io/issues/419)
 - Xenium can read cell polygons and counts from supported single-polygon-set
   segmentation imports when unavailable labels and nucleus boundaries are
   disabled. For multinucleate cells in polygon-set bundles, the reader checks

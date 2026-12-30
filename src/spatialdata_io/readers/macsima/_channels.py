@@ -102,7 +102,8 @@ def select_channels(
             base = f"R{source.cycle} {base}"
         selected.append(Channel(source, marker, image_type, base))
 
-    selected.sort(key=lambda c: (c.source.cycle, c.name, c.source.path.as_posix()))
+    # Discovery already supplies logical path order. A stable sort preserves it for ties.
+    selected.sort(key=lambda c: (c.source.cycle, c.name))
     return _number_repeats(selected)
 
 

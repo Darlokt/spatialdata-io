@@ -77,6 +77,16 @@ def _record_selections(mocker: MockerFixture) -> list[tuple[Path, tuple[slice, .
 class TestMakeImage:
     """Build one lazy CYX image without executing pixel tasks."""
 
+    def test_crop_respects_requested_row_band(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path, pixels = _write_planes(
+            tmp_path, (ChannelSpec("A", 1, "APC", shape=(128, 32)), ChannelSpec("B", 2, "PE", shape=(128, 32)))
+        )
+        reads = _record_selections(mocker)
+        result = macsima(tmp_path, chunks=(1, 8, 32), scale_factors=())
+        data = full_resolution(result.images["fullres_image"]).data
+        np.testing.assert_array_equal(data[1, 35:39, 2:5].compute(scheduler="synchronous"), pixels[1][35:39, 2:5])
+        assert reads == [(path, (slice(32, 40), slice(0, 32)), 8 * 32 * 2)]
+
     def test_default_rechunking_reads_neighboring_bands_of_selected_channel(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
@@ -161,7 +171,7 @@ def test_native_grid_with_pyramid(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("size", "unit", "reason"),
-    [("1e308", "µm", "finite extent"), ("5e-324", "µm", "finite extent"), ("0.17", "mm", "µm or nm")],
+    [("1e308", "µm", "finite extent"), ("5e-324", "µm", "finite extent"), ("0.17", "pixel", "physical length")],
 )
 def test_invalid_calibration(tmp_path: Path, size: str, unit: str, reason: str) -> None:
     write_channel(tmp_path, SCAN_CHANNELS[0], index=0, physical_size=(size, unit))
@@ -175,6 +185,11 @@ def test_invalid_calibration(tmp_path: Path, size: str, unit: str, reason: str) 
         ('PhysicalSizeY="0.17"', 'PhysicalSizeY="0.2"', "pixel size"),
         ('TheC="0"', 'TheC="0" PositionX="0" PositionXUnit="pixel"', "PositionX"),
         ('TheC="0"', 'TheC="0" PositionX="0" PositionY="0"', "pixel units"),
+        (
+            'TheC="0"',
+            'TheC="0" PositionX="1.0000000000000001" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"',
+            "integral",
+        ),
         ('TheC="0"', 'TheC="0" PositionX="1.5" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"', "integral"),
         (
             'TheC="0"',
@@ -253,7 +268,7 @@ def test_dtype_mismatch_precedes_graph(tmp_path: Path, mocker: MockerFixture) ->
 def test_common_position_and_equivalent_units(tmp_path: Path) -> None:
     write_channel(tmp_path, ChannelSpec("CD3", 1, "APC", offset=(-4, 2)), index=0, physical_size=("170", "nm"))
     spec = ChannelSpec("DAPI", 1, "DAPI", offset=(-4, 2))
-    write_channel(tmp_path, spec, index=1)
+    write_channel(tmp_path, spec, index=1, physical_size=("0.00017", "mm"))
     result = macsima(tmp_path)
     image = full_resolution(result.images["fullres_image"])
     metadata = json_object(result.attrs, "spatialdata_io")

@@ -1,9 +1,9 @@
 """Resolve the acquisition annotations for one self-contained MACSima OME-TIFF plane.
 
-MACS iQ View emits some IDs that ome-types repairs. Project the original
-references from the bounded page description, keeping the parsed model for
-the values. Only the Image, Channel, Reagent and Instrument maps observed
-in the two releases supply scientific fields. An Image discriminator
+MACS iQ View emits some IDs that ome-types repairs. Resolve each reference
+and its map entries together in the bounded page description. The shared
+OME model supplies typed raster metadata. Only the Image, Channel,
+Reagent and Instrument maps supply scientific fields. An Image discriminator
 selects the profile. MICS uses the screen reagent name. ScanType uses
 the reagent Biomarker or Channel Dye. A TiffData reference may name a
 renamed source only when its UUID identifies this same document.
@@ -29,17 +29,16 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.macsima._schemas import exposure_ms, identifier, normalize_image_type
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable
     from pathlib import Path
 
     from ome_types import OME
-    from ome_types.model import Map
 
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -50,16 +49,18 @@ type Fields = defaultdict[str, list[Declaration]]
 _CONTEXT = SourceIdentity("macsima", "channel image")
 
 
-def _value(entries: Sequence[Declaration]) -> str | None:
-    """Check a consumed field for conflicts, retaining its original name for diagnostics."""
-    if not entries:
+def _value[T](entries: Iterable[tuple[str, T]]) -> T | None:
+    """Compare all declarations of a consumed field, after any unit or ID conversion."""
+    items = iter(entries)
+    first = next(items, None)
+    if first is None:
         return None
-    key, first = entries[0]
-    for _, value in entries:
-        if value != first:
-            message = f"Expected one {key}. Found {first!r} and {value!r}."
+    key, value = first
+    for _, other in items:
+        if other != value:
+            message = f"Expected one {key}. Found {value!r} and {other!r}."
             raise ReaderFormatError(message)
-    return first
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +102,7 @@ class Header:
     file_uuid: str | None
     cycle: int
     scan_code: str
+    position_xy: tuple[str | None, str | None]
     markers: tuple[Declaration, ...]
     clones: tuple[Declaration, ...]
     fluorophores: tuple[Declaration, ...]
@@ -126,7 +128,7 @@ class Header:
             )
         with reading(self.context, self.path):
             marker = _value(self.markers)
-            if not marker or not marker.strip():
+            if marker is None or not marker.strip():
                 message = "Expected a reagent marker or ScanType Dye. Found no marker."
                 raise ReaderFormatError(message)
         return marker, image_type
@@ -134,11 +136,11 @@ class Header:
     def annotations(self) -> ChannelAnnotations:
         """Resolve fluorophore, clone and exposure after image selection."""
         with reading(self.context, self.path):
-            text = _value(self.exposures)
+            unit = _value(self.exposure_units) if self.exposures else None
             return ChannelAnnotations(
                 fluorophore=_value(self.fluorophores),
                 clone=_value(self.clones),
-                exposure_ms=exposure_ms(text, _value(self.exposure_units) if text else None),
+                exposure_ms=_value((key, exposure_ms(text, unit)) for key, text in self.exposures),
             )
 
 
@@ -157,12 +159,12 @@ def _owner(root: ET.Element, kind: str, *, image: ET.Element | None = None) -> E
     """Follow an explicit image reference or require at most one possible metadata owner."""
     owners = root.findall(kind)
     if image is not None and (refs := image.findall(f"{kind}Ref")):
-        if len(refs) == 1:
-            matches = [item for item in owners if item.get("ID") == refs[0].get("ID")]
-            if len(matches) == 1:
-                return matches[0]
-        message = f"Expected one referenced {kind}. Found unresolved {kind}Ref."
-        raise ReaderFormatError(message)
+        ref = refs[0].get("ID", "")
+        owners = [item for item in owners if item.get("ID") == ref]
+        if len(refs) != 1 or not ref.strip() or len(owners) != 1:
+            message = f"Expected one referenced {kind}. Found unresolved or ambiguous {kind}Ref {ref!r}."
+            raise ReaderFormatError(message)
+        return owners[0]
 
     if len(owners) > 1:
         message = f"Expected at most one {kind}. Found {len(owners)} {kind}."
@@ -170,26 +172,14 @@ def _owner(root: ET.Element, kind: str, *, image: ET.Element | None = None) -> E
     return owners[0] if owners else None
 
 
-def _maps(root: ET.Element, ome: OME) -> dict[str, Sequence[Map.M]]:
-    """Pair original MapAnnotation IDs with the same records in model order."""
+def _maps(root: ET.Element) -> dict[str, ET.Element]:
+    """Index all unique annotation targets by their original, unrepaired IDs."""
     annotations = root.findall("StructuredAnnotations/*")
-    maps = [node for node in annotations if node.tag == "MapAnnotation"]
-    parsed = ome.structured_annotations.map_annotations if ome.structured_annotations else []
-    if len(maps) != len(parsed):
-        message = "Expected matching OME MapAnnotation records. Found inconsistent map count."
-        raise ReaderFormatError(message)
-
-    # Unique non-map annotations are valid targets but contribute no fields.
     counts = Counter(node.get("ID") for node in annotations)
-    result: dict[str, Sequence[Map.M]] = {key: () for key, count in counts.items() if key and count == 1}
-    for node, annotation in zip(maps, parsed, strict=True):
-        key = node.get("ID", "")
-        if key in result:
-            result[key] = annotation.value.ms
-    return result
+    return {key: node for node in annotations if (key := node.get("ID")) and key.strip() and counts[key] == 1}
 
 
-def _fields(owner: ET.Element | None, maps: dict[str, Sequence[Map.M]]) -> Fields:
+def _fields(owner: ET.Element | None, maps: dict[str, ET.Element]) -> Fields:
     """Group nonblank entries from directly referenced maps by their vendor key."""
     values: Fields = defaultdict(list)
     if owner is None:
@@ -199,9 +189,11 @@ def _fields(owner: ET.Element | None, maps: dict[str, Sequence[Map.M]]) -> Field
         if key not in maps:
             message = f"Expected a unique declared annotation. Found {owner.tag} AnnotationRef {key!r}."
             raise ReaderFormatError(message)
-        for entry in maps[key]:
-            if entry.k and entry.value.strip():
-                values[entry.k].append((entry.k, entry.value))
+        annotation = maps[key]
+        if annotation.tag == "MapAnnotation":
+            for entry in annotation.iterfind("Value/M"):
+                if (name := entry.get("K")) and entry.text and entry.text.strip():
+                    values[name].append((name, entry.text))
     return values
 
 
@@ -223,15 +215,6 @@ def _identity(
         well=(declared.external_identifier or None) if declared is not None else None,
         roi_id=roi,
     )
-
-
-def _cycle(entries: Sequence[Declaration]) -> int:
-    """Require the Image and Channel maps to agree on a single numeric cycle."""
-    cycles = {identifier(value, key) for key, value in entries}
-    if len(cycles) != 1:
-        message = f"Expected one acquisition cycle. Found cycle values {sorted(cycles)[:2]}."
-        raise ReaderFormatError(message)
-    return cycles.pop()
 
 
 def _software_version(instrument: Fields) -> str | None:
@@ -267,11 +250,15 @@ def _validate_plane(ome: OME, level: TiffLevelSelection) -> None:
         raise ReaderFormatError(message)
 
     blocks = pixels.tiff_data_blocks
-    if len(blocks) != 1:
-        message = f"Expected one local TiffData block. Found {len(blocks)} TiffData blocks."
+    if len(blocks) != 1 or pixels.metadata_only is not None or pixels.bin_data_blocks:
+        message = (
+            f"Expected one local TiffData block. Found {len(blocks)} TiffData blocks, "
+            f"MetadataOnly={pixels.metadata_only is not None}, BinData={len(pixels.bin_data_blocks)}."
+        )
         raise ReaderFormatError(message)
+    # Shared inspection checks IFD and FirstC/Z/T bounds but allows excess planes.
     block = blocks[0]
-    if (block.ifd, block.first_c, block.first_z, block.first_t) != (0, 0, 0, 0) or block.plane_count not in (None, 1):
+    if block.plane_count not in (None, 1):
         message = f"Expected one plane at IFD 0. Found TiffData {block}."
         raise ReaderFormatError(message)
     if block.uuid is not None and block.uuid.value != ome.uuid:
@@ -280,19 +267,14 @@ def _validate_plane(ome: OME, level: TiffLevelSelection) -> None:
 
 
 def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -> Header:
-    """Bind one local plane to its original acquisition and annotation references.
-
-    Use the parsed OME values for the plane and the original XML identifiers
-    to resolve its reagent, instrument and channel annotations. Keep the
-    image metadata version separate from the instrument software version.
-    """
+    """Use the Image discriminator for cycle and reagent roles, independent of software release."""
     with reading(_CONTEXT, path):
         root = _document(description)
-        image = root.find("Image")
+        image = _owner(root, "Image")
         if image is None:
             message = "Expected one OME Image. Found missing Image."
             raise ReaderFormatError(message)
-        maps = _maps(root, ome)
+        maps = _maps(root)
         fields = _fields(image, maps)
         version = _value(fields["MetadataVersion"])
     metadata_version = version.strip() if version else None
@@ -300,7 +282,8 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
     with reading(context, path):
         _validate_plane(ome, level)
         channel = _fields(image.find("Pixels/Channel"), maps)
-        reagent = _fields(_owner(root, "Screen/Reagent"), maps)
+        reagent_node = _owner(root, "Screen/Reagent")
+        reagent = _fields(reagent_node, maps)
         instrument = _owner(root, "Instrument", image=image)
 
         mics = _value(fields["MICS cycle type"])
@@ -308,24 +291,29 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
         profile: AnnotationProfile
         if mics and not scan:
             profile, scan_code = "MICS cycle type", mics
-            cycle_key, roi_key = "MICS cycle ID", "ROI ID"
-            name = next((r.name or "" for screen in ome.screens for r in screen.reagents), "")
+            cycle_key = "MICS cycle ID"
+            name = reagent_node.get("Name", "") if reagent_node is not None else ""
             marker, _, clone = name.partition("__")
             markers = (("Reagent Name", marker),)
             clones = (("Clone", clone),) if clone.strip() else ()
-            exposure, unit = "Exposure time", "Exposure time unit"
         elif scan and not mics:
             profile, scan_code = "ScanType", scan
-            cycle_key, roi_key = "Cycle", "RoiId"
+            cycle_key = "Cycle"
             markers = tuple(reagent["Biomarker"] or channel["Dye"])
             clones = (*reagent["Clone"], *channel["Clone"])
-            exposure, unit = "ExposureTime", "ExposureTimeUnit"
         else:
             message = f"Expected one acquisition discriminator. Found MICS cycle type={mics!r}, ScanType={scan!r}."
             raise ReaderFormatError(message)
 
-        roi = _value(fields[roi_key])
-        roi_id = identifier(roi, roi_key) if roi else None
+        cycles = fields[cycle_key] + channel["Cycle"]
+        cycle = _value(("acquisition cycle", identifier(text, key)) for key, text in cycles)
+        if cycle is None:
+            message = "Expected one acquisition cycle. Found no Image or Channel cycle."
+            raise ReaderFormatError(message)
+        roi_id = _value((key, identifier(text, key)) for key, text in fields["RoiId"] + fields["ROI ID"])
+        # Binary64 may round a fractional pixel offset to an integer.
+        plane = image.find("Pixels/Plane")
+        position = (plane.get("PositionX"), plane.get("PositionY")) if plane is not None else (None, None)
 
         return Header(
             path=path,
@@ -333,13 +321,14 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
             level=level,
             acquisition=_identity(root, image, ome, profile=profile, roi=roi_id),
             file_uuid=ome.uuid,
-            cycle=_cycle(fields[cycle_key] + channel["Cycle"]),
+            cycle=cycle,
+            position_xy=position,
             scan_code=scan_code,
             markers=markers,
             clones=clones,
             fluorophores=tuple(reagent["Fluorochrome"]),
-            exposures=tuple(channel[exposure]),
-            exposure_units=tuple(channel[unit]),
+            exposures=(*channel["ExposureTime"], *channel["Exposure time"]),
+            exposure_units=(*channel["ExposureTimeUnit"], *channel["Exposure time unit"]),
             software_version=_software_version(_fields(instrument, maps)),
             preprocessor=_value(fields["Preprocessor"]),
             preprocessor_version=_value(fields["PreprocessorVersion"]),
@@ -347,28 +336,19 @@ def _header(ome: OME, description: str, level: TiffLevelSelection, path: Path) -
 
 
 def read_channel(file: ArtifactFile, path: Path) -> Header | None:
-    """Read one OME measurement or warn and skip an ordinary TIFF preview.
-
-    Recover original annotation references from the TIFF description before
-    matching them to parsed values. A malformed OME export must fail even
-    when the same region contains valid measurements.
-    """
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message=r"Casting invalid \w*ID", category=UserWarning)
-        warnings.filterwarnings("ignore", message=r"Reference to unknown ID", category=UserWarning)
-        with reading(_CONTEXT, file):
+    """Inspect one measurement, skipping only genuine non-OME previews."""
+    with reading(_CONTEXT, path):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"Casting invalid \w*ID", category=UserWarning)
+            warnings.filterwarnings("ignore", message=r"Reference to unknown ID", category=UserWarning)
             tiff = inspect_tiff(file, include_pages=True)
-    description = tiff.pages[0].description if tiff.pages else ""
-    if tiff.ome is None:
-        if re.search(r"<(?:[\w.-]+:)?OME(?:[\s/>]|$)|openmicroscopy\.org/Schemas/OME/", description):
-            message = "Expected complete OME XML. Found unparsed OME document."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, path)
-            raise failure
-        warn_user(f"macsima: skipping TIFF without OME metadata at {path}.")
-        return None
-
-    with reading(_CONTEXT, tiff.path):
+        description = tiff.pages[0].description if tiff.pages else ""
+        if tiff.ome is None:
+            if re.search(r"<(?:[\w.-]+:)?OME(?:[\s/>]|$)|openmicroscopy\.org/Schemas/OME/", description):
+                message = "Expected complete OME XML. Found unparsed OME document."
+                raise ReaderFormatError(message)
+            warn_user(f"macsima: skipping TIFF without OME metadata at {path}.")
+            return None
         level = select_level(tiff, None, 0)
     return _header(tiff.ome, description, level, path)
 

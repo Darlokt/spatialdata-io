@@ -29,78 +29,57 @@ from spatialdata.transformations import Scale
 from spatialdata_io.readers._utils.errors import ReaderFormatError, reading, warn_user
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers.macsima._schemas import pixel_offset
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
-    from spatialdata_io.readers.macsima._channels import Channel
     from spatialdata_io.readers.macsima._layout import Region
+    from spatialdata_io.readers.macsima._metadata import Header
 
 
 type Padding = tuple[tuple[int, int], tuple[int, int]]
 
 
-def _grid(metadata: TiffMetadata) -> tuple[float, tuple[int, int] | None]:
-    """Read square pixel spacing in micrometres and the optional YX position in pixels.
-
-    Accept physical sizes in micrometres or nanometres. When present,
-    both plane coordinates must be integral pixel offsets.
-    """
+def _grid(source: Header) -> tuple[float, tuple[int, int] | None]:
+    """Read square pixel spacing in µm and the optional YX origin in pixels."""
+    metadata = source.level.metadata
     x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"))
     if metadata.ome is None or x is None or y is None:
-        message = f"Expected physical pixel sizes in µm or nm. Found {(x, y)}."
-        raise ReaderFormatError(message)
-    pixels = metadata.ome.images[0].pixels
-    units = (pixels.physical_size_x_unit, pixels.physical_size_y_unit)
-    if not set(units) <= {UnitsLength.MICROMETER, UnitsLength.NANOMETER}:
-        message = f"Expected physical pixel sizes in µm or nm. Found units {units}."
+        message = f"Expected physical pixel sizes. Found {(x, y)}."
         raise ReaderFormatError(message)
     require_matching_pixel_sizes((y,), (x,), axes="y")
 
-    if not pixels.planes:
-        return x, None
-    plane = pixels.planes[0]
-    px, py = plane.position_x, plane.position_y
+    px, py = source.position_xy
     if px is None and py is None:
         return x, None
-    if (
-        px is None
-        or py is None
-        or max(abs(px), abs(py)) >= 2**53
-        or not px.is_integer()
-        or not py.is_integer()
-        or (plane.position_x_unit, plane.position_y_unit) != (UnitsLength.PIXEL,) * 2
-    ):
-        message = (
-            f"Expected integral PositionX and PositionY in pixel units with magnitude below 2**53. "
-            f"Found position {(px, py)}."
-        )
+    plane = metadata.ome.images[0].pixels.planes[0]
+    if px is None or py is None or (plane.position_x_unit, plane.position_y_unit) != (UnitsLength.PIXEL,) * 2:
+        message = f"Expected PositionX and PositionY together in pixel units. Found position {(px, py)}."
         raise ReaderFormatError(message)
-    return x, (int(py), int(px))
+    return x, (pixel_offset(py), pixel_offset(px))
 
 
 @dataclass(frozen=True, slots=True)
 class Alignment:
-    """Grid spacing, declared YX positions and applied padding by regional channel index."""
+    """Grid spacing, declared YX positions and applied padding by unique channel name."""
 
     spacing_um: float
-    positions: dict[int, tuple[int, int] | None]
-    padding: dict[int, Padding]
+    positions: dict[str, tuple[int, int] | None]
+    padding: dict[str, Padding]
 
 
 def align_planes(region: Region) -> Alignment:
     """Inspect the grid once for all planes used by either image."""
-    indices = region.plane_indices
-    first = region.channels[indices[0]].source
+    first = region.channels[0].source
     with reading(first.context, first.path):
-        scale, position = _grid(first.level.metadata)
-    positions = {indices[0]: position}
-    for i in indices[1:]:
-        source = region.channels[i].source
+        scale, position = _grid(first)
+    positions = {region.channels[0].name: position}
+    for channel in region.channels[1:]:
+        source = channel.source
         with reading(source.context, source.path):
-            size, positions[i] = _grid(source.level.metadata)
+            size, positions[channel.name] = _grid(source)
             dtype = source.level.storage.dtype
             if dtype != first.level.storage.dtype:
                 message = f"Expected dtype {first.level.storage.dtype} of {first.path}. Found dtype {dtype}."
@@ -110,10 +89,10 @@ def align_planes(region: Region) -> Alignment:
     if len({pos is None for pos in positions.values()}) > 1:
         warn_user(f"macsima: assuming (0, 0) for missing plane positions in {region.directory}.")
     bounds = {}
-    for i, pos in positions.items():
-        y, x = pos or (0, 0)
-        height, width = region.channels[i].source.level.storage.shape
-        bounds[i] = (y, x, y + height, x + width)
+    for channel in region.channels:
+        y, x = positions[channel.name] or (0, 0)
+        height, width = channel.source.level.storage.shape
+        bounds[channel.name] = (y, x, y + height, x + width)
 
     top = min(b[0] for b in bounds.values())
     left = min(b[1] for b in bounds.values())
@@ -123,8 +102,8 @@ def align_planes(region: Region) -> Alignment:
     with reading(first.context, first.path):
         _validate_extent(scale, shape)
     padding = {
-        i: ((y - top, bottom - end_y), (x - left, right - end_x))
-        for i, (y, x, end_y, end_x) in bounds.items()
+        name: ((y - top, bottom - end_y), (x - left, right - end_x))
+        for name, (y, x, end_y, end_x) in bounds.items()
         if (y, x, end_y, end_x) != (top, left, bottom, right)
     }
     if padding:
@@ -143,39 +122,31 @@ def _validate_extent(scale: float, shape: tuple[int, int]) -> None:
             raise ReaderFormatError(message)
 
 
-def _plane(channel: Channel, padding: Padding | None) -> da.Array:
-    """Place one lazy YX plane on the selected grid."""
-    data = read_tiff(channel.source.level, identity=channel.source.context).data
-    return da.pad(data, padding, mode="constant", constant_values=0) if padding else data
-
-
 def make_images(region: Region, alignment: Alignment, raster: RasterOptions) -> dict[str, DataArray | DataTree]:
-    """Build full and nuclear images on the same local micrometre grid.
-
-    A nuclear-only request needs only the matching stain planes. When both
-    products are requested, select stains from the full lazy stack using
-    their original indices so that channel labels remain aligned.
-    """
-    indices = region.plane_indices
-    scale = alignment.spacing_um
-    padding = alignment.padding
-    planes = [_plane(region.channels[i], padding.get(i)) for i in indices]
-    if padding:
-        # Align chunk boundaries before stacking so distinct offsets do not fragment every channel.
-        planes = [plane.rechunk(raster.chunks[1:]) for plane in planes]
-    stack = da.stack(planes)
-    factors = raster.image_scale_factors(stack, element=f"MACSima region {region.name!r}")
+    """Place each lazy plane once, then stack the requested channels in image order."""
+    planes = {}
+    for channel in region.channels:
+        source = channel.source
+        data = read_tiff(source.level, identity=source.context, row_target=raster.chunks[1]).data
+        if padding := alignment.padding.get(channel.name):
+            data = da.pad(data, padding, mode="constant", constant_values=0)
+        if alignment.padding:
+            # Align chunk boundaries so distinct offsets do not fragment every channel.
+            data = data.rechunk(raster.chunks[1:])
+        planes[channel.name] = data
 
     images = {}
-    for product in region.products:
-        data = stack if product.indices == indices else stack[list(product.indices)]
-        images[product.key] = Image2DModel.parse(
-            data,
+    scale = alignment.spacing_um
+    for key, channels in region.products():
+        names = [c.name for c in channels]
+        stack = da.stack([planes[name] for name in names])
+        images[key] = Image2DModel.parse(
+            stack,
             dims=("c", "y", "x"),
-            c_coords=[region.channels[i].name for i in product.indices],
+            c_coords=names,
             rgb=False,
             chunks=raster.image_chunks(),
-            scale_factors=factors,
+            scale_factors=raster.image_scale_factors(stack, element=key),
             transformations={region.frame: Scale([scale, scale], axes=("x", "y"))},
         )
     return images

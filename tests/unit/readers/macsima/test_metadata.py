@@ -113,6 +113,7 @@ def test_unreferenced_maps_and_duplicate_targets(tmp_path: Path) -> None:
     ("change", "field"),
     [
         (('<ExperimentRef ID="{7', '<ExperimentRef ID="{8'), "ExperimentRef"),
+        (("<TiffData ", "<MetadataOnly/><TiffData "), "TiffData"),
         (("<Pixels ID=", '<InstrumentRef ID="Instrument:99"/><Pixels ID='), "InstrumentRef"),
         (("</Screen>", '<Reagent ID="Reagent:1"/></Screen>'), "Reagent"),
         (("</Plate>", '<Well ID="Well:1" Row="4" Column="2"/></Plate>'), "Well"),
@@ -130,6 +131,13 @@ def test_conflicting_declarations(tmp_path: Path, change: tuple[str, str], field
     assert change[0] in xml
     write_xml(tmp_path / "0.tif", xml.replace(*change))
     with pytest.raises(ReaderFormatError, match=field):
+        _header(tmp_path / "0.tif")
+
+
+def test_missing_owner_and_reference_ids_do_not_match(tmp_path: Path) -> None:
+    xml = scan_xml().replace(' ID="{72175bdd-a242-40fc-a960-0f991dd761fc}"', "")
+    write_xml(tmp_path / "0.tif", xml)
+    with pytest.raises(ReaderFormatError, match="ExperimentRef"):
         _header(tmp_path / "0.tif")
 
 
@@ -190,15 +198,47 @@ def test_exposure_units_only_apply_to_declared_exposure(tmp_path: Path) -> None:
         macsima(tmp_path)
 
 
+def test_reconcile_known_spellings_on_the_same_owner(tmp_path: Path) -> None:
+    path = tmp_path / "0.tif"
+    xml = scan_xml().replace(">001</M>", '>001</M><M K="ROI ID">1</M>')
+    xml = xml.replace(">1212.52</M>", '>1212.52</M><M K="Exposure time">1212.520</M>')
+    write_xml(path, xml)
+    assert _header(path).annotations().exposure_ms == 1212.52
+    write_xml(path, xml.replace("1212.520", "1"))
+    with pytest.raises(ReaderFormatError, match="ExposureTime"):
+        _header(path).annotations()
+    write_xml(path, xml.replace('K="ROI ID">1', 'K="ROI ID">2'))
+    with pytest.raises(ReaderFormatError, match="RoiId"):
+        _header(path)
+    write_xml(path, xml.replace('K="ExposureTimeUnit">ms', 'K="Exposure time unit">s'))
+    with pytest.raises(ReaderFormatError, match="exposure unit"):
+        _header(path).annotations()
+
+
 def test_equivalent_repeated_values_and_instrument(tmp_path: Path) -> None:
     xml = scan_xml().replace(">1.1.1</M>", '>1.1.1</M><M K="Software version">v1.1.1</M>')
     xml = xml.replace('K="Cycle">1', 'K="Cycle">01', 1).replace(
         "<Pixels ID=", '<InstrumentRef ID="Instrument:"/><Pixels ID='
     )
+    xml = xml.replace(">001</M>", '>001</M><M K="RoiId">1</M>')
     write_xml(tmp_path / "0.tif", xml)
     header = _header(tmp_path / "0.tif")
+    assert header.acquisition.roi_id == 1
     assert header.software_version == "1.1.1"
     assert header.cycle == 1
+
+
+def test_original_ids_and_vendor_fields_survive_reordering(tmp_path: Path) -> None:
+    # MACS iQ View also uses MapAnnotation:... IDs that ome-types rewrites.
+    xml = scan_xml().replace("Annotation:0:", "MapAnnotation:").replace("v1.1", "v1.9")
+    maps = re.findall("<MapAnnotation .*?</MapAnnotation>", xml)
+    xml = xml.replace("".join(maps), "".join(reversed(maps)))
+    write_xml(tmp_path / "0.tif", xml)
+    header = _header(tmp_path / "0.tif")
+    assert header.metadata_version == "v1.9"
+    assert header.cycle == 1
+    assert header.marker_and_image_type() == ("CD3", "stain")
+    assert header.annotations().exposure_ms == 1212.52
 
 
 def test_foreign_uuid_and_repeated_blocks(tmp_path: Path) -> None:

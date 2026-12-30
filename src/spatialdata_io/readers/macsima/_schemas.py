@@ -16,60 +16,71 @@ References
 from __future__ import annotations
 
 import math
-import re
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal
+from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
 
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
 type AnnotationProfile = Literal["MICS cycle type", "ScanType"]
 
-_IMAGE_TYPES: Mapping[str, ImageType] = MappingProxyType(
-    {
-        "AntigenCycle": "stain",
-        "BleachCycle": "bleach",
-        "S": "stain",
-        "B": "bleach",
-        "AF": "autofluorescence",
-    }
-)
+_IMAGE_TYPES: dict[str, ImageType] = {
+    "AntigenCycle": "stain",
+    "BleachCycle": "bleach",
+    "S": "stain",
+    "B": "bleach",
+    "AF": "autofluorescence",
+}
 
-# MACSiQView writes exposure times in milliseconds; an absent unit annotation
-# is read as milliseconds.
-EXPOSURE_UNIT = "ms"
 MAX_ID = 2**64 - 1
-_MAX_DECIMAL_DIGITS = 4300
 
 
 def identifier(text: str, field: str) -> int:
     """Accept zero-padded ASCII decimal IDs within the uint64 range."""
     token = text.strip()
-    if len(token) <= _MAX_DECIMAL_DIGITS and token.isascii() and token.isdecimal():
+    if token.isascii() and token.isdecimal():
         digits = token.lstrip("0") or "0"
         if len(digits) <= len(str(MAX_ID)) and (value := int(digits)) <= MAX_ID:
             return value
-    message = f"Expected a decimal {field} in uint64 range. Found {field} {text!r}."
+    message = f"Expected a decimal {field} in uint64 range. Found {field} {text[:64]!r}."
     raise ReaderFormatError(message)
 
 
-def exposure_ms(text: str | None, unit: str | None) -> float | None:
-    """Read optional decimal milliseconds, rounded once to binary64."""
-    if text is None:
-        return None
-    if unit not in (None, EXPOSURE_UNIT):
+def _decimal(text: str, field: str) -> Decimal:
+    """Parse finite ASCII decimals without Python's digit separators or binary rounding."""
+    token = text.strip()
+    message = f"Expected a finite decimal {field}. Found {text[:64]!r}."
+    if not token.isascii() or "_" in token:
+        raise ReaderFormatError(message)
+    try:
+        value = Decimal(token)
+    except InvalidOperation as error:
+        raise ReaderFormatError(message) from error
+    if not value.is_finite():
+        raise ReaderFormatError(message)
+    return value
+
+
+def pixel_offset(text: str) -> int:
+    """Check integrality before conversion to avoid rounding fractional positions."""
+    value = _decimal(text, "plane position")
+    if value.copy_abs() >= 2**53 or value != value.to_integral_value():
+        message = f"Expected an integral pixel position with magnitude below 2**53. Found {text[:64]!r}."
+        raise ReaderFormatError(message)
+    return int(value)
+
+
+def exposure_ms(text: str, unit: str | None) -> float:
+    """Read decimal milliseconds, preserving the distinction between zero and underflow."""
+    if unit not in (None, "ms"):
         message = f"Expected ms. Found exposure unit {unit!r}."
         raise ReaderFormatError(message)
-    if re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", text.strip()):
-        value = float(text)
-        if math.isfinite(value) and value >= 0:
-            return value
-    message = f"Expected finite nonnegative decimal milliseconds. Found exposure {text!r}."
-    raise ReaderFormatError(message)
+    value = _decimal(text, "exposure")
+    result = float(value)
+    if value < 0 or not math.isfinite(result) or (result == 0 and value != 0):
+        message = f"Expected representable nonnegative milliseconds. Found exposure {text[:64]!r}."
+        raise ReaderFormatError(message)
+    return result
 
 
 def normalize_image_type(value: str) -> ImageType | None:

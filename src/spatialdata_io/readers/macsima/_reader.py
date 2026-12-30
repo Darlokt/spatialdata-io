@@ -12,12 +12,14 @@ References
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements, select_indices, select_names
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.macsima._images import align_planes, make_images
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.macsima._channels import Channel, RegionAnnotations
-    from spatialdata_io.readers.macsima._images import Padding
+    from spatialdata_io.readers.macsima._images import Alignment
     from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
     from spatialdata_io.readers.macsima._metadata import ChannelAnnotations
 
@@ -80,10 +82,10 @@ def _channel_record(
     channel: Channel,
     annotations: ChannelAnnotations,
     shared: RegionAnnotations,
-    position: tuple[int, int] | None,
-    padding: Padding | None,
+    alignment: Alignment,
 ) -> dict[str, JsonValue]:
     """Keep the original declarations distinct from the label, role and applied padding."""
+    position = alignment.positions[channel.name]
     header = channel.source
     source: dict[str, JsonValue] = {
         "cycle": str(header.cycle),
@@ -109,7 +111,7 @@ def _channel_record(
         "exposure_ms": annotations.exposure_ms,
         "source": source,
     }
-    if padding:
+    if padding := alignment.padding.get(channel.name):
         record["padding_yx"] = [list(pair) for pair in padding]
     return record
 
@@ -121,30 +123,19 @@ def _assemble(layout: MacsimaLayout, raster: RasterOptions) -> SpatialData:
     acquisitions: dict[str, JsonValue] = {}
     elements: dict[str, JsonValue] = {}
     for region in layout.regions:
-        annotations = {}
-        for i in region.plane_indices:
-            source = region.channels[i].source
-            annotations[i] = source.annotations()
-            versions.add(source.metadata_version)
-
+        annotations = {c.name: c.source.annotations() for c in region.channels}
+        versions.update(c.source.metadata_version for c in region.channels)
         alignment = align_planes(region)
         images.update(make_images(region, alignment, raster))
         acquisitions[region.region_id] = _acquisition_record(region, alignment.spacing_um)
-        for product in region.products:
-            elements[product.key] = {
+        for key, channels in region.products():
+            elements[key] = {
                 "acquisition_id": region.region_id,
-                "channels": [
-                    _channel_record(
-                        region.channels[i],
-                        annotations[i],
-                        region.annotations,
-                        alignment.positions[i],
-                        alignment.padding.get(i),
-                    )
-                    for i in product.indices
-                ],
+                "channels": [_channel_record(c, annotations[c.name], region.annotations, alignment) for c in channels],
             }
 
+    for version in sorted(v for v in versions if v and not re.fullmatch(r"[vV]?1(?:[.][0-9]+)*", v)):
+        warn_user(f"macsima: unfamiliar MetadataVersion {version!r}. Interpreted the declared acquisition fields.")
     result = SpatialData(images=images)
     version = versions.pop() if len(versions) == 1 else None
     record = set_reader_provenance(result.attrs, reader="macsima", format_version=version)
@@ -196,10 +187,10 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         Nonnegative integer cycle IDs, required in every selected region.
         Omit to include all cycles. Nuclear selection follows this filter.
     nuclei_marker
-        Exact original stain marker after cycle selection.
-        Pass ``"DAPI"`` (the default) even when the channel label is
-        ``"R1 DAPI"``. Requires nuclear image selection. Bleach,
-        autofluorescence and unknown types stay in the full image only.
+        Exact stain marker before label formatting. Omit for DAPI or pass
+        ``"DAPI"`` to require it even with ``elements="all"``. Requires nuclear
+        image selection. Bleach, autofluorescence and unknown types stay
+        in the full image only.
     channel_names
         ``"marker"`` uses marker names. ``"cycle_marker"`` prefixes
         ``R<cycle>`` and a space. Bleach adds ``_background``. Repeats receive
@@ -240,21 +231,25 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     Warns
     -----
     UserWarning
-        A preview or empty region was skipped, an unknown acquisition
-        code was preserved, some planes lacked positions while others
-        declared them, or the image required zero-padding.
+        A preview or empty region was skipped, the metadata version or
+        scan code was unfamiliar, positions were missing on some planes,
+        or the image required zero-padding.
 
     Notes
     -----
     The reader inspects headers eagerly and orders measurements by cycle,
-    marker with bleach suffix and logical path. Images require a common
-    dtype and matching square pixel sizes in µm or nm. Integral XY pixel
-    positions locate the upper left plane corners. An absent pair means
-    (0, 0). Planes are lazily zero-padded to their union, with the minimum
-    X and Y as the local origin. Nuclear stains share the full image grid
+    marker with bleach suffix and relative path. Within each region, images
+    must have the same data type and matching square pixel sizes after
+    conversion to µm.
+
+    Whole-pixel X and Y positions locate the upper-left corner of each
+    measurement. Missing positions default to (0, 0). The reader uses the
+    minimum X and Y as the local origin and pads each channel with zeros
+    to fit the grid. Nuclear stains share the full image grid
     when both images are requested. Otherwise only the requested image
     planes determine the grid. Scale maps pixel centres to micrometres
     in ``global`` or the independent region frame, such as ``region_002``.
+
     The reader checks calibration and any declared fluorophore, clone and
     exposure for each emitted plane. It records the original marker, normalized
     image type (None for unknown codes), fluorophore, clone and exposure

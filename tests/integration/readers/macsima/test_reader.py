@@ -121,7 +121,7 @@ def test_nuclear_subset_keeps_all_matching_stains_and_registered_grid(tmp_path: 
     root = tmp_path / "run"
     specs = [
         ChannelSpec("DAPI", 3, "DAPI", file_name="a.tif"),
-        ChannelSpec("CD3", 1, "APC", file_name="z.tif", extra_annotations={"MetadataVersion": " v2 "}),
+        ChannelSpec("CD3", 1, "APC", file_name="z.tif", extra_annotations={"MetadataVersion": " v1.2 "}),
         ChannelSpec("DAPI", 1, "DAPI"),
         ChannelSpec("DAPI", 2, "DAPI", scan="B"),
         ChannelSpec("DAPI", 2, "DAPI"),
@@ -170,7 +170,7 @@ def test_nuclear_subset_keeps_all_matching_stains_and_registered_grid(tmp_path: 
     shutil.rmtree(root)
     reopened = read_zarr(tmp_path / "filtered.zarr")
     assert "format_version" not in json_object(reopened.attrs, "spatialdata_io")
-    assert [json_object(c, "source")["metadata_version"] for c in _channels(reopened)] == ["v1.1", "v2", "v1.1"]
+    assert [json_object(c, "source")["metadata_version"] for c in _channels(reopened)] == ["v1.1", "v1.2", "v1.1"]
     _landmark(reopened, "nuclei_image")
     np.testing.assert_array_equal(full_resolution(reopened.images["nuclei_image"]).data.compute(), pixels[2][None])
 
@@ -292,7 +292,8 @@ def test_independent_regions_and_releases(tmp_path: Path) -> None:
         index=1,
     )
     regions = ["b", "a"]
-    result = macsima(tmp_path, layout="multiple_regions", regions=regions)
+    with pytest.warns(UserWarning, match=r"unfamiliar.*v4"):
+        result = macsima(tmp_path, layout="multiple_regions", regions=regions)
     assert regions == ["b", "a"]
     assert set(result.coordinate_systems) == {"region_001", "region_002"}
     for data in before_and_after(result, tmp_path / "regions.zarr"):

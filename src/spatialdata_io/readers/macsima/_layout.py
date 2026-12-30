@@ -20,14 +20,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
-from spatialdata_io.readers._utils.names import colliding_element_names
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.macsima._channels import reconcile_identity, select_channels
 from spatialdata_io.readers.macsima._metadata import read_channel
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, PathPolicy
     from spatialdata_io.readers.macsima._channels import Channel, RegionAnnotations
     from spatialdata_io.readers.macsima._metadata import Header
@@ -37,29 +38,34 @@ _CONTEXT = SourceIdentity("macsima", "dataset layout")
 
 
 @dataclass(frozen=True, slots=True)
-class Product:
-    """One emitted key and its ordered positions in the region's channel list."""
-
-    key: str
-    indices: range | tuple[int, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class Region:
     """One ROI with a stable ordinal, local frame and ordered measurements."""
 
     directory: ArtifactDirectory
     name: str
     region_id: str
-    frame: str
+    multiple: bool
     annotations: RegionAnnotations
-    channels: tuple[Channel, ...]
-    products: tuple[Product, ...]
+    fullres: tuple[Channel, ...]
+    nuclei: tuple[Channel, ...]
 
     @property
-    def plane_indices(self) -> range | tuple[int, ...]:
-        """The first image covers all emitted measurements, including any shared stains."""
-        return self.products[0].indices
+    def frame(self) -> str:
+        """Keep independent regions in separate local frames."""
+        return self.region_id if self.multiple else "global"
+
+    @property
+    def channels(self) -> tuple[Channel, ...]:
+        """Only emitted measurements determine the grid and require annotations."""
+        return self.fullres or self.nuclei
+
+    def products(self) -> Iterator[tuple[str, tuple[Channel, ...]]]:
+        """Pair each output key with its ordered measurements."""
+        prefix = f"{self.region_id}_" if self.multiple else ""
+        if self.fullres:
+            yield prefix + "fullres_image", self.fullres
+        if self.nuclei:
+            yield prefix + "nuclei_image", self.nuclei
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,29 +114,24 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
         if (header := read_channel(file, logical)) is not None:
             headers.append(header)
     if not headers:
-        message = "Expected processed .tif or .tiff measurements. Found no OME channels."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, entry)
-        raise failure
+        with reading(_CONTEXT, entry):
+            message = "Expected processed .tif or .tiff measurements. Found no OME channels."
+            raise ReaderFormatError(message)
     return headers
 
 
-def _products(
-    channels: tuple[Channel, ...], elements: frozenset[Element] | Literal["all"], nuclei_marker: str | None, prefix: str
-) -> tuple[Product, ...]:
-    """Place the full stack first so its planes can also supply the nuclear subset."""
-    products = []
-    if elements == "all" or "fullres_image" in elements:
-        products.append(Product(prefix + "fullres_image", range(len(channels))))
-    if elements == "all" or "nuclei_image" in elements:
-        marker = nuclei_marker or "DAPI"
-        nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == marker)
-        if nuclear:
-            products.append(Product(prefix + "nuclei_image", nuclear))
-        elif elements != "all" or nuclei_marker is not None:
-            message = f"macsima: no stain for nuclei_marker={marker!r} in region containing {channels[0].source.path}."
-            raise ValueError(message)
-    return tuple(products)
+def _nuclear_stains(
+    channels: tuple[Channel, ...], elements: frozenset[Element] | Literal["all"], nuclei_marker: str | None
+) -> tuple[Channel, ...]:
+    """Only automatic discovery with the default marker permits a missing stain."""
+    if elements != "all" and "nuclei_image" not in elements:
+        return ()
+    marker = nuclei_marker or "DAPI"
+    stains = tuple(c for c in channels if c.image_type == "stain" and c.marker == marker)
+    if not stains and (elements != "all" or nuclei_marker is not None):
+        message = f"macsima: no stain for nuclei_marker={marker!r} in region containing {channels[0].source.path}."
+        raise ValueError(message)
+    return stains
 
 
 def discover_layout(  # noqa: PLR0913 - Independent region and measurement selections.
@@ -174,25 +175,21 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
         headers = _inspect(root, directory, entry, files)
         annotations = reconcile_identity(headers)
         channels = select_channels(headers, cycles=cycles, channel_names=channel_names)
-        key = f"region_{number:03d}"
         name = entry.name if multiple else Path(path).expanduser().name
         selected.append(
             Region(
                 directory=directory,
                 name=name if name not in ("", "..") else entry.name,
-                region_id=key,
-                frame=key if multiple else "global",
+                region_id=f"region_{number:03d}",
+                multiple=multiple,
                 annotations=annotations,
-                channels=channels,
-                products=_products(channels, elements, nuclei_marker, prefix=f"{key}_" if multiple else ""),
+                fullres=channels if elements == "all" or "fullres_image" in elements else (),
+                nuclei=_nuclear_stains(channels, elements, nuclei_marker),
             )
         )
 
-    with reading(_CONTEXT, root.path):
-        if not selected:
+    if not selected:
+        with reading(_CONTEXT, root.path):
             message = "Expected at least one region with TIFF files. Found no regions."
-            raise ReaderFormatError(message)
-        if duplicates := colliding_element_names(p.key for region in selected for p in region.products):
-            message = f"Expected distinct product keys. Found collisions {duplicates}."
             raise ReaderFormatError(message)
     return MacsimaLayout(root, tuple(selected))
